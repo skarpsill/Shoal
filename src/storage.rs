@@ -301,8 +301,23 @@ fn save_library_to(dir: &Path, library: &Library) -> Result<(), String> {
     let path = dir.join("library.json");
     let tmp = dir.join("library.json.tmp");
     fs::write(&tmp, &json).map_err(|e| format!("не удалось записать library.json: {e}"))?;
+    if let Ok(file) = fs::File::open(&tmp) {
+        let _ = file.sync_all();
+    }
     if path.exists() {
-        let _ = fs::copy(&path, backup_path(dir));
+        let backup = backup_path(dir);
+        let backup_tmp = dir.join("library.json.bak.tmp");
+        fs::copy(&path, &backup_tmp)
+            .map_err(|e| format!("не удалось записать library.json.bak: {e}"))?;
+        if let Ok(file) = fs::File::open(&backup_tmp) {
+            let _ = file.sync_all();
+        }
+        #[cfg(target_os = "windows")]
+        if backup.exists() {
+            let _ = fs::remove_file(&backup);
+        }
+        fs::rename(&backup_tmp, &backup)
+            .map_err(|e| format!("не удалось заменить library.json.bak: {e}"))?;
     }
     #[cfg(target_os = "windows")]
     if path.exists() {
@@ -312,6 +327,19 @@ fn save_library_to(dir: &Path, library: &Library) -> Result<(), String> {
 
     write_cover_cache(dir, library);
     Ok(())
+}
+
+/// Remove one cached cover file (used after a changed file replaces its track).
+pub(crate) fn remove_cached_cover(track_id: u64) {
+    let _ = remove_cached_cover_from(&data_dir(), track_id);
+}
+
+pub(crate) fn remove_cached_cover_from(dir: &Path, track_id: u64) -> std::io::Result<()> {
+    match fs::remove_file(cover_cache_path(dir, track_id)) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(err),
+    }
 }
 
 fn write_cover_cache(dir: &Path, library: &Library) {
@@ -350,6 +378,38 @@ fn write_cover_cache(dir: &Path, library: &Library) {
             let _ = image.save(&path);
         }
     }
+}
+
+/// Write one cached cover (called lazily when a visible row loads embedded art).
+pub(crate) fn save_cached_cover(track_id: u64, art: &CoverArt) {
+    let _ = save_cached_cover_to(&data_dir(), track_id, art);
+}
+
+pub(crate) fn save_cached_cover_to(
+    dir: &Path,
+    track_id: u64,
+    art: &CoverArt,
+) -> Result<(), String> {
+    if art.size[0] == 0 || art.size[1] == 0 {
+        return Ok(());
+    }
+    let expected = art.size[0].saturating_mul(art.size[1]).saturating_mul(4);
+    if art.rgba.len() != expected {
+        return Ok(());
+    }
+    let path = cover_cache_path(dir, track_id);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("cover cache dir: {e}"))?;
+    }
+    let image = image::RgbaImage::from_raw(
+        art.size[0] as u32,
+        art.size[1] as u32,
+        art.rgba.as_ref().clone(),
+    )
+    .ok_or_else(|| "invalid cover image size".to_string())?;
+    image
+        .save(&path)
+        .map_err(|e| format!("cover cache write: {e}"))
 }
 
 /// Load a cached cover image for `track_id`, if one was written on save.
@@ -425,6 +485,9 @@ mod tests {
             color_seed: 7,
             loudness_lufs: None,
             peak_level: None,
+            file_size: 0,
+            file_mtime_secs: 0,
+            file_mtime_nanos: 0,
         }
     }
 
@@ -444,6 +507,7 @@ mod tests {
             }],
             roots: vec![PathBuf::from("/music")],
             folder_tree: Vec::new(),
+            ..Library::default()
         };
         library.rebuild_folder_tree();
         library
@@ -578,6 +642,7 @@ mod tests {
             }],
             roots: Vec::new(),
             folder_tree: Vec::new(),
+            ..Library::default()
         };
 
         assert!(library.add_root(&root_a));
@@ -667,5 +732,68 @@ mod tests {
         // sanity-check that the configured user Documents directory is absolute.
         let docs = documents_dir();
         assert!(docs.is_absolute() || docs.starts_with("."));
+    }
+    #[test]
+    fn tag_change_does_not_rewrite_existing_cover_cache() {
+        let dir = TempDir::new("cover_tag_change");
+        let mut library = sample_library();
+        library.tracks[0].art = Some(CoverArt {
+            rgba: Arc::new(vec![255, 0, 0, 255]),
+            size: [1, 1],
+        });
+        library.tracks[1].art = Some(CoverArt {
+            rgba: Arc::new(vec![0, 0, 255, 255]),
+            size: [1, 1],
+        });
+        save_library_to(&dir.0, &library).expect("save covers");
+        let cover1 = dir.0.join("cache/covers/1.png");
+        let cover2 = dir.0.join("cache/covers/2.png");
+        let bytes1 = fs::read(&cover1).expect("cover 1");
+        let bytes2 = fs::read(&cover2).expect("cover 2");
+        let modified1 = fs::metadata(&cover1).unwrap().modified().unwrap();
+        let modified2 = fs::metadata(&cover2).unwrap().modified().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        // Change only one tag on track 1 and save again.
+        library.tracks[0].title = "Changed tag".to_string();
+        save_library_to(&dir.0, &library).expect("save tag change");
+        assert_eq!(fs::read(&cover1).unwrap(), bytes1);
+        assert_eq!(fs::read(&cover2).unwrap(), bytes2);
+        assert_eq!(
+            fs::metadata(&cover1).unwrap().modified().unwrap(),
+            modified1
+        );
+        assert_eq!(
+            fs::metadata(&cover2).unwrap().modified().unwrap(),
+            modified2
+        );
+        assert!(dir.0.join("library.json.bak").is_file());
+    }
+
+    #[test]
+    fn remove_cached_cover_only_removes_requested_file() {
+        let dir = TempDir::new("remove_cover");
+        let mut library = sample_library();
+        library.tracks[0].art = Some(CoverArt {
+            rgba: Arc::new(vec![255, 0, 0, 255]),
+            size: [1, 1],
+        });
+        save_library_to(&dir.0, &library).expect("save");
+        assert!(dir.0.join("cache/covers/1.png").is_file());
+        remove_cached_cover_from(&dir.0, 1).expect("remove cover 1");
+        assert!(!dir.0.join("cache/covers/1.png").exists());
+        // Removing a missing cover is idempotent.
+        remove_cached_cover_from(&dir.0, 99).expect("missing cover is ok");
+    }
+    #[test]
+    fn lazy_cover_cache_write_and_read_roundtrip() {
+        let dir = TempDir::new("lazy_cover");
+        let art = CoverArt {
+            rgba: Arc::new(vec![1, 2, 3, 255, 4, 5, 6, 255]),
+            size: [2, 1],
+        };
+        save_cached_cover_to(&dir.0, 42, &art).expect("save lazy cover");
+        let loaded = load_cached_cover_from(&dir.0, 42).expect("load lazy cover");
+        assert_eq!(loaded.size, [2, 1]);
+        assert_eq!(loaded.rgba.as_slice(), art.rgba.as_slice());
     }
 }

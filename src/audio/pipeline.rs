@@ -357,9 +357,9 @@ impl SourcePlayer {
             self.tmp.clear();
             let started = Instant::now();
             self.raw.read(&mut self.tmp, DECODE_CHUNK_FRAMES);
-            self.decode_ns = self.decode_ns.saturating_add(
-                started.elapsed().as_nanos().min(u64::MAX as u128) as u64,
-            );
+            self.decode_ns = self
+                .decode_ns
+                .saturating_add(started.elapsed().as_nanos().min(u64::MAX as u128) as u64);
             let pairs = self.tmp.len() / 2;
             if pairs == 0 {
                 self.tmp.clear();
@@ -396,9 +396,9 @@ impl SourcePlayer {
             let ok = self
                 .raw
                 .read_exact_i32(&mut self.tmp_exact, DECODE_CHUNK_FRAMES);
-            self.decode_ns = self.decode_ns.saturating_add(
-                started.elapsed().as_nanos().min(u64::MAX as u128) as u64,
-            );
+            self.decode_ns = self
+                .decode_ns
+                .saturating_add(started.elapsed().as_nanos().min(u64::MAX as u128) as u64);
             if !ok {
                 self.tmp_exact.clear();
                 if self.raw.decode_error().is_some() {
@@ -630,8 +630,7 @@ impl SourcePlayer {
                 .is_some_and(|boundary| self.pos >= boundary.source_index as f64)
             {
                 let boundary = self.track_boundaries.pop_front().unwrap();
-                self.chain
-                    .set_leveling_gain_db(boundary.leveling_gain_db);
+                self.chain.set_leveling_gain_db(boundary.leveling_gain_db);
                 self.output_boundaries.push(written);
             }
 

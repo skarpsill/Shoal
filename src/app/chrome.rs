@@ -37,8 +37,8 @@ impl ShoalApp {
         ui.add_space(2.0);
 
         let stats = self.stats();
-        let fav_count = self.library.tracks.iter().filter(|t| t.favorite).count();
-        let folder_count = self.library.folders().len();
+        let fav_count = stats.favorites;
+        let folder_count = stats.folders;
         let mut nav: Vec<(View, Icon, &str, Option<usize>)> = vec![
             (
                 View::NowPlaying,
@@ -556,9 +556,13 @@ impl ShoalApp {
             )
             .clicked()
         };
-        if add_clicked && !self.scanning {
-            self.add_modal_open = true;
-            self.add_error = None;
+        if add_clicked {
+            if self.scanning {
+                self.cancel_scan();
+            } else {
+                self.add_modal_open = true;
+                self.add_error = None;
+            }
         }
         // hairline at the bottom of the panel
         hairline(
@@ -625,25 +629,69 @@ impl ShoalApp {
         }
         ui.add_space(12.0);
 
-        let items: Vec<(usize, u64, Track)> = self
-            .queue
-            .iter()
-            .enumerate()
-            .filter_map(|(i, id)| self.library.track(*id).cloned().map(|t| (i, *id, t)))
-            .collect();
-        let row_count = items.len().max(1);
+        let row_count = self.queue.len().max(1);
         let gaps = 6.0 * (row_count.saturating_sub(1)) as f32;
         let row_h = ((ui.available_height() - 4.0 - gaps) / row_count as f32).clamp(50.0, 62.0);
         let compact_row = row_h < 57.0;
+        let total_rows = self.queue.len();
         let mut to_play: Option<(u64, usize)> = None;
         ScrollArea::vertical()
             .id_salt("aura_queue_scroll")
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                ui.spacing_mut().item_spacing.y = 6.0;
-                for (idx, (queue_idx, id, track)) in items.iter().enumerate() {
-                    let active = Some(*id) == self.current_id;
-                    let tex = self.cover_texture(&ctx, track);
+                ui.spacing_mut().item_spacing.y = 0.0;
+                if total_rows == 0 {
+                    ui.add_space(24.0);
+                    let painter = ui.painter();
+                    let r = ui.available_rect_before_wrap();
+                    painter.text(
+                        Pos2::new(r.center().x, r.top() + 40.0),
+                        Align2::CENTER_CENTER,
+                        crate::i18n::t("queue.empty_title"),
+                        medium(13.0),
+                        TEXT_SOFT,
+                    );
+                    painter.text(
+                        Pos2::new(r.center().x, r.top() + 62.0),
+                        Align2::CENTER_CENTER,
+                        crate::i18n::t("queue.empty_hint"),
+                        regular(11.0),
+                        TEXT_DIM,
+                    );
+                    return;
+                }
+                let step = row_h + 6.0;
+                let list_top = ui.cursor().top();
+                let clip = ui.clip_rect();
+                let first_row = if clip.top() <= list_top {
+                    0
+                } else {
+                    (((clip.top() - list_top) / step).floor() as isize).max(0) as usize
+                }
+                .min(total_rows);
+                let last_row = if clip.bottom() <= list_top {
+                    first_row
+                } else {
+                    ((((clip.bottom() - list_top) / step).ceil() as isize) + 1)
+                        .clamp(0, total_rows as isize) as usize
+                }
+                .max(first_row);
+                if first_row > 0 {
+                    ui.allocate_exact_size(
+                        Vec2::new(width, first_row as f32 * step),
+                        Sense::hover(),
+                    );
+                }
+                let current_id = self.current_id;
+                let is_playing = self.is_playing;
+                for idx in first_row..last_row {
+                    let queue_idx = idx;
+                    let id = self.queue[idx];
+                    let Some(track) = self.library.track(id).cloned() else {
+                        continue;
+                    };
+                    let active = Some(id) == current_id;
+                    let tex = self.cover_texture_thumb(&ctx, &track, 64);
                     let (row_rect, resp) =
                         ui.allocate_exact_size(Vec2::new(width, row_h), Sense::click());
                     let hovered = resp.hovered();
@@ -728,12 +776,8 @@ impl ShoalApp {
                             paint_icon(
                                 painter,
                                 art.center(),
-                                if self.is_playing { 13.0 } else { 12.0 },
-                                if self.is_playing {
-                                    Icon::Pause
-                                } else {
-                                    Icon::Play
-                                },
+                                if is_playing { 13.0 } else { 12.0 },
+                                if is_playing { Icon::Pause } else { Icon::Play },
                                 GOLD_BRIGHT,
                                 1.7,
                             );
@@ -842,29 +886,23 @@ impl ShoalApp {
                         if active {
                             self.toggle_play();
                         } else {
-                            to_play = Some((*id, *queue_idx));
+                            to_play = Some((id, queue_idx));
                         }
                     }
                     let _ = idx;
+                    if idx + 1 < total_rows {
+                        ui.add_space(6.0);
+                    }
                 }
-                if items.is_empty() {
-                    ui.add_space(24.0);
-                    let painter = ui.painter();
-                    let r = ui.available_rect_before_wrap();
-                    painter.text(
-                        Pos2::new(r.center().x, r.top() + 40.0),
-                        Align2::CENTER_CENTER,
-                        crate::i18n::t("queue.empty_title"),
-                        medium(13.0),
-                        TEXT_SOFT,
-                    );
-                    painter.text(
-                        Pos2::new(r.center().x, r.top() + 62.0),
-                        Align2::CENTER_CENTER,
-                        crate::i18n::t("queue.empty_hint"),
-                        regular(11.0),
-                        TEXT_DIM,
-                    );
+                if last_row < total_rows {
+                    let target_end = list_top + total_rows as f32 * step - 6.0;
+                    let current = ui.cursor().top();
+                    if target_end > current {
+                        ui.allocate_exact_size(
+                            Vec2::new(width, target_end - current),
+                            Sense::hover(),
+                        );
+                    }
                 }
             });
         if let Some((id, qpos)) = to_play {
@@ -917,7 +955,7 @@ impl ShoalApp {
                     Pos2::new(lrect.left() + 30.0, lrect.center().y),
                     Vec2::splat(58.0),
                 );
-                let tex = self.cover_texture(&ctx, track);
+                let tex = self.cover_texture_thumb(&ctx, track, 96);
                 radial_glow(painter, art.center(), 54.0, with_alpha(GOLD, 50), 0.35);
                 paint_cover(
                     painter,

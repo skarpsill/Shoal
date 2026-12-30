@@ -4,10 +4,12 @@
 //! filesystem scanning via `lofty` and small formatting helpers used by the UI.
 
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
+use std::sync::{Arc, OnceLock};
+use std::time::UNIX_EPOCH;
 
 use lofty::picture::PictureType;
 use lofty::prelude::{Accessor, AudioFile, TaggedFileExt};
@@ -25,7 +27,7 @@ const DEFAULT_ALBUM: &str = "Без альбома";
 const DEFAULT_GENRE: &str = "Без жанра";
 
 const MAX_SCAN_DEPTH: u8 = 8;
-const MAX_SCAN_FILES: usize = 5000;
+const MAX_SCAN_FILES: usize = 1_000_000;
 const MAX_ART_SIDE: u32 = 512;
 
 const PLAYLIST_ALL: &str = "Вся медиатека";
@@ -73,6 +75,44 @@ pub struct Track {
     /// Sample peak (0..1+) stored alongside loudness for clip guard.
     #[serde(default)]
     pub peak_level: Option<f32>,
+    /// Last seen file size and modification time, used by incremental scans.
+    #[serde(default)]
+    pub file_size: u64,
+    #[serde(default)]
+    pub file_mtime_secs: u64,
+    #[serde(default)]
+    pub file_mtime_nanos: u32,
+}
+
+/// Cheap file identity for incremental scans (path + size + modification time).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct FileStamp {
+    pub size: u64,
+    pub mtime_secs: u64,
+    pub mtime_nanos: u32,
+}
+
+fn metadata_stamp(meta: &fs::Metadata) -> FileStamp {
+    let mtime = meta
+        .modified()
+        .ok()
+        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+        .unwrap_or_default();
+    FileStamp {
+        size: meta.len(),
+        mtime_secs: mtime.as_secs(),
+        mtime_nanos: mtime.subsec_nanos(),
+    }
+}
+
+impl Track {
+    pub fn file_stamp(&self) -> FileStamp {
+        FileStamp {
+            size: self.file_size,
+            mtime_secs: self.file_mtime_secs,
+            mtime_nanos: self.file_mtime_nanos,
+        }
+    }
 }
 
 pub fn display_tag(s: &str) -> &str {
@@ -300,7 +340,17 @@ pub struct Artist {
     pub hires: bool,
 }
 
-#[derive(Clone, Debug, Default)]
+/// Normalize a user search query once per frame/view.
+pub fn search_tokens(query: &str) -> Vec<String> {
+    query
+        .trim()
+        .to_lowercase()
+        .split_whitespace()
+        .map(str::to_string)
+        .collect()
+}
+
+#[derive(Clone, Copy, Debug, Default)]
 pub struct LibraryStats {
     pub tracks: usize,
     pub albums: usize,
@@ -308,6 +358,8 @@ pub struct LibraryStats {
     pub hires: usize,
     pub non_hires: usize,
     pub lossless: usize,
+    pub favorites: usize,
+    pub folders: usize,
     pub total_duration: f64, // seconds
 }
 
@@ -322,6 +374,22 @@ pub struct Library {
     /// Persisted hierarchy of folders/files below `roots` plus loose files.
     #[serde(default)]
     pub folder_tree: Vec<FolderNode>,
+    /// Lazily built ID lookup (kept out of the snapshot).
+    #[serde(skip)]
+    pub(crate) id_index: OnceLock<HashMap<u64, usize>>,
+    /// Lazily built lowercase searchable text aligned with `tracks`.
+    #[serde(skip)]
+    pub(crate) search_text: OnceLock<Vec<String>>,
+    #[serde(skip)]
+    pub(crate) albums_cache: OnceLock<Vec<Album>>,
+    #[serde(skip)]
+    pub(crate) artists_cache: OnceLock<Vec<Artist>>,
+    #[serde(skip)]
+    pub(crate) folders_cache: OnceLock<Vec<FolderGroup>>,
+    #[serde(skip)]
+    pub(crate) smart_cache: OnceLock<Vec<SmartPlaylist>>,
+    #[serde(skip)]
+    pub(crate) stats_cache: OnceLock<LibraryStats>,
 }
 
 impl Library {
@@ -509,21 +577,143 @@ impl Library {
             playlists,
             roots: Vec::new(),
             folder_tree: Vec::new(),
+            ..Library::default()
         };
         library.rebuild_folder_tree();
         library
     }
 
+    fn invalidate_caches(&mut self) {
+        self.id_index.take();
+        self.search_text.take();
+        self.albums_cache.take();
+        self.artists_cache.take();
+        self.folders_cache.take();
+        self.smart_cache.take();
+        self.stats_cache.take();
+    }
+
+    fn id_map(&self) -> &HashMap<u64, usize> {
+        self.id_index.get_or_init(|| {
+            let mut map = HashMap::with_capacity(self.tracks.len());
+            for (idx, track) in self.tracks.iter().enumerate() {
+                map.entry(track.id).or_insert(idx);
+            }
+            map
+        })
+    }
+
+    fn search_texts(&self) -> &[String] {
+        self.search_text.get_or_init(|| {
+            self.tracks
+                .iter()
+                .map(|track| {
+                    let folder = track
+                        .path
+                        .as_deref()
+                        .and_then(|p| p.parent())
+                        .map(|p| p.display().to_string())
+                        .unwrap_or_default();
+                    format!(
+                        "{} {} {} {} {} {} {}",
+                        track.title,
+                        track.artist,
+                        track.album,
+                        track.genre,
+                        track.format,
+                        track.year,
+                        folder
+                    )
+                    .to_lowercase()
+                })
+                .collect()
+        })
+    }
+
     pub fn index_of(&self, id: u64) -> Option<usize> {
-        self.tracks.iter().position(|t| t.id == id)
+        self.id_map().get(&id).copied()
     }
 
     pub fn track(&self, id: u64) -> Option<&Track> {
-        self.tracks.iter().find(|t| t.id == id)
+        self.index_of(id).and_then(|idx| self.tracks.get(idx))
     }
 
     pub fn track_mut(&mut self, id: u64) -> Option<&mut Track> {
-        self.tracks.iter_mut().find(|t| t.id == id)
+        let idx = self.index_of(id)?;
+        self.invalidate_caches();
+        self.tracks.get_mut(idx)
+    }
+
+    /// Toggle/update favourite without invalidating the derived/search caches.
+    pub fn set_favorite(&mut self, id: u64, favorite: bool) -> bool {
+        let Some(idx) = self.index_of(id) else {
+            return false;
+        };
+        let Some(track) = self.tracks.get_mut(idx) else {
+            return false;
+        };
+        track.favorite = favorite;
+        if let Some(stats) = self.stats_cache.get_mut() {
+            let favorites = self.tracks.iter().filter(|t| t.favorite).count();
+            stats.favorites = favorites;
+        }
+        true
+    }
+
+    /// Store R128 analysis without dropping indexed non-metadata caches.
+    pub fn set_analysis(&mut self, id: u64, lufs: f32, peak: f32) -> bool {
+        let Some(idx) = self.index_of(id) else {
+            return false;
+        };
+        let Some(track) = self.tracks.get_mut(idx) else {
+            return false;
+        };
+        track.loudness_lufs = Some(lufs);
+        track.peak_level = Some(peak);
+        true
+    }
+
+    /// Drop transient full-size cover pixels after they have been written to
+    /// the disk cache, so a large library does not keep all decoded covers.
+    pub fn release_art_cache(&mut self) {
+        for track in &mut self.tracks {
+            track.art = None;
+        }
+    }
+
+    pub(crate) fn matches_search_at(&self, idx: usize, tokens: &[String]) -> bool {
+        if tokens.is_empty() {
+            return true;
+        }
+        let Some(text) = self.search_texts().get(idx) else {
+            return false;
+        };
+        tokens.iter().all(|word| text.contains(word.as_str()))
+    }
+
+    /// Match one track ID against pre-tokenized lowercase query words.
+    pub fn matches_search_tokens(&self, id: u64, tokens: &[String]) -> bool {
+        if tokens.is_empty() {
+            return true;
+        }
+        let Some(idx) = self.index_of(id) else {
+            return false;
+        };
+        self.matches_search_at(idx, tokens)
+    }
+
+    /// Indices in `tracks` matching the query, based on the cached lowercase search text.
+    pub fn search_ids(&self, query: &str) -> Vec<u64> {
+        let tokens = search_tokens(query);
+        if tokens.is_empty() {
+            return self.tracks.iter().map(|t| t.id).collect();
+        }
+        self.tracks
+            .iter()
+            .enumerate()
+            .filter(|(idx, _)| self.matches_search_at(*idx, &tokens))
+            .map(|(_, track)| track.id)
+            .collect()
     }
 
     /// Allocate the next unused track id.
@@ -540,6 +730,223 @@ impl Library {
         id
     }
 
+    /// Apply an incremental scan result: update changed paths in place
+    /// (preserving ids and favourites), adopt moved files by size+mtime,
+    /// remove missing files only below roots that scanned completely, and
+    /// leave tracks of temporarily unavailable roots untouched.
+    pub fn apply_scan(&mut self, report: &mut ScanReport) -> ScanUpdate {
+        let mut update = ScanUpdate::default();
+        if report.cancelled {
+            return update;
+        }
+        let incoming = std::mem::take(&mut report.tracks);
+        let has_incoming = !incoming.is_empty();
+        if has_incoming && self.tracks.iter().any(|t| t.is_demo) {
+            self.tracks.retain(|t| !t.is_demo);
+            update.had_demo = true;
+        }
+        self.invalidate_caches();
+
+        let mut path_to_idx: HashMap<PathBuf, usize> = HashMap::new();
+        for (idx, track) in self.tracks.iter().enumerate() {
+            if let Some(path) = &track.path {
+                path_to_idx.entry(path.clone()).or_insert(idx);
+            }
+        }
+
+        let mut fresh: Vec<Track> = Vec::new();
+        let mut seen_incoming: HashSet<PathBuf> = HashSet::new();
+        for mut track in incoming {
+            let Some(path) = track.path.clone() else {
+                continue;
+            };
+            if !seen_incoming.insert(path.clone()) {
+                continue;
+            }
+            if let Some(&idx) = path_to_idx.get(&path) {
+                if let Some(existing) = self.tracks.get_mut(idx) {
+                    let id = existing.id;
+                    let favorite = existing.favorite;
+                    track.id = id;
+                    track.favorite = favorite;
+                    track.is_demo = false;
+                    // A changed file needs a fresh R128 analysis; unchanged
+                    // files were skipped by the scanner and keep their result.
+                    track.loudness_lufs = None;
+                    track.peak_level = None;
+                    *existing = track;
+                    update.updated_ids.push(id);
+                    continue;
+                }
+            }
+            fresh.push(track);
+        }
+
+        // Missing tracks are candidates for removal only under complete scans.
+        let mut missing_by_key: HashMap<(FileStamp, String), Vec<u64>> = HashMap::new();
+        let mut candidate_removed_ids: Vec<u64> = Vec::new();
+        if !report.complete_roots.is_empty() {
+            for track in &self.tracks {
+                if track.is_demo {
+                    continue;
+                }
+                let Some(path) = track.path.as_deref() else {
+                    continue;
+                };
+                let under_complete = report
+                    .complete_roots
+                    .iter()
+                    .any(|root| path.starts_with(root) || path_key(path).starts_with(root));
+                if !under_complete {
+                    continue;
+                }
+                if report.seen_paths.contains(path) {
+                    continue;
+                }
+                // A track may also be covered by another library root that was
+                // not part of this scan (for example a temporarily absent drive).
+                let other_library_root = self.roots.iter().any(|root| {
+                    let root_key = path_key(root);
+                    let complete = report
+                        .complete_roots
+                        .iter()
+                        .any(|scanned| path_key(scanned) == root_key);
+                    !complete && path_key(path).starts_with(&root_key)
+                });
+                if other_library_root {
+                    continue;
+                }
+                let stamp = track.file_stamp();
+                candidate_removed_ids.push(track.id);
+                if stamp.size > 0 {
+                    missing_by_key
+                        .entry((stamp, track.format.to_ascii_uppercase()))
+                        .or_default()
+                        .push(track.id);
+                }
+            }
+        }
+
+        let mut moved_old_ids: HashSet<u64> = HashSet::new();
+        let mut unmatched_fresh: Vec<Track> = Vec::new();
+        let candidate_set: HashSet<u64> = candidate_removed_ids.iter().copied().collect();
+        let mut old_by_id: HashMap<u64, Track> = HashMap::new();
+        for track in &self.tracks {
+            if candidate_set.contains(&track.id) {
+                old_by_id.insert(track.id, track.clone());
+            }
+        }
+        for mut track in fresh {
+            let key = (track.file_stamp(), track.format.to_ascii_uppercase());
+            let matched = missing_by_key.get_mut(&key).and_then(|ids| ids.pop());
+            if let Some(old_id) = matched {
+                if let Some(old) = old_by_id.get(&old_id) {
+                    track.id = old.id;
+                    track.favorite = old.favorite;
+                    track.loudness_lufs = old.loudness_lufs;
+                    track.peak_level = old.peak_level;
+                    track.color_seed = old.color_seed;
+                    if track.art.is_none() {
+                        track.art = old.art.clone();
+                    }
+                    if !moved_old_ids.insert(old_id) {
+                        // Already moved; treat the extra copy as a new track.
+                        track.id = 0;
+                        unmatched_fresh.push(track);
+                    } else {
+                        update.moved_ids.push(old_id);
+                        unmatched_fresh.push(track);
+                    }
+                } else {
+                    unmatched_fresh.push(track);
+                }
+            } else {
+                unmatched_fresh.push(track);
+            }
+        }
+        let removed_set: HashSet<u64> = candidate_removed_ids.iter().copied().collect();
+        self.tracks.retain(|t| !removed_set.contains(&t.id));
+        for id in candidate_removed_ids {
+            if !moved_old_ids.contains(&id) {
+                update.removed_ids.push(id);
+            }
+        }
+
+        for mut track in unmatched_fresh {
+            if track.id == 0 {
+                track.id = self.assign_id();
+                update.added_ids.push(track.id);
+            }
+            self.tracks.push(track);
+        }
+
+        // Playlists and standard collections.
+        if update.had_demo {
+            let all_ids: Vec<u64> = self.tracks.iter().map(|t| t.id).collect();
+            let hires_ids: Vec<u64> = self
+                .tracks
+                .iter()
+                .filter(|t| t.is_hires())
+                .map(|t| t.id)
+                .collect();
+            let recent_start = update.added_ids.len().saturating_sub(8);
+            let mut recent_ids = update.added_ids[recent_start..].to_vec();
+            if recent_ids.is_empty() {
+                recent_ids = all_ids.clone();
+            }
+            self.playlists = vec![
+                Playlist {
+                    name: PLAYLIST_ALL.to_string(),
+                    description: PLAYLIST_ALL_DESC.to_string(),
+                    track_ids: all_ids,
+                    seed: 101,
+                },
+                Playlist {
+                    name: PLAYLIST_HIRES.to_string(),
+                    description: PLAYLIST_HIRES_DESC.to_string(),
+                    track_ids: hires_ids,
+                    seed: 102,
+                },
+                Playlist {
+                    name: PLAYLIST_RECENT.to_string(),
+                    description: PLAYLIST_RECENT_DESC.to_string(),
+                    track_ids: recent_ids,
+                    seed: 103,
+                },
+            ];
+        } else {
+            let removed: HashSet<u64> = update.removed_ids.iter().copied().collect();
+            if !removed.is_empty() {
+                for playlist in &mut self.playlists {
+                    playlist.track_ids.retain(|id| !removed.contains(id));
+                }
+            }
+            if !update.added_ids.is_empty() {
+                let added_set: HashSet<u64> = update.added_ids.iter().copied().collect();
+                let added_hires: Vec<u64> = self
+                    .tracks
+                    .iter()
+                    .filter(|t| t.is_hires() && added_set.contains(&t.id))
+                    .map(|t| t.id)
+                    .collect();
+                for playlist in &mut self.playlists {
+                    match playlist.name.as_str() {
+                        PLAYLIST_ALL => extend_unique(&mut playlist.track_ids, &update.added_ids),
+                        PLAYLIST_HIRES => extend_unique(&mut playlist.track_ids, &added_hires),
+                        _ => {}
+                    }
+                }
+            }
+        }
+        if let Some(max_id) = self.tracks.iter().map(|t| t.id).max() {
+            if self.next_id <= max_id {
+                self.next_id = max_id.saturating_add(1);
+            }
+        }
+        self.invalidate_caches();
+        update
+    }
+
     /// Merge freshly imported tracks into the library.
     ///
     /// When demo tracks are present they are dropped and the playlists are
@@ -550,6 +957,7 @@ impl Library {
         if tracks.is_empty() {
             return;
         }
+        self.invalidate_caches();
 
         let had_demo = self.tracks.iter().any(|t| t.is_demo);
         if had_demo {
@@ -639,6 +1047,7 @@ impl Library {
 
     /// Remove demo tracks and drop their ids from playlists.
     pub fn remove_demo(&mut self) {
+        self.invalidate_caches();
         self.tracks.retain(|t| !t.is_demo);
         let existing: BTreeSet<u64> = self.tracks.iter().map(|t| t.id).collect();
         for playlist in &mut self.playlists {
@@ -647,7 +1056,11 @@ impl Library {
     }
 
     /// Albums grouped by (album, artist), ordered by year descending, then title.
-    pub fn albums(&self) -> Vec<Album> {
+    pub fn albums(&self) -> &[Album] {
+        self.albums_cache.get_or_init(|| self.compute_albums())
+    }
+
+    fn compute_albums(&self) -> Vec<Album> {
         let mut grouped: BTreeMap<(String, String), Vec<&Track>> = BTreeMap::new();
         for track in &self.tracks {
             grouped
@@ -695,7 +1108,11 @@ impl Library {
     }
 
     /// Artists grouped by name, sorted alphabetically.
-    pub fn artists(&self) -> Vec<Artist> {
+    pub fn artists(&self) -> &[Artist] {
+        self.artists_cache.get_or_init(|| self.compute_artists())
+    }
+
+    fn compute_artists(&self) -> Vec<Artist> {
         let mut grouped: BTreeMap<String, Vec<&Track>> = BTreeMap::new();
         for track in &self.tracks {
             grouped.entry(track.artist.clone()).or_default().push(track);
@@ -725,16 +1142,37 @@ impl Library {
     }
 
     pub fn stats(&self) -> LibraryStats {
-        let hires = self.tracks.iter().filter(|t| t.is_hires()).count();
-        LibraryStats {
-            tracks: self.tracks.len(),
-            albums: self.albums().len(),
-            artists: self.artists().len(),
-            hires,
-            non_hires: self.tracks.len() - hires,
-            lossless: self.tracks.iter().filter(|t| t.is_lossless()).count(),
-            total_duration: self.tracks.iter().map(|t| t.duration).sum(),
-        }
+        *self.stats_cache.get_or_init(|| {
+            let mut hires = 0usize;
+            let mut lossless = 0usize;
+            let mut favorites = 0usize;
+            let mut total_duration = 0.0f64;
+            let mut album_keys: HashSet<(&str, &str)> = HashSet::with_capacity(self.tracks.len());
+            let mut artist_keys: HashSet<&str> = HashSet::new();
+            let mut folder_keys: HashSet<&Path> = HashSet::new();
+            for track in &self.tracks {
+                hires += usize::from(track.is_hires());
+                lossless += usize::from(track.is_lossless());
+                favorites += usize::from(track.favorite);
+                total_duration += track.duration;
+                album_keys.insert((track.album.as_str(), track.artist.as_str()));
+                artist_keys.insert(track.artist.as_str());
+                if let Some(parent) = track.path.as_deref().and_then(Path::parent) {
+                    folder_keys.insert(parent);
+                }
+            }
+            LibraryStats {
+                tracks: self.tracks.len(),
+                albums: album_keys.len(),
+                artists: artist_keys.len(),
+                hires,
+                non_hires: self.tracks.len() - hires,
+                lossless,
+                favorites,
+                folders: folder_keys.len(),
+                total_duration,
+            }
+        })
     }
 
     /// Existing tracks referenced by a playlist, in playlist order.
@@ -756,6 +1194,7 @@ impl Library {
         if self.tracks.len() == before {
             return false;
         }
+        self.invalidate_caches();
         for playlist in &mut self.playlists {
             playlist.track_ids.retain(|track_id| *track_id != id);
         }
@@ -773,6 +1212,7 @@ impl Library {
             return false;
         }
         self.roots.push(root);
+        self.invalidate_caches();
         self.roots.sort_by(|a, b| {
             natural_cmp(
                 &a.to_string_lossy().to_lowercase(),
@@ -792,6 +1232,7 @@ impl Library {
             return Vec::new();
         };
         let removed_root = self.roots.remove(pos);
+        self.invalidate_caches();
         let remaining = self.roots.clone();
         let mut removed_ids = Vec::new();
         self.tracks.retain(|track| {
@@ -823,6 +1264,7 @@ impl Library {
     /// any root (demo tracks, individually dropped files) are grouped by their
     /// parent directory as top-level nodes so they stay visible in "Folders".
     pub fn rebuild_folder_tree(&mut self) {
+        self.invalidate_caches();
         let roots = self.roots.clone();
         let mut tree: Vec<FolderNode> = Vec::new();
         let mut assigned: BTreeSet<usize> = BTreeSet::new();
@@ -906,7 +1348,11 @@ impl Library {
     /// Grouping uses the OS path (not metadata), and tracks inside a folder
     /// are ordered by a Unicode-aware natural comparison of their file names.
     /// This keeps Cyrillic and CJK folders/playlists in a stable order.
-    pub fn folders(&self) -> Vec<FolderGroup> {
+    pub fn folders(&self) -> &[FolderGroup] {
+        self.folders_cache.get_or_init(|| self.compute_folders())
+    }
+
+    fn compute_folders(&self) -> Vec<FolderGroup> {
         let mut grouped: BTreeMap<PathBuf, Vec<&Track>> = BTreeMap::new();
         for track in &self.tracks {
             let Some(path) = track.path.as_deref() else {
@@ -992,7 +1438,12 @@ impl Library {
     }
 
     /// Dynamic playlists generated from artist and genre metadata.
-    pub fn smart_playlists(&self) -> Vec<SmartPlaylist> {
+    pub fn smart_playlists(&self) -> &[SmartPlaylist] {
+        self.smart_cache
+            .get_or_init(|| self.compute_smart_playlists())
+    }
+
+    fn compute_smart_playlists(&self) -> Vec<SmartPlaylist> {
         let mut out: Vec<SmartPlaylist> = Vec::new();
         let mut artists: BTreeMap<String, Vec<u64>> = BTreeMap::new();
         let mut genres: BTreeMap<String, Vec<u64>> = BTreeMap::new();
@@ -1035,32 +1486,90 @@ impl Library {
 
 #[derive(Clone, Debug, Default)]
 pub struct ScanReport {
-    pub tracks: Vec<Track>,   // freshly scanned tracks with id 0
-    pub scanned_files: usize, // audio files attempted
-    pub skipped_files: usize, // unsupported/corrupt/unreadable
-    pub dsd_found: usize,     // .dsf/.dff files seen
+    pub tracks: Vec<Track>,     // freshly scanned/new/changed tracks
+    pub scanned_files: usize,   // supported audio files found
+    pub unchanged_files: usize, // skipped tag reads because path+size+mtime matched
+    pub skipped_files: usize,   // unsupported/corrupt/unreadable
+    pub dsd_found: usize,       // .dsf/.dff files seen
     pub from_dirs: usize,
+    pub seen_paths: HashSet<PathBuf>,
+    pub complete_roots: Vec<PathBuf>,
+    pub incomplete_roots: Vec<PathBuf>,
+    pub cancelled: bool,
+}
+
+impl ScanReport {
+    pub fn merge(&mut self, other: ScanReport) {
+        self.tracks.extend(other.tracks);
+        self.scanned_files += other.scanned_files;
+        self.unchanged_files += other.unchanged_files;
+        self.skipped_files += other.skipped_files;
+        self.dsd_found += other.dsd_found;
+        self.from_dirs += other.from_dirs;
+        self.seen_paths.extend(other.seen_paths);
+        self.complete_roots.extend(other.complete_roots);
+        self.incomplete_roots.extend(other.incomplete_roots);
+        self.cancelled |= other.cancelled;
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct ScanUpdate {
+    pub added_ids: Vec<u64>,
+    pub updated_ids: Vec<u64>,
+    pub moved_ids: Vec<u64>,
+    pub removed_ids: Vec<u64>,
+    pub had_demo: bool,
 }
 
 /// Scan a single audio file or a directory recursively for audio metadata.
 pub fn scan_path(path: &Path) -> ScanReport {
+    let known = HashMap::new();
+    scan_path_incremental(path, &known, None)
+}
+
+/// Incremental scan: files whose path, size and mtime match `known` are not
+/// re-read with lofty; their paths are still reported in `seen_paths`.
+pub fn scan_path_incremental(
+    path: &Path,
+    known: &HashMap<PathBuf, FileStamp>,
+    cancel: Option<&AtomicBool>,
+) -> ScanReport {
     let mut report = ScanReport::default();
+    if cancel.is_some_and(|flag| flag.load(AtomicOrdering::Relaxed)) {
+        report.cancelled = true;
+        return report;
+    }
     let metadata = match fs::metadata(path) {
         Ok(meta) => meta,
-        Err(_) => return report,
+        Err(_) => {
+            report.incomplete_roots.push(path.to_path_buf());
+            return report;
+        }
     };
 
     if metadata.is_file() {
-        scan_single_file(path, &mut report);
+        scan_single_file(path, &mut report, known, cancel);
+        if report.cancelled {
+            report.incomplete_roots.push(path.to_path_buf());
+        } else {
+            report.complete_roots.push(path.to_path_buf());
+        }
     } else if metadata.is_dir() {
         let mut files_seen = 0usize;
-        scan_dir(path, 0, &mut report, &mut files_seen);
+        let complete = scan_dir(path, 0, &mut report, &mut files_seen, known, cancel);
         if report.scanned_files > 0 {
             report.from_dirs = 1;
         }
-        report.tracks.sort_by(|a, b| compare_scanned_tracks(a, b));
+        if !report.cancelled {
+            report.tracks.sort_by(|a, b| compare_scanned_tracks(a, b));
+        }
+        if complete && !report.cancelled {
+            report.complete_roots.push(path_key(path));
+        } else {
+            report.incomplete_roots.push(path_key(path));
+        }
     }
-
     report
 }
 
@@ -1130,6 +1639,9 @@ fn demo_track(
         color_seed,
         loudness_lufs: None,
         peak_level: None,
+        file_size: 0,
+        file_mtime_secs: 0,
+        file_mtime_nanos: 0,
     }
 }
 
@@ -1253,8 +1765,20 @@ fn sort_folder_node(node: &mut FolderNode) {
 }
 
 fn extend_unique(dst: &mut Vec<u64>, src: &[u64]) {
+    if src.is_empty() {
+        return;
+    }
+    if dst.len().saturating_mul(src.len()) <= 1024 {
+        for &id in src {
+            if !dst.contains(&id) {
+                dst.push(id);
+            }
+        }
+        return;
+    }
+    let mut seen: BTreeSet<u64> = dst.iter().copied().collect();
     for &id in src {
-        if !dst.contains(&id) {
+        if seen.insert(id) {
             dst.push(id);
         }
     }
@@ -1353,20 +1877,42 @@ fn extension_lower(path: &Path) -> Option<String> {
         .map(|ext| ext.trim().to_ascii_lowercase())
 }
 
-fn scan_dir(dir: &Path, depth: u8, report: &mut ScanReport, files_seen: &mut usize) {
+fn scan_dir(
+    dir: &Path,
+    depth: u8,
+    report: &mut ScanReport,
+    files_seen: &mut usize,
+    known: &HashMap<PathBuf, FileStamp>,
+    cancel: Option<&AtomicBool>,
+) -> bool {
+    if cancel.is_some_and(|flag| flag.load(AtomicOrdering::Relaxed)) {
+        report.cancelled = true;
+        return false;
+    }
     if *files_seen >= MAX_SCAN_FILES {
-        return;
+        return true;
     }
     let read_dir = match fs::read_dir(dir) {
         Ok(rd) => rd,
-        Err(_) => return,
+        Err(_) => return false,
     };
 
-    let mut entries: Vec<fs::DirEntry> = read_dir.filter_map(|entry| entry.ok()).collect();
+    let mut entries: Vec<fs::DirEntry> = Vec::new();
+    for entry in read_dir {
+        match entry {
+            Ok(entry) => entries.push(entry),
+            Err(_) => return false,
+        }
+    }
     entries.sort_by_key(|entry| entry.file_name());
 
+    let mut complete = true;
     let mut subdirs: Vec<PathBuf> = Vec::new();
     for entry in entries {
+        if cancel.is_some_and(|flag| flag.load(AtomicOrdering::Relaxed)) {
+            report.cancelled = true;
+            return false;
+        }
         if *files_seen >= MAX_SCAN_FILES {
             break;
         }
@@ -1378,7 +1924,10 @@ fn scan_dir(dir: &Path, depth: u8, report: &mut ScanReport, files_seen: &mut usi
         // directories are never recursed into (avoids loops).
         let file_type = match entry.file_type() {
             Ok(ft) => ft,
-            Err(_) => continue,
+            Err(_) => {
+                complete = false;
+                continue;
+            }
         };
         if file_type.is_dir() {
             if depth < MAX_SCAN_DEPTH {
@@ -1386,19 +1935,41 @@ fn scan_dir(dir: &Path, depth: u8, report: &mut ScanReport, files_seen: &mut usi
             }
         } else if file_type.is_file() {
             *files_seen += 1;
-            scan_single_file(&entry.path(), report);
+            scan_single_file(&entry.path(), report, known, cancel);
+            if report.cancelled {
+                return false;
+            }
         }
     }
 
     for subdir in subdirs {
+        if cancel.is_some_and(|flag| flag.load(AtomicOrdering::Relaxed)) {
+            report.cancelled = true;
+            return false;
+        }
         if *files_seen >= MAX_SCAN_FILES {
             break;
         }
-        scan_dir(&subdir, depth + 1, report, files_seen);
+        if !scan_dir(&subdir, depth + 1, report, files_seen, known, cancel) {
+            complete = false;
+            if report.cancelled {
+                return false;
+            }
+        }
     }
+    complete
 }
 
-fn scan_single_file(path: &Path, report: &mut ScanReport) {
+fn scan_single_file(
+    path: &Path,
+    report: &mut ScanReport,
+    known: &HashMap<PathBuf, FileStamp>,
+    cancel: Option<&AtomicBool>,
+) {
+    if cancel.is_some_and(|flag| flag.load(AtomicOrdering::Relaxed)) {
+        report.cancelled = true;
+        return;
+    }
     let Some(ext) = extension_lower(path) else {
         return;
     };
@@ -1409,7 +1980,21 @@ fn scan_single_file(path: &Path, report: &mut ScanReport) {
         report.dsd_found += 1;
     }
     report.scanned_files += 1;
-    match read_track(path, &ext) {
+    report.seen_paths.insert(path.to_path_buf());
+    let stamp = match fs::metadata(path) {
+        Ok(meta) => metadata_stamp(&meta),
+        Err(_) => {
+            report.skipped_files += 1;
+            return;
+        }
+    };
+    if let Some(known_stamp) = known.get(path) {
+        if *known_stamp == stamp {
+            report.unchanged_files += 1;
+            return;
+        }
+    }
+    match read_track_with_stamp(path, &ext, stamp) {
         Some(track) => report.tracks.push(track),
         None => report.skipped_files += 1,
     }
@@ -1421,7 +2006,7 @@ fn clean_tag(value: Option<std::borrow::Cow<'_, str>>) -> Option<String> {
         .filter(|text| !text.is_empty())
 }
 
-fn read_track(path: &Path, ext: &str) -> Option<Track> {
+fn read_track_with_stamp(path: &Path, ext: &str, stamp: FileStamp) -> Option<Track> {
     let tagged = Probe::open(path)
         .ok()
         .and_then(|probe| probe.guess_file_type().ok())
@@ -1562,7 +2147,9 @@ fn read_track(path: &Path, ext: &str) -> Option<Track> {
         format_from_extension(ext).to_string()
     };
     let color_seed = seed_from_text(&format!("{}|{}", album, artist));
-    let art = tag.and_then(extract_cover_art);
+    // Cover art is decoded lazily when a row becomes visible; keeping decoded
+    // RGBA for every scanned file would be unbounded on large libraries.
+    let art = None;
 
     Some(Track {
         id: 0,
@@ -1586,6 +2173,9 @@ fn read_track(path: &Path, ext: &str) -> Option<Track> {
         color_seed,
         loudness_lufs: None,
         peak_level: None,
+        file_size: stamp.size,
+        file_mtime_secs: stamp.mtime_secs,
+        file_mtime_nanos: stamp.mtime_nanos,
     })
 }
 
@@ -1626,6 +2216,14 @@ fn extract_cover_art(tag: &Tag) -> Option<CoverArt> {
     })
 }
 
+/// Decode embedded cover art for one file on demand (used by the bounded
+/// cover cache instead of holding RGBA for every track during a scan).
+pub(crate) fn load_embedded_cover(path: &Path) -> Option<CoverArt> {
+    let tagged = Probe::open(path).ok()?.read().ok()?;
+    let tag = tagged.primary_tag().or_else(|| tagged.first_tag())?;
+    extract_cover_art(tag)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1653,6 +2251,9 @@ mod tests {
             color_seed: 42,
             loudness_lufs: None,
             peak_level: None,
+            file_size: 0,
+            file_mtime_secs: 0,
+            file_mtime_nanos: 0,
         }
     }
 
@@ -2164,5 +2765,341 @@ mod tests {
         assert_eq!(natural_cmp("2. Трек", "10. Трек"), Ordering::Less);
         assert_eq!(natural_cmp("01. 夜明け", "2. 東京"), Ordering::Less);
         assert_eq!(natural_cmp("Ёлка", "яблоко"), Ordering::Less);
+    }
+    fn linear_search_reference(library: &Library, query: &str) -> Vec<u64> {
+        let q = query.trim().to_lowercase();
+        if q.is_empty() {
+            return library.tracks.iter().map(|t| t.id).collect();
+        }
+        let tokens: Vec<&str> = q.split_whitespace().collect();
+        library
+            .tracks
+            .iter()
+            .filter(|track| {
+                let folder = track
+                    .path
+                    .as_deref()
+                    .and_then(|p| p.parent())
+                    .map(|p| p.display().to_string())
+                    .unwrap_or_default();
+                let hay = format!(
+                    "{} {} {} {} {} {} {}",
+                    track.title,
+                    track.artist,
+                    track.album,
+                    track.genre,
+                    track.format,
+                    track.year,
+                    folder
+                )
+                .to_lowercase();
+                tokens.iter().all(|w| hay.contains(w))
+            })
+            .map(|t| t.id)
+            .collect()
+    }
+
+    #[test]
+    fn search_index_matches_linear_search_with_unicode_and_invalidation() {
+        let mut lib = Library::default();
+        let entries = [
+            (
+                "1",
+                "Ночь в Токио",
+                "Полярный квартет",
+                "Северное сияние",
+                "Эмбиент",
+                "/music/Япония/ночь.flac",
+            ),
+            (
+                "2",
+                "同名曲",
+                "坂本龍一",
+                "同じアルバム",
+                "ジャズ",
+                "/music/東京/同名.flac",
+            ),
+            (
+                "3",
+                "أغنية مكررة",
+                "فرقة الرياض",
+                "ألبوم مكرر",
+                "كلاسيكي",
+                "/music/الرياض/1.wav",
+            ),
+            (
+                "4",
+                "Same Track",
+                "Duplicate Name",
+                "Same Album",
+                "Ambient",
+                "/music/Same/folder-0001/a.wav",
+            ),
+            (
+                "5",
+                "Same Track",
+                "Duplicate Name",
+                "Same Album",
+                "Ambient",
+                "/music/Same/folder-0002/b.flac",
+            ),
+            (
+                "6",
+                "夜曲",
+                "東京アンビエント",
+                "Same Album",
+                "Ambient",
+                "/music/東京/夜.flac",
+            ),
+        ];
+        for (idx, (id, title, artist, album, genre, folder)) in entries.iter().enumerate() {
+            let mut track = make_track(Some(folder), idx % 2 == 0);
+            track.id = id.parse().unwrap();
+            track.title = title.to_string();
+            track.artist = artist.to_string();
+            track.album = album.to_string();
+            track.genre = genre.to_string();
+            lib.tracks.push(track);
+        }
+        lib.next_id = 7;
+        lib.invalidate_caches();
+        let queries = [
+            "",
+            "   ",
+            "ночь",
+            "НОЧЬ",
+            "токио",
+            "東京",
+            "同名",
+            "الرياض",
+            "ألبوم",
+            "same track",
+            "duplicate ambient",
+            "wav 1",
+            "folder-0001",
+            "夜",
+            "not-found",
+        ];
+        for query in queries {
+            assert_eq!(
+                lib.search_ids(query),
+                linear_search_reference(&lib, query),
+                "query {query:?}"
+            );
+            let tokens = search_tokens(query);
+            for track in &lib.tracks {
+                assert_eq!(
+                    lib.matches_search_tokens(track.id, &tokens),
+                    linear_search_reference(&lib, query).contains(&track.id),
+                    "track {} query {query:?}",
+                    track.id
+                );
+            }
+        }
+        // Mutating metadata invalidates the cached lowercase text.
+        let tracks_len = lib.tracks.len();
+        assert_eq!(tracks_len, 6);
+        lib.track_mut(1).unwrap().title = "Летний день".into();
+        assert_eq!(lib.search_ids("ночь"), Vec::<u64>::new());
+        assert_eq!(lib.search_ids("летний"), vec![1]);
+        // Removing a track updates the index too.
+        assert!(lib.remove_track(4));
+        assert_eq!(lib.search_ids("same track"), vec![5]);
+        assert!(lib.track(4).is_none());
+        // Favorite/analysis updates do not change search results.
+        assert!(lib.set_favorite(5, true));
+        assert!(lib.set_analysis(5, -14.0, 0.9));
+        assert_eq!(lib.search_ids("same track"), vec![5]);
+        assert_eq!(lib.stats().favorites, 1);
+        assert!(lib.track(5).unwrap().favorite);
+        // Derived collections update after invalidation.
+        let before_albums = lib.albums().len();
+        let mut added = make_track(Some("/music/new/album.flac"), false);
+        added.id = 100;
+        added.album = "New Album".into();
+        added.artist = "New Artist".into();
+        lib.next_id = 101;
+        lib.install_imported(vec![added]);
+        assert_eq!(lib.albums().len(), before_albums + 1);
+    }
+
+    fn known_map(library: &Library) -> HashMap<PathBuf, FileStamp> {
+        library
+            .tracks
+            .iter()
+            .filter_map(|t| t.path.as_ref().map(|p| (p.clone(), t.file_stamp())))
+            .collect()
+    }
+
+    #[test]
+    fn incremental_scan_skips_unchanged_rescans_changed_and_handles_cancel() {
+        let temp = TempDirGuard::new("incr_scan");
+        let dir = temp.path();
+        let a = dir.join("a.wav");
+        let b = dir.join("b.wav");
+        write_silent_wav(&a, 44_100, 2, 16, 441);
+        write_silent_wav(&b, 44_100, 2, 16, 441);
+        let first = scan_path_incremental(dir, &HashMap::new(), None);
+        assert_eq!(first.tracks.len(), 2);
+        assert_eq!(first.unchanged_files, 0);
+        assert_eq!(first.scanned_files, 2);
+        assert_eq!(first.complete_roots.len(), 1);
+        assert!(first.tracks.iter().all(|t| t.file_size > 0));
+
+        let known: HashMap<PathBuf, FileStamp> = first
+            .tracks
+            .iter()
+            .map(|t| (t.path.clone().unwrap(), t.file_stamp()))
+            .collect();
+        // Unchanged directory: no tracks returned, no tag reads needed.
+        let second = scan_path_incremental(dir, &known, None);
+        assert!(second.tracks.is_empty());
+        assert_eq!(second.unchanged_files, 2);
+        assert_eq!(second.scanned_files, 2);
+        assert_eq!(second.seen_paths.len(), 2);
+        assert_eq!(second.complete_roots.len(), 1);
+
+        // Change one file: only that track is re-read.
+        write_silent_wav(&b, 48_000, 1, 24, 960);
+        let third = scan_path_incremental(dir, &known, None);
+        assert_eq!(third.unchanged_files, 1);
+        assert_eq!(third.tracks.len(), 1);
+        let changed = &third.tracks[0];
+        assert_eq!(changed.path.as_deref(), Some(b.as_path()));
+        assert_eq!(changed.sample_rate, 48_000);
+        assert_ne!(changed.file_stamp(), known[&b]);
+
+        // Cancellation stops the walk and marks the report.
+        let cancel = AtomicBool::new(true);
+        let cancelled = scan_path_incremental(dir, &known, Some(&cancel));
+        assert!(cancelled.cancelled);
+
+        // A temporarily unavailable root is incomplete, never a deletion signal.
+        let missing = dir.join("unavailable");
+        let missing_report = scan_path_incremental(&missing, &known, None);
+        assert!(missing_report.complete_roots.is_empty());
+        assert!(!missing_report.incomplete_roots.is_empty());
+    }
+
+    #[test]
+    fn apply_scan_preserves_identity_handles_move_delete_duplicate_and_unavailable() {
+        let temp = TempDirGuard::new("incr_apply");
+        let dir = temp.path();
+        let root = fs::canonicalize(dir).unwrap();
+        let a = dir.join("a.wav");
+        let b = dir.join("b.wav");
+        let c = dir.join("c.wav");
+        write_silent_wav(&a, 44_100, 2, 16, 441);
+        write_silent_wav(&b, 44_100, 2, 16, 882);
+        write_silent_wav(&c, 44_100, 2, 16, 1323);
+
+        let mut library = Library::default();
+        assert!(library.add_root(&root));
+        let mut initial = scan_path_incremental(&root, &HashMap::new(), None);
+        let first_update = library.apply_scan(&mut initial);
+        assert_eq!(first_update.added_ids.len(), 3);
+        assert_eq!(library.tracks.len(), 3);
+        library.rebuild_folder_tree();
+        let id_a = library
+            .tracks
+            .iter()
+            .find(|t| t.path.as_deref() == Some(a.as_path()))
+            .unwrap()
+            .id;
+        let id_b = library
+            .tracks
+            .iter()
+            .find(|t| t.path.as_deref() == Some(b.as_path()))
+            .unwrap()
+            .id;
+        let id_c = library
+            .tracks
+            .iter()
+            .find(|t| t.path.as_deref() == Some(c.as_path()))
+            .unwrap()
+            .id;
+        assert!(library.set_favorite(id_a, true));
+        assert!(library.set_analysis(id_a, -15.5, 0.75));
+        assert!(library.set_favorite(id_b, true));
+        assert!(library.set_analysis(id_b, -14.0, 0.8));
+        library.playlists.push(Playlist {
+            name: "Mix".into(),
+            description: String::new(),
+            track_ids: vec![id_a, id_b, id_c],
+            seed: 1,
+        });
+
+        // Repeat pass: nothing added/updated/removed, identity and analysis kept.
+        let known = known_map(&library);
+        let mut repeat = scan_path_incremental(&root, &known, None);
+        assert_eq!(repeat.unchanged_files, 3);
+        let update = library.apply_scan(&mut repeat);
+        assert!(update.added_ids.is_empty());
+        assert!(update.updated_ids.is_empty());
+        assert!(update.removed_ids.is_empty());
+        assert!(update.moved_ids.is_empty());
+        let ta = library.track(id_a).unwrap();
+        assert!(ta.favorite);
+        assert_eq!(ta.loudness_lufs, Some(-15.5));
+        assert_eq!(ta.peak_level, Some(0.75));
+        assert_eq!(library.tracks.len(), 3);
+
+        // Move b -> moved.wav: same size/mtime preserves its id, favourite and analysis.
+        let moved = dir.join("moved.wav");
+        fs::rename(&b, &moved).unwrap();
+        let known = known_map(&library);
+        let mut move_report = scan_path_incremental(&root, &known, None);
+        assert_eq!(move_report.tracks.len(), 1);
+        assert_eq!(move_report.tracks[0].path.as_deref(), Some(moved.as_path()));
+        let update = library.apply_scan(&mut move_report);
+        assert_eq!(update.moved_ids, vec![id_b]);
+        assert!(update.added_ids.is_empty());
+        assert!(update.removed_ids.is_empty());
+        let tb = library.track(id_b).unwrap();
+        assert_eq!(tb.path.as_deref(), Some(moved.as_path()));
+        assert!(tb.favorite);
+        assert_eq!(tb.loudness_lufs, Some(-14.0));
+        assert_eq!(library.tracks.len(), 3);
+        assert_eq!(library.playlists[0].track_ids, vec![id_a, id_b, id_c]);
+
+        // Duplicate entries in a merged scan report must not duplicate a path.
+        let mut dup_report = scan_path_incremental(&root, &known_map(&library), None);
+        let dup_copy = dup_report.tracks.clone();
+        dup_report.tracks.extend(dup_copy);
+        let update = library.apply_scan(&mut dup_report);
+        assert!(update.added_ids.is_empty());
+        assert_eq!(library.tracks.len(), 3);
+
+        // Changed file: id/favourite kept, metadata refreshed, old analysis reset.
+        write_silent_wav(&a, 48_000, 1, 24, 1600);
+        let known = known_map(&library);
+        let mut changed_report = scan_path_incremental(&root, &known, None);
+        let update = library.apply_scan(&mut changed_report);
+        assert_eq!(update.updated_ids, vec![id_a]);
+        let ta = library.track(id_a).unwrap();
+        assert!(ta.favorite);
+        assert_eq!(ta.sample_rate, 48_000);
+        assert_eq!(ta.loudness_lufs, None);
+        assert_eq!(ta.peak_level, None);
+
+        // Deleted file is removed from tracks and playlists.
+        fs::remove_file(&c).unwrap();
+        let known = known_map(&library);
+        let mut delete_report = scan_path_incremental(&root, &known, None);
+        let update = library.apply_scan(&mut delete_report);
+        assert_eq!(update.removed_ids, vec![id_c]);
+        assert!(library.track(id_c).is_none());
+        assert!(library
+            .playlists
+            .iter()
+            .all(|p| !p.track_ids.contains(&id_c)));
+
+        // Unavailable disk/root: no complete roots, existing tracks stay intact.
+        let missing = dir.join("unplugged-drive");
+        let known = known_map(&library);
+        let mut unavailable = scan_path_incremental(&missing, &known, None);
+        let update = library.apply_scan(&mut unavailable);
+        assert!(update.added_ids.is_empty() && update.removed_ids.is_empty());
+        assert_eq!(library.tracks.len(), 2);
     }
 }

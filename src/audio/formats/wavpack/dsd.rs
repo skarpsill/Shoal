@@ -758,7 +758,8 @@ impl WavPackDsdReader {
                 Ok(Some(group)) => {
                     if group.next_offset <= self.next_offset {
                         if self.last_error.is_none() {
-                            self.last_error = Some("WavPack DSD: курсор чтения не продвигается".into());
+                            self.last_error =
+                                Some("WavPack DSD: курсор чтения не продвигается".into());
                         }
                         break;
                     }

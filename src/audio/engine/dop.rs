@@ -80,9 +80,7 @@ fn dop_ring_capacity(sample_rate: u32) -> usize {
     ((sample_rate as usize) / 4).clamp(4096, 262_144)
 }
 
-pub(super) fn new_dop_ring(
-    sample_rate: u32,
-) -> (Producer<DopFrame>, Consumer<DopFrame>) {
+pub(super) fn new_dop_ring(sample_rate: u32) -> (Producer<DopFrame>, Consumer<DopFrame>) {
     RingBuffer::new(dop_ring_capacity(sample_rate))
 }
 
@@ -292,11 +290,17 @@ pub(super) fn spawn_dop_worker(
                     if !seeked {
                         if let Some(track) = pending.prepare_next {
                             if shared.finished.load(Ordering::Relaxed) {
-                                shared.record_prepare_error("gapless: DoP current track already finished".into());
+                                shared.record_prepare_error(
+                                    "gapless: DoP current track already finished".into(),
+                                );
                             } else if !next_sources.is_empty() {
-                                shared.record_prepare_error("gapless: DoP next source already queued".into());
+                                shared.record_prepare_error(
+                                    "gapless: DoP next source already queued".into(),
+                                );
                             } else if !track.is_dsd() {
-                                shared.record_prepare_error("gapless: DoP next track is not DSD".into());
+                                shared.record_prepare_error(
+                                    "gapless: DoP next track is not DSD".into(),
+                                );
                             } else if let Some(path) = track.path.as_ref() {
                                 match DsdDopSource::open(path) {
                                     Ok(next) if next.sample_rate == sample_rate => {
@@ -311,7 +315,9 @@ pub(super) fn spawn_dop_worker(
                                     Err(err) => shared.record_prepare_error(err),
                                 }
                             } else {
-                                shared.record_prepare_error("gapless: DoP next track has no path".into());
+                                shared.record_prepare_error(
+                                    "gapless: DoP next track has no path".into(),
+                                );
                             }
                         }
                     }
@@ -452,9 +458,7 @@ pub(super) fn renderer<T: DopSample>(shared: Arc<DopShared>) -> impl FnMut(&mut 
         for frame in data.chunks_mut(2).take(frames_total) {
             let payload = if active {
                 match consumer.peek() {
-                    Ok(frame) if frame.generation == generation => {
-                        consumer.pop().ok()
-                    }
+                    Ok(frame) if frame.generation == generation => consumer.pop().ok(),
                     _ => None,
                 }
             } else {
@@ -467,10 +471,8 @@ pub(super) fn renderer<T: DopSample>(shared: Arc<DopShared>) -> impl FnMut(&mut 
                 }
                 current_track_seq = Some(rendered.track_seq);
                 played_frames += 1;
-                frame[0] =
-                    T::from_dop_word(dop_word_i32(marker_fa, rendered.payload[0]));
-                frame[1] =
-                    T::from_dop_word(dop_word_i32(marker_fa, rendered.payload[1]));
+                frame[0] = T::from_dop_word(dop_word_i32(marker_fa, rendered.payload[0]));
+                frame[1] = T::from_dop_word(dop_word_i32(marker_fa, rendered.payload[1]));
                 written += 1;
             } else {
                 // Keep DoP markers running during pause/end-of-file with the
@@ -738,8 +740,7 @@ mod tests {
         }
         impl Drop for Tracked {
             fn drop(&mut self) {
-                self.alive
-                    .fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+                self.alive.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
             }
         }
         impl DopPayloadSource for Tracked {
@@ -804,13 +805,13 @@ mod tests {
         .unwrap();
         let deadline = Instant::now() + Duration::from_secs(2);
         while shared.decoder_error().is_none() {
-            assert!(Instant::now() < deadline, "DoP decoder error was not reported");
+            assert!(
+                Instant::now() < deadline,
+                "DoP decoder error was not reported"
+            );
             std::thread::sleep(Duration::from_millis(1));
         }
-        assert_eq!(
-            shared.decoder_error().as_deref(),
-            Some("dop decode failed")
-        );
+        assert_eq!(shared.decoder_error().as_deref(), Some("dop decode failed"));
         assert_eq!(shared.device_error(), None);
     }
 
@@ -846,7 +847,10 @@ mod tests {
         }
         assert_eq!(payload_bits(buf[0]), 0);
         assert_eq!(payload_bits(buf[1]), 0x8055);
-        assert!(buf[0] == payload_word(false, [0x00, 0x00]) || buf[0] == payload_word(true, [0x00, 0x00]));
+        assert!(
+            buf[0] == payload_word(false, [0x00, 0x00])
+                || buf[0] == payload_word(true, [0x00, 0x00])
+        );
 
         shared.request_seek(1.0, rate);
         let deadline = Instant::now() + Duration::from_secs(2);
@@ -860,7 +864,10 @@ mod tests {
         }
         let pos = (rate as u16) & 0xffff;
         let payload = ((buf[0] as u32) >> 8) & 0xFFFF;
-        assert_eq!(payload, u32::from(u16::from_be_bytes([(pos >> 8) as u8, pos as u8])));
+        assert_eq!(
+            payload,
+            u32::from(u16::from_be_bytes([(pos >> 8) as u8, pos as u8]))
+        );
     }
     fn write_temp_dsf(tag: &str, left_byte: u8, right_byte: u8) -> std::path::PathBuf {
         let unique = std::time::SystemTime::now()
@@ -930,6 +937,9 @@ mod tests {
             color_seed: 0,
             loudness_lufs: None,
             peak_level: None,
+            file_size: 0,
+            file_mtime_secs: 0,
+            file_mtime_nanos: 0,
         }
     }
 
@@ -942,14 +952,8 @@ mod tests {
         let (producer, consumer) = new_dop_ring(rate);
         let shared = Arc::new(DopShared::new(0, false, commands.clone(), consumer));
         let source = DsdDopSource::open(&path_a).expect("open dsf A");
-        let _worker = spawn_dop_worker(
-            Box::new(source),
-            producer,
-            shared.clone(),
-            commands,
-            rate,
-        )
-        .unwrap();
+        let _worker =
+            spawn_dop_worker(Box::new(source), producer, shared.clone(), commands, rate).unwrap();
         // Give A time to reach EOF while B is only prepared afterwards.
         std::thread::sleep(Duration::from_millis(10));
         shared.prepare_next(&dsd_track(&path_b));
@@ -990,5 +994,4 @@ mod tests {
         let _ = std::fs::remove_file(path_a);
         let _ = std::fs::remove_file(path_b);
     }
-
 }

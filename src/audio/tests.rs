@@ -5830,17 +5830,16 @@ fn source_player_gapless_chain_float_marks_boundary_and_continues() {
 #[test]
 fn source_player_gapless_chain_exact_i32_is_bit_exact() {
     let a = ExactIntSource::new(48000, 32, &[[100, -100], [200, -200], [300, -300]]);
-    let b = ExactIntSource::new(48000, 32, &[[400, -400], [500, -500], [600, -600], [700, -700]]);
+    let b = ExactIntSource::new(
+        48000,
+        32,
+        &[[400, -400], [500, -500], [600, -600], [700, -700]],
+    );
     let mut player = SourcePlayer::new(Box::new(a), 48000, EqSettings::default(), 0.);
     player.defer_output_gain();
-    player
-        .queue_next_source(Box::new(b), 0.0, true)
-        .unwrap();
+    player.queue_next_source(Box::new(b), 0.0, true).unwrap();
     let mut out = vec![0i32; 10 * 2];
-    assert_eq!(
-        player.fill_exact_i32_into(&mut out, 10),
-        Some((7, true))
-    );
+    assert_eq!(player.fill_exact_i32_into(&mut out, 10), Some((7, true)));
     assert_eq!(
         &out[..14],
         &[100, -100, 200, -200, 300, -300, 400, -400, 500, -500, 600, -600, 700, -700]
@@ -5967,7 +5966,12 @@ fn drain_exact_chain(mut player: SourcePlayer, chunk: usize) -> (Vec<i32>, Vec<u
         };
         let base = out.len() / 2;
         out.extend_from_slice(&buf[..written * 2]);
-        boundaries.extend(player.take_output_boundaries().into_iter().map(|o| base + o));
+        boundaries.extend(
+            player
+                .take_output_boundaries()
+                .into_iter()
+                .map(|o| base + o),
+        );
         if finished {
             break;
         }
@@ -5984,7 +5988,12 @@ fn drain_float_chain(mut player: SourcePlayer, chunk: usize) -> (Vec<f64>, Vec<u
         let (written, finished) = player.fill_stereo(&mut buf, 1.0);
         let base = out.len() / 2;
         out.extend_from_slice(&buf[..written * 2]);
-        boundaries.extend(player.take_output_boundaries().into_iter().map(|o| base + o));
+        boundaries.extend(
+            player
+                .take_output_boundaries()
+                .into_iter()
+                .map(|o| base + o),
+        );
         if finished {
             break;
         }
@@ -6049,7 +6058,11 @@ fn source_player_gapless_chain_wav_flac_alac_is_exact() {
     let frames_a: Vec<[i16; 2]> = (0..500)
         .map(|i| [(i * 61 - 12000) as i16, (12000 - i * 37) as i16])
         .collect();
-    let wav_path = write_temp_file("gapless_wav_flac", "wav", &pcm16_wav_bytes(2, 44_100, &frames_a));
+    let wav_path = write_temp_file(
+        "gapless_wav_flac",
+        "wav",
+        &pcm16_wav_bytes(2, 44_100, &frames_a),
+    );
     let flac_path = flac_fixture_path("pcm16_44100_stereo.flac");
     let mut expected: Vec<i32> = frames_a
         .iter()
@@ -6080,7 +6093,11 @@ fn source_player_gapless_chain_wav_flac_alac_is_exact() {
     let frames_b: Vec<[i16; 2]> = (0..600)
         .map(|i| [(i * 43 - 9000) as i16, (9000 - i * 29) as i16])
         .collect();
-    let wav_b_path = write_temp_file("gapless_alac_wav", "wav", &pcm16_wav_bytes(2, 48_000, &frames_b));
+    let wav_b_path = write_temp_file(
+        "gapless_alac_wav",
+        "wav",
+        &pcm16_wav_bytes(2, 48_000, &frames_b),
+    );
     let alac_path = alac_fixture_path("pcm16_48000_stereo.m4a");
     let mut expected_b = raw_s16_left(&alac_fixture_raw("pcm16_48000_stereo"));
     expected_b.extend(
@@ -6267,7 +6284,10 @@ fn source_player_gapless_chain_100_short_tracks_and_repeat_one() {
     for i in 0..100 {
         assert!((out[i * 2] - i as f64 * 0.01).abs() < 1e-9, "track {i}");
     }
-    assert_eq!(player.take_output_boundaries(), (1..100).collect::<Vec<_>>());
+    assert_eq!(
+        player.take_output_boundaries(),
+        (1..100).collect::<Vec<_>>()
+    );
 
     // Repeat-one is the same ID queued once more as a fresh decoder state.
     let mut repeat = SourcePlayer::new(

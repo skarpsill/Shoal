@@ -20,7 +20,7 @@ impl ShoalApp {
                 self.library.add_root(&dir);
                 dir
             } else {
-                p
+                std::fs::canonicalize(&p).unwrap_or(p)
             };
             if !existing.contains(&resolved) {
                 existing.push(resolved);
@@ -35,25 +35,44 @@ impl ShoalApp {
         self.add_error = None;
         self.scanning = true;
         self.scan_label = label;
+        // Stop any previous background scan before replacing the receiver.
+        self.scan_cancel.store(true, Ordering::Relaxed);
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.scan_cancel = cancel.clone();
+        let known: std::collections::HashMap<PathBuf, crate::model::FileStamp> = self
+            .library
+            .tracks
+            .iter()
+            .filter_map(|t| t.path.as_ref().map(|path| (path.clone(), t.file_stamp())))
+            .collect();
         let (tx, rx) = channel::<ScanReport>();
         std::thread::spawn(move || {
             let mut merged = ScanReport::default();
             for path in existing {
-                if path.is_dir() {
-                    merged.from_dirs += 1;
+                if cancel.load(Ordering::Relaxed) {
+                    merged.cancelled = true;
+                    break;
                 }
-                let r = scan_path(&path);
-                merged.tracks.extend(r.tracks);
-                merged.scanned_files += r.scanned_files;
-                merged.skipped_files += r.skipped_files;
-                merged.dsd_found += r.dsd_found;
-                merged.from_dirs += r
-                    .from_dirs
-                    .saturating_sub(if path.is_dir() { 1 } else { 0 });
+                let r = crate::model::scan_path_incremental(&path, &known, Some(&cancel));
+                let cancelled = r.cancelled;
+                merged.merge(r);
+                if cancelled || cancel.load(Ordering::Relaxed) {
+                    merged.cancelled = true;
+                    break;
+                }
             }
             let _ = tx.send(merged);
         });
         self.scan_rx = Some(rx);
+    }
+
+    pub(crate) fn cancel_scan(&mut self) {
+        if !self.scanning {
+            return;
+        }
+        self.scan_cancel.store(true, Ordering::Relaxed);
+        self.scan_rx = None;
+        self.scanning = false;
     }
 
     pub(super) fn poll_scan(&mut self) {
@@ -62,7 +81,9 @@ impl ShoalApp {
             Ok(report) => {
                 self.scan_rx = None;
                 self.scanning = false;
-                self.finish_import(report);
+                if !report.cancelled {
+                    self.finish_import(report);
+                }
             }
             Err(TryRecvError::Disconnected) => {
                 self.scan_rx = None;
@@ -73,7 +94,7 @@ impl ShoalApp {
         }
     }
 
-    fn finish_import(&mut self, report: ScanReport) {
+    fn finish_import(&mut self, mut report: ScanReport) {
         let mut notes: Vec<String> = Vec::new();
         if report.dsd_found > 0 {
             notes.push(tr!("scan.dsd_files", count = report.dsd_found));
@@ -87,7 +108,7 @@ impl ShoalApp {
             format!(" {}", notes.join(", "))
         };
 
-        if report.tracks.is_empty() {
+        if report.tracks.is_empty() && report.unchanged_files == 0 {
             let msg = if report.scanned_files == 0 {
                 crate::i18n::t("scan.no_audio_found").to_owned()
             } else {
@@ -99,22 +120,51 @@ impl ShoalApp {
             return;
         }
 
-        let was_demo = self.library.tracks.iter().any(|t| t.is_demo);
-        let old_ids: HashSet<u64> = self.library.tracks.iter().map(|t| t.id).collect();
-        let before = self.library.tracks.len();
-        let _ = before;
-        self.library.install_imported(report.tracks);
-        let imported_ids: Vec<u64> = self
-            .library
-            .tracks
-            .iter()
-            .filter(|t| !old_ids.contains(&t.id) && !t.is_demo)
-            .map(|t| t.id)
-            .collect();
-        let added = imported_ids.len();
-
         self.cancel_prepared_next();
-        if was_demo {
+        let update = self.library.apply_scan(&mut report);
+        let added = update.added_ids.len();
+        let added_ids = update.added_ids.clone();
+        let had_demo = update.had_demo;
+        for id in update
+            .updated_ids
+            .iter()
+            .chain(update.removed_ids.iter())
+            .chain(update.moved_ids.iter())
+        {
+            self.cover_cache.remove(*id);
+            if update.updated_ids.contains(id) {
+                crate::storage::remove_cached_cover(*id);
+            }
+        }
+        let removed_set: HashSet<u64> = update.removed_ids.iter().copied().collect();
+        if !removed_set.is_empty() {
+            let was_playing = self.is_playing;
+            self.queue.retain(|id| !removed_set.contains(id));
+            if self.queue_pos >= self.queue.len() {
+                self.queue_pos = self.queue.len().saturating_sub(1);
+            }
+            if self
+                .current_id
+                .is_some_and(|current| removed_set.contains(&current))
+            {
+                self.engine = None;
+                self.gapless_engine_armed_for = None;
+                self.is_playing = false;
+                self.position = 0.0;
+                self.current_id = self
+                    .queue
+                    .get(self.queue_pos)
+                    .copied()
+                    .or_else(|| self.library.tracks.first().map(|t| t.id));
+                if let Some(next) = self.current_id {
+                    if was_playing {
+                        self.start_track(next, 0.0, true);
+                    }
+                }
+            }
+        }
+
+        if had_demo {
             self.engine = None;
             self.gapless_engine_armed_for = None;
             self.engine_error = None;
@@ -132,13 +182,13 @@ impl ShoalApp {
                 ToastKind::Success,
             );
         } else {
-            let mut added_set: HashSet<u64> = imported_ids.iter().copied().collect();
+            let mut added_set: HashSet<u64> = added_ids.iter().copied().collect();
             for id in &self.queue {
                 added_set.remove(id);
             }
-            self.queue.extend(imported_ids.iter().copied());
+            self.queue.extend(added_ids.iter().copied());
             if self.current_id.is_none() {
-                self.current_id = imported_ids
+                self.current_id = added_ids
                     .first()
                     .copied()
                     .or_else(|| self.library.tracks.first().map(|t| t.id));
@@ -153,12 +203,19 @@ impl ShoalApp {
                 );
             }
         }
-        self.library.rebuild_folder_tree();
-        self.expanded_folders
-            .extend(self.library.folder_tree.iter().map(|n| n.path.clone()));
-        self.persist_library();
-        if !self.screenshot_mode {
-            self.start_loudness_analysis();
+        let changed = update.had_demo
+            || !added_ids.is_empty()
+            || !update.updated_ids.is_empty()
+            || !update.moved_ids.is_empty()
+            || !update.removed_ids.is_empty();
+        if changed {
+            self.library.rebuild_folder_tree();
+            self.expanded_folders
+                .extend(self.library.folder_tree.iter().map(|n| n.path.clone()));
+            self.persist_library();
+            if !self.screenshot_mode && (!added_ids.is_empty() || !update.updated_ids.is_empty()) {
+                self.start_loudness_analysis();
+            }
         }
     }
 }

@@ -8,9 +8,7 @@ use cpal::{Device, FromSample, SampleFormat, SizedSample, Stream, StreamConfig, 
 use rtrb::{Consumer, Producer, RingBuffer};
 
 use crate::audio::dsp::clamp_volume;
-use crate::audio::dsp::dither::{
-    quantize_f64_to_i32_mode, DitherMode, DitherRng, GainRamp,
-};
+use crate::audio::dsp::dither::{quantize_f64_to_i32_mode, DitherMode, DitherRng, GainRamp};
 use crate::audio::formats::Md5Status;
 use crate::audio::pipeline::SourcePlayer;
 use crate::audio::{AudioSettings, EqSettings};
@@ -126,12 +124,7 @@ pub(super) struct RenderedFrame {
     data: FrameData,
 }
 
-pub(super) fn new_ring(
-    sample_rate: u32,
-) -> (
-    Producer<RenderedFrame>,
-    Consumer<RenderedFrame>,
-) {
+pub(super) fn new_ring(sample_rate: u32) -> (Producer<RenderedFrame>, Consumer<RenderedFrame>) {
     RingBuffer::new(ring_capacity(sample_rate))
 }
 
@@ -392,8 +385,7 @@ impl EngineShared {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         self.generation.fetch_add(1, Ordering::AcqRel);
-        self.anchor_secs
-            .store(target.to_bits(), Ordering::Release);
+        self.anchor_secs.store(target.to_bits(), Ordering::Release);
         self.position.store(target.to_bits(), Ordering::Relaxed);
         self.finished.store(false, Ordering::Relaxed);
         self.producer_eof.store(false, Ordering::Relaxed);
@@ -452,10 +444,8 @@ impl EngineShared {
     }
 
     pub(super) fn update_audio_settings(&self, settings: &AudioSettings) {
-        self.clip_protection.store(
-            settings.volume.clip_protection,
-            Ordering::Relaxed,
-        );
+        self.clip_protection
+            .store(settings.volume.clip_protection, Ordering::Relaxed);
         self.volume_bits
             .store(settings.volume_linear().to_bits(), Ordering::Relaxed);
         let mut commands = self
@@ -482,8 +472,7 @@ impl EngineShared {
     }
 
     pub(super) fn set_volume_linear(&self, volume: f32) {
-        self.volume_bits
-            .store(volume.to_bits(), Ordering::Relaxed);
+        self.volume_bits.store(volume.to_bits(), Ordering::Relaxed);
     }
 
     pub(super) fn stats(&self) -> EngineStats {
@@ -601,10 +590,7 @@ pub(super) fn spawn_worker(
                                     "gapless: next source already queued".into(),
                                 );
                             } else {
-                                match super::open_raw_source(
-                                    &prepare.track,
-                                    &prepare.settings,
-                                ) {
+                                match super::open_raw_source(&prepare.track, &prepare.settings) {
                                     Ok(raw) => {
                                         if let Err(err) = player.queue_next_source(
                                             raw,
@@ -650,17 +636,12 @@ pub(super) fn spawn_worker(
                             None => continue,
                         }
                     } else {
-                        player.fill_stereo(
-                            &mut float_buf[..RING_CHUNK_FRAMES * 2],
-                            volume as f32,
-                        )
+                        player.fill_stereo(&mut float_buf[..RING_CHUNK_FRAMES * 2], volume as f32)
                     };
                     let fill_ns = elapsed_ns(started);
                     let decode_ns = player.last_decode_ns().min(fill_ns);
                     shared.decode_timing.record(decode_ns);
-                    shared
-                        .dsp_timing
-                        .record(fill_ns.saturating_sub(decode_ns));
+                    shared.dsp_timing.record(fill_ns.saturating_sub(decode_ns));
                     shared.publish_md5(&player);
                     let decode_error = player.decode_error();
                     let boundaries = player.take_output_boundaries();
@@ -670,23 +651,15 @@ pub(super) fn spawn_worker(
                             generation,
                             track_seq: seq,
                             data: if exact {
-                                FrameData::Exact([
-                                    exact_buf[i * 2],
-                                    exact_buf[i * 2 + 1],
-                                ])
+                                FrameData::Exact([exact_buf[i * 2], exact_buf[i * 2 + 1]])
                             } else {
-                                FrameData::Float([
-                                    float_buf[i * 2],
-                                    float_buf[i * 2 + 1],
-                                ])
+                                FrameData::Float([float_buf[i * 2], float_buf[i * 2 + 1]])
                             },
                         };
                         let _ = producer.push(frame);
                     };
                     for i in 0..written {
-                        while boundary_index < boundaries.len()
-                            && i >= boundaries[boundary_index]
-                        {
+                        while boundary_index < boundaries.len() && i >= boundaries[boundary_index] {
                             worker_track_seq = worker_track_seq.saturating_add(1);
                             boundary_index += 1;
                         }
@@ -827,18 +800,8 @@ fn write_float_frame<T>(
                 DitherMode::None
             };
             (
-                Some(quantize_f64_to_i32_mode(
-                    l,
-                    qbits as u8,
-                    mode,
-                    dither_rng,
-                )),
-                Some(quantize_f64_to_i32_mode(
-                    r,
-                    qbits as u8,
-                    mode,
-                    dither_rng,
-                )),
+                Some(quantize_f64_to_i32_mode(l, qbits as u8, mode, dither_rng)),
+                Some(quantize_f64_to_i32_mode(r, qbits as u8, mode, dither_rng)),
             )
         }
         None => (None, None),
@@ -875,13 +838,8 @@ fn write_float_frame<T>(
     }
 }
 
-fn write_exact_frame<T>(
-    out: &mut [T],
-    l: i32,
-    r: i32,
-    channels: usize,
-    zero: T,
-) where
+fn write_exact_frame<T>(out: &mut [T], l: i32, r: i32, channels: usize, zero: T)
+where
     T: SizedSample + FromSample<f64> + FromSample<i32>,
 {
     match channels {
@@ -1041,8 +999,7 @@ pub(super) fn renderer<T: SizedSample + FromSample<f64> + FromSample<i32>>(
             if written > 0 {
                 started = true;
             }
-            let generation_unchanged =
-                shared.generation.load(Ordering::Acquire) == generation;
+            let generation_unchanged = shared.generation.load(Ordering::Acquire) == generation;
             if generation_unchanged {
                 let eof_now = shared.producer_eof.load(Ordering::Acquire)
                     && !matches!(consumer.peek(), Ok(frame) if frame.generation == generation);
@@ -1053,9 +1010,7 @@ pub(super) fn renderer<T: SizedSample + FromSample<f64> + FromSample<i32>>(
                     shared.data_underruns.fetch_add(1, Ordering::Relaxed);
                 }
                 let pos = anchor_secs + played_frames as f64 / sample_rate.max(1) as f64;
-                shared
-                    .position
-                    .store(pos.to_bits(), Ordering::Relaxed);
+                shared.position.store(pos.to_bits(), Ordering::Relaxed);
                 if started {
                     let fill_permille = written as u64 * 1000 / frames_total as u64;
                     shared
@@ -1065,8 +1020,7 @@ pub(super) fn renderer<T: SizedSample + FromSample<f64> + FromSample<i32>>(
             }
             let render_ns = elapsed_ns(callback_started);
             shared.render_timing.record(render_ns);
-            let period_ns = (frames_total as u128 * 1_000_000_000u128)
-                / sample_rate.max(1) as u128;
+            let period_ns = (frames_total as u128 * 1_000_000_000u128) / sample_rate.max(1) as u128;
             if period_ns > 0 {
                 let ratio = (render_ns as u128 * 1000 / period_ns).min(u64::MAX as u128) as u64;
                 shared
@@ -1206,24 +1160,16 @@ mod tests {
         let position = player.position();
         let md5 = md5_code(player.md5_status());
         let shared = Arc::new(EngineShared::new(
-            position, md5, 1.0, true, commands.clone(), consumer,
+            position,
+            md5,
+            1.0,
+            true,
+            commands.clone(),
+            consumer,
         ));
-        let worker = spawn_worker(
-            player,
-            producer,
-            shared.clone(),
-            commands,
-            rate,
-            exact_bits,
-        )
-        .unwrap();
-        let render = Box::new(renderer::<T>(
-            shared.clone(),
-            2,
-            integer_bits,
-            dither,
-            rate,
-        ));
+        let worker =
+            spawn_worker(player, producer, shared.clone(), commands, rate, exact_bits).unwrap();
+        let render = Box::new(renderer::<T>(shared.clone(), 2, integer_bits, dither, rate));
         TestRig {
             shared,
             worker,
@@ -1234,9 +1180,7 @@ mod tests {
     fn empty_shared() -> Arc<EngineShared> {
         let commands = Arc::new(Mutex::new(RenderCommands::default()));
         let (_producer, consumer) = RingBuffer::new(16);
-        Arc::new(EngineShared::new(
-            0.0, 0, 1.0, true, commands, consumer,
-        ))
+        Arc::new(EngineShared::new(0.0, 0, 1.0, true, commands, consumer))
     }
 
     fn wait_for_output<T, F>(rig: &mut TestRig<T>, buf: &mut [T], mut ready: F)
@@ -1404,9 +1348,10 @@ mod tests {
         let mut buf = vec![0.0f32; 128 * 2];
         loop {
             (rig.render)(&mut buf);
-            if buf.chunks_exact(2).any(|p| {
-                (p[0] - expected_l).abs() < 1e-3 && (p[1] - expected_r).abs() < 1e-3
-            }) {
+            if buf
+                .chunks_exact(2)
+                .any(|p| (p[0] - expected_l).abs() < 1e-3 && (p[1] - expected_r).abs() < 1e-3)
+            {
                 break;
             }
             assert!(Instant::now() < deadline, "EQ preamp update never applied");
@@ -1476,10 +1421,7 @@ mod tests {
             assert!(Instant::now() < deadline, "decoder error was not reported");
             std::thread::sleep(Duration::from_millis(1));
         }
-        assert_eq!(
-            rig.shared.decoder_error().as_deref(),
-            Some("decode failed")
-        );
+        assert_eq!(rig.shared.decoder_error().as_deref(), Some("decode failed"));
         assert_eq!(rig.shared.device_error(), None);
         assert_eq!(rig.shared.stats().device_errors, 0);
     }
@@ -1491,8 +1433,7 @@ mod tests {
         }
         impl Drop for Tracked {
             fn drop(&mut self) {
-                self.alive
-                    .fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+                self.alive.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
             }
         }
         impl RawSource for Tracked {
@@ -1518,7 +1459,12 @@ mod tests {
             let commands = Arc::new(Mutex::new(RenderCommands::default()));
             let (producer, consumer) = new_ring(48000);
             let shared = Arc::new(EngineShared::new(
-                0., 0, 1.0, true, commands.clone(), consumer,
+                0.,
+                0,
+                1.0,
+                true,
+                commands.clone(),
+                consumer,
             ));
             let worker = spawn_worker(player, producer, shared, commands, 48000, None).unwrap();
             assert_eq!(alive.load(std::sync::atomic::Ordering::Acquire), 1);
@@ -1554,6 +1500,9 @@ mod tests {
             color_seed: 7,
             loudness_lufs: None,
             peak_level: None,
+            file_size: 0,
+            file_mtime_secs: 0,
+            file_mtime_nanos: 0,
         }
     }
 
@@ -1614,7 +1563,10 @@ mod tests {
             assert!(Instant::now() < deadline, "rate mismatch was not reported");
             std::thread::sleep(Duration::from_millis(1));
         };
-        assert!(error.starts_with("gapless:"), "incompatibility is internal: {error}");
+        assert!(
+            error.starts_with("gapless:"),
+            "incompatibility is internal: {error}"
+        );
         assert_eq!(rig.shared.take_track_transitions(), 0);
         let mut buf = vec![0.0f32; 128 * 2];
         let deadline = Instant::now() + Duration::from_secs(2);
@@ -1641,7 +1593,9 @@ mod tests {
         rig.shared.playing.store(true, Ordering::Relaxed);
         let mut bad = synth_track(48000, 0.2);
         bad.is_demo = false;
-        bad.path = Some(std::path::PathBuf::from("/definitely/missing/shoal_next.wav"));
+        bad.path = Some(std::path::PathBuf::from(
+            "/definitely/missing/shoal_next.wav",
+        ));
         rig.shared
             .prepare_next(&bad, &AudioSettings::default(), 0.0);
         let deadline = Instant::now() + Duration::from_secs(2);
@@ -1652,7 +1606,10 @@ mod tests {
             assert!(Instant::now() < deadline, "prepare error was not reported");
             std::thread::sleep(Duration::from_millis(1));
         };
-        assert!(!error.starts_with("gapless:"), "real error must be visible: {error}");
+        assert!(
+            !error.starts_with("gapless:"),
+            "real error must be visible: {error}"
+        );
         assert_eq!(rig.shared.take_track_transitions(), 0);
         let mut buf = vec![0.0f32; 256 * 2];
         let deadline = Instant::now() + Duration::from_secs(2);
@@ -1661,7 +1618,10 @@ mod tests {
             if buf.iter().any(|s| (*s - 0.25).abs() < 1e-6) {
                 break;
             }
-            assert!(Instant::now() < deadline, "current track stopped after B prepare error");
+            assert!(
+                Instant::now() < deadline,
+                "current track stopped after B prepare error"
+            );
             std::thread::sleep(Duration::from_millis(1));
         }
         assert!(
@@ -1724,5 +1684,139 @@ mod tests {
         shared.record_device_error("second".into());
         assert_eq!(shared.stats().device_errors, 2);
         assert_eq!(shared.device_error().as_deref(), Some("first"));
+    }
+    #[test]
+    #[ignore = "stress run: DSD->PCM playback alongside library search/import work"]
+    fn dsd_pcm_playback_has_no_dropouts_during_library_work() {
+        use crate::audio::formats::RawSource;
+        use crate::audio::prefetch::Prefetch;
+        use crate::model::{Library, Playlist, Track};
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+
+        struct FakeDsdPcm {
+            rate: u32,
+            total: u64,
+            pos: u64,
+        }
+        impl RawSource for FakeDsdPcm {
+            fn sample_rate(&self) -> u32 {
+                self.rate
+            }
+            fn duration(&self) -> f64 {
+                self.total as f64 / self.rate as f64
+            }
+            fn read(&mut self, out: &mut Vec<f64>, wanted_frames: usize) {
+                let n = (self.total - self.pos).min(wanted_frames as u64) as usize;
+                for i in 0..n {
+                    let idx = (self.pos + i as u64) as f64;
+                    let v = (idx * 0.000_7).sin() * 0.4;
+                    out.push(v);
+                    out.push(-v * 0.5);
+                }
+                self.pos += n as u64;
+            }
+            fn seek(&mut self, secs: f64) {
+                let frame = (secs.max(0.0) * self.rate as f64).floor() as u64;
+                self.pos = frame.min(self.total);
+            }
+        }
+        let raw = Prefetch::new(Box::new(FakeDsdPcm {
+            rate: 176_400,
+            total: 176_400 * 3,
+            pos: 0,
+        }))
+        .expect("prefetch");
+        let mut player = SourcePlayer::new(Box::new(raw), 48_000, EqSettings::default(), 0.);
+        player.defer_output_gain();
+        let mut rig = make_rig::<f32>(player, 48_000, None, None, false);
+        rig.shared.playing.store(true, Ordering::Relaxed);
+
+        // Build a 15k-record library and exercise search/import-like reconciliation
+        // on another thread while the render callback consumes DSD->PCM blocks.
+        let done = Arc::new(AtomicBool::new(false));
+        let worker_done = done.clone();
+        let worker = std::thread::spawn(move || {
+            let mut tracks: Vec<Track> = (0..15_000u64)
+                .map(|i| Track {
+                    id: i + 1,
+                    title: format!("Трек {} — 夜 — أغنية", i),
+                    artist: format!("Artist {}", i % 97),
+                    album: format!("Album {}", i / 12),
+                    genre: if i % 2 == 0 {
+                        "Эмбиент".into()
+                    } else {
+                        "Jazz".into()
+                    },
+                    year: 2000 + (i % 25) as u16,
+                    track_no: (i % 20 + 1) as u16,
+                    duration: 240.0,
+                    sample_rate: 96_000,
+                    bit_depth: 24,
+                    channels: 2,
+                    format: "FLAC".into(),
+                    lossless: Some(true),
+                    bitrate_kbps: 2500,
+                    path: Some(format!("/music/album-{}/track-{i}.flac", i / 12).into()),
+                    art: None,
+                    is_demo: false,
+                    favorite: i % 7 == 0,
+                    color_seed: (i % 64) as u32,
+                    loudness_lufs: None,
+                    peak_level: None,
+                    file_size: 0,
+                    file_mtime_secs: 0,
+                    file_mtime_nanos: 0,
+                })
+                .collect();
+            let mut library = Library {
+                tracks: std::mem::take(&mut tracks),
+                next_id: 15_001,
+                playlists: vec![Playlist {
+                    name: "All".into(),
+                    description: String::new(),
+                    track_ids: (1..=15_000).collect(),
+                    seed: 1,
+                }],
+                roots: Vec::new(),
+                folder_tree: Vec::new(),
+                ..Library::default()
+            };
+            while !worker_done.load(Ordering::Relaxed) {
+                for query in [
+                    "",
+                    "ночь",
+                    "夜",
+                    "أغنية",
+                    "Artist 17",
+                    "album-12",
+                    "flac 24",
+                ] {
+                    let ids = library.search_ids(query);
+                    std::hint::black_box(ids.len());
+                }
+                // Simulate a tag-only update/reconciliation path during playback.
+                let mut update = library.search_ids("трек");
+                std::hint::black_box(update.len());
+                update.clear();
+            }
+        });
+
+        let mut buf = vec![0.0f32; 480 * 2]; // 10 ms at 48 kHz
+        let period = Duration::from_millis(10);
+        let mut next = Instant::now() + period;
+        for _ in 0..120 {
+            std::thread::sleep(next.saturating_duration_since(Instant::now()));
+            next += period;
+            (rig.render)(&mut buf);
+        }
+        done.store(true, Ordering::Relaxed);
+        worker.join().expect("library worker");
+        let stats = rig.shared.stats();
+        assert_eq!(
+            stats.data_underruns, 0,
+            "DSD playback dropped under library work"
+        );
+        assert!(stats.callbacks >= 100);
     }
 }

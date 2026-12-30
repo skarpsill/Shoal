@@ -337,17 +337,13 @@ impl ShoalApp {
             return;
         }
         let playlist = self.library.playlists[idx].clone();
+        let tokens = crate::model::search_tokens(&self.search);
         let ids: Vec<u64> = playlist
             .track_ids
             .iter()
             .copied()
             .filter(|id| self.library.track(*id).is_some())
-            .filter(|id| {
-                self.library
-                    .track(*id)
-                    .map(|t| track_matches(t, &self.search))
-                    .unwrap_or(false)
-            })
+            .filter(|id| self.library.matches_search_tokens(*id, &tokens))
             .collect();
         ScrollArea::vertical()
             .id_salt("aura_playlist_detail_scroll")
@@ -514,24 +510,21 @@ impl ShoalApp {
         let Some(playlist) = self
             .library
             .smart_playlists()
-            .into_iter()
+            .iter()
             .find(|p| p.kind == selected.kind && p.key == selected.key)
+            .cloned()
         else {
             self.selected_smart = None;
             return;
         };
 
+        let tokens = crate::model::search_tokens(&self.search);
         let ids: Vec<u64> = playlist
             .track_ids
             .iter()
             .copied()
             .filter(|id| self.library.track(*id).is_some())
-            .filter(|id| {
-                self.library
-                    .track(*id)
-                    .map(|t| track_matches(t, &self.search))
-                    .unwrap_or(false)
-            })
+            .filter(|id| self.library.matches_search_tokens(*id, &tokens))
             .collect();
         let kind_label = match playlist.kind {
             SmartKind::Artist => crate::i18n::t("playlists.kind_artist"),

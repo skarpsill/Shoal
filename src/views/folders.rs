@@ -4,9 +4,14 @@ impl ShoalApp {
     // ── Folders ───────────────────────────────────────────────────────
     pub(crate) fn view_folders(&mut self, ui: &mut Ui) {
         if let Some(selected) = self.selected_folder.clone() {
-            let folders = self.library.folders();
-            if let Some(folder) = folders.iter().find(|f| f.path == selected) {
-                self.view_folder_detail(ui, folder);
+            let folder = self
+                .library
+                .folders()
+                .iter()
+                .find(|f| f.path == selected)
+                .cloned();
+            if let Some(folder) = folder {
+                self.view_folder_detail(ui, &folder);
                 return;
             }
             self.selected_folder = None;

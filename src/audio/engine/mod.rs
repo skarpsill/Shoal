@@ -36,11 +36,11 @@ use super::types::{
 use self::dop::{
     build_dop_stream, new_dop_ring, spawn_dop_worker, DopCommands, DopShared, DopWorker,
 };
+pub(crate) use self::pcm::EngineStats;
 use self::pcm::{
     build_stream, exact_output_bits, new_ring, spawn_worker, EngineShared, PcmWorker,
     RenderCommands,
 };
-pub(crate) use self::pcm::EngineStats;
 
 #[derive(Clone)]
 enum EngineBackend {
@@ -322,8 +322,10 @@ impl AudioEngine {
                                                     device_name: device_name.clone(),
                                                     sample_rate: dop_rate,
                                                     channels: 2,
-                                                    format_label: crate::i18n::t("common.dop_24bit")
-                                                        .to_string(),
+                                                    format_label: crate::i18n::t(
+                                                        "common.dop_24bit",
+                                                    )
+                                                    .to_string(),
                                                     format_bits: 24,
                                                     source_rate: dsd_rate,
                                                     source_bit_depth: 1,
@@ -657,7 +659,12 @@ pub(super) fn open_raw_source(
         .as_deref()
         .and_then(|p| p.extension())
         .and_then(|e| e.to_str())
-        .map(|e| matches!(e.to_ascii_lowercase().as_str(), "m4a" | "mp4" | "m4b" | "caf" | "alac"))
+        .map(|e| {
+            matches!(
+                e.to_ascii_lowercase().as_str(),
+                "m4a" | "mp4" | "m4b" | "caf" | "alac"
+            )
+        })
         .unwrap_or(false);
     let is_aiff_path = track
         .path

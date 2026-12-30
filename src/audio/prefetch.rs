@@ -266,7 +266,8 @@ mod tests {
         }
         impl Drop for Flag {
             fn drop(&mut self) {
-                self.alive.store(false, std::sync::atomic::Ordering::Release);
+                self.alive
+                    .store(false, std::sync::atomic::Ordering::Release);
             }
         }
         impl RawSource for Flag {

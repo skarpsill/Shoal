@@ -27,7 +27,7 @@ use crate::audio::{
     PeqFilterKind, ResamplerQuality, VolumeMode, EQ_BAND_COUNT, EQ_PRESET_NAMES,
 };
 use crate::model::{
-    Album, FolderFile, FolderGroup, FolderNode, Library, SmartKind, SmartPlaylist, Track,
+    Album, Artist, FolderFile, FolderGroup, FolderNode, Library, SmartKind, SmartPlaylist,
 };
 use crate::theme::*;
 use crate::widgets::*;
@@ -55,25 +55,6 @@ const EQ_ZONES: [(&str, usize, usize); 10] = [
     ("audio.eq.zone_upper_high", 13, 14),
     ("audio.eq.zone_top_octave", 14, 15),
 ];
-
-fn track_matches(track: &Track, query: &str) -> bool {
-    let q = query.trim().to_lowercase();
-    if q.is_empty() {
-        return true;
-    }
-    let folder = track
-        .path
-        .as_deref()
-        .and_then(|p| p.parent())
-        .map(|p| p.display().to_string())
-        .unwrap_or_default();
-    let hay = format!(
-        "{} {} {} {} {} {} {}",
-        track.title, track.artist, track.album, track.genre, track.format, track.year, folder
-    )
-    .to_lowercase();
-    q.split_whitespace().all(|w| hay.contains(w))
-}
 
 fn total_duration_label(secs: f64) -> String {
     let mins = (secs / 60.0).round() as u64;
@@ -111,41 +92,37 @@ fn fmt_rate(rate: u32) -> String {
 
 impl ShoalApp {
     // ── Shared page helpers ───────────────────────────────────────────
-    fn play_filtered(&mut self, ids: &[u64], filter: crate::app::TrackFilter) -> Vec<u64> {
+    fn filtered_ids(&self, filter: crate::app::TrackFilter) -> Vec<u64> {
+        self.filtered_ids_limited(filter, None)
+    }
+
+    fn filtered_ids_limited(
+        &self,
+        filter: crate::app::TrackFilter,
+        limit: Option<usize>,
+    ) -> Vec<u64> {
+        let tokens = crate::model::search_tokens(&self.search);
         let mut out = Vec::new();
-        for id in ids {
-            let Some(t) = self.library.track(*id) else {
-                continue;
-            };
-            if !track_matches(t, &self.search) {
+        for (idx, track) in self.library.tracks.iter().enumerate() {
+            if let Some(limit) = limit {
+                if out.len() >= limit {
+                    break;
+                }
+            }
+            if !self.library.matches_search_at(idx, &tokens) {
                 continue;
             }
             let ok = match filter {
                 crate::app::TrackFilter::All => true,
-                crate::app::TrackFilter::Hires => t.is_hires(),
-                crate::app::TrackFilter::Lossless => t.is_lossless(),
-                crate::app::TrackFilter::Favorites => t.favorite,
+                crate::app::TrackFilter::Hires => track.is_hires(),
+                crate::app::TrackFilter::Lossless => track.is_lossless(),
+                crate::app::TrackFilter::Favorites => track.favorite,
             };
             if ok {
-                out.push(*id);
+                out.push(track.id);
             }
         }
         out
-    }
-
-    fn filtered_ids(&self, filter: crate::app::TrackFilter) -> Vec<u64> {
-        self.library
-            .tracks
-            .iter()
-            .filter(|t| track_matches(t, &self.search))
-            .filter(|t| match filter {
-                crate::app::TrackFilter::All => true,
-                crate::app::TrackFilter::Hires => t.is_hires(),
-                crate::app::TrackFilter::Lossless => t.is_lossless(),
-                crate::app::TrackFilter::Favorites => t.favorite,
-            })
-            .map(|t| t.id)
-            .collect()
     }
 }
 

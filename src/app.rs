@@ -1,13 +1,16 @@
 //! Application state, window chrome (sidebar, header, transport, queue, modals)
 //! and playback orchestration. Page bodies live in `views/`.
 mod asio_manager;
+#[cfg(test)]
+mod bench_tests;
 mod chrome;
+mod covers;
 mod import;
 mod input;
 mod overlays;
 mod playback;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, TryRecvError};
@@ -17,8 +20,8 @@ use std::time::{Duration, Instant};
 use eframe::CreationContext;
 use egui::{
     Align, Align2, CentralPanel, Color32, Context, CursorIcon, Frame, Id, Key, Layout, Margin,
-    Modifiers, Panel, Pos2, Rect, RichText, ScrollArea, Sense, Stroke, StrokeKind, TextEdit,
-    TextureHandle, TextureOptions, Ui, UiBuilder, Vec2, ViewportCommand,
+    Modifiers, Panel, Pos2, Rect, RichText, ScrollArea, Sense, Stroke, StrokeKind, TextEdit, Ui,
+    UiBuilder, Vec2, ViewportCommand,
 };
 
 use crate::art::{paint_cover, paint_icon, paint_logo, Icon};
@@ -26,13 +29,12 @@ use crate::audio::{
     analyze_track, leveling_gain_db, list_output_devices, AudioEngine, AudioSettings, DsdMode,
     DsdPcmRatio, LoudnessResult, OutputDevice,
 };
-use crate::model::{
-    expand_tilde, scan_path, Library, LibraryStats, ScanReport, SmartPlaylist, Track,
-};
+use crate::model::{expand_tilde, Library, LibraryStats, ScanReport, SmartPlaylist, Track};
 use crate::settings::{self, AppSettings};
 use crate::storage;
 use crate::theme::*;
 use crate::widgets::*;
+use covers::CoverCache;
 
 pub(crate) const SIDEBAR_W: f32 = 244.0;
 pub(crate) const TOP_H: f32 = 74.0;
@@ -235,8 +237,7 @@ pub struct ShoalApp {
     pub(crate) selected_playlist: Option<usize>,
     pub(crate) selected_smart: Option<SmartPlaylist>,
     pub(crate) selected_folder: Option<PathBuf>,
-    pub(crate) textures: HashMap<u64, TextureHandle>,
-    cover_misses: HashSet<u64>,
+    cover_cache: CoverCache,
     /// Folder-tree nodes currently expanded in the "Folders" view.
     pub(crate) expanded_folders: HashSet<PathBuf>,
     last_session_save: Instant,
@@ -252,6 +253,7 @@ pub struct ShoalApp {
     pub(crate) add_error: Option<String>,
     pub(crate) scanning: bool,
     scan_rx: Option<Receiver<ScanReport>>,
+    scan_cancel: Arc<AtomicBool>,
     pub(crate) scan_label: String,
     pub(crate) toast: Option<Toast>,
 
@@ -295,7 +297,6 @@ impl ShoalApp {
                 loaded.remove_demo();
                 loaded.playlists.retain(|p| !p.track_ids.is_empty());
             }
-            loaded.rebuild_folder_tree();
             if had_demo {
                 let _ = storage::save_library(&loaded);
             }
@@ -441,13 +442,14 @@ impl ShoalApp {
                 .filter(|p| library.folders().iter().any(|f| &f.path == p))
         };
         let selected_smart = if open_detail && view == View::Playlists {
-            library.smart_playlists().into_iter().next()
+            library.smart_playlists().first().cloned()
         } else if let Some(s) = &session {
             match (&s.selected_smart_kind, &s.selected_smart_key) {
                 (Some(kind), Some(key)) => library
                     .smart_playlists()
-                    .into_iter()
-                    .find(|sp| smart_kind_key(sp.kind) == kind && &sp.key == key),
+                    .iter()
+                    .find(|sp| smart_kind_key(sp.kind) == kind && &sp.key == key)
+                    .cloned(),
                 _ => None,
             }
         } else {
@@ -523,8 +525,7 @@ impl ShoalApp {
             selected_playlist,
             selected_smart,
             selected_folder,
-            textures: HashMap::new(),
-            cover_misses: HashSet::new(),
+            cover_cache: CoverCache::new(),
             expanded_folders,
             last_session_save: Instant::now(),
             rng_state: 0x9E37_79B9_7F4A_7C15,
@@ -537,6 +538,7 @@ impl ShoalApp {
             add_error: None,
             scanning: false,
             scan_rx: None,
+            scan_cancel: Arc::new(AtomicBool::new(false)),
             scan_label: String::new(),
             toast: None,
             screenshot_mode,
@@ -660,35 +662,16 @@ impl ShoalApp {
         ctx: &Context,
         track: &Track,
     ) -> Option<egui::TextureId> {
-        if let Some(handle) = self.textures.get(&track.id) {
-            return Some(handle.id());
-        }
-        if self.cover_misses.contains(&track.id) {
-            return None;
-        }
-        let art = if let Some(art) = &track.art {
-            art.clone()
-        } else if !track.is_demo {
-            match storage::load_cached_cover(track.id) {
-                Some(art) => art,
-                None => {
-                    self.cover_misses.insert(track.id);
-                    return None;
-                }
-            }
-        } else {
-            self.cover_misses.insert(track.id);
-            return None;
-        };
-        let image = egui::ColorImage::from_rgba_unmultiplied(art.size, &art.rgba);
-        let handle = ctx.load_texture(
-            format!("aura_cover_{}", track.id),
-            image,
-            TextureOptions::LINEAR,
-        );
-        let id = handle.id();
-        self.textures.insert(track.id, handle);
-        Some(id)
+        self.cover_texture_thumb(ctx, track, covers::DEFAULT_COVER_SIDE)
+    }
+
+    pub(crate) fn cover_texture_thumb(
+        &mut self,
+        ctx: &Context,
+        track: &Track,
+        side: u32,
+    ) -> Option<egui::TextureId> {
+        self.cover_cache.texture(ctx, track, side)
     }
 
     pub(crate) fn show_toast(&mut self, text: impl Into<String>, kind: ToastKind) {
@@ -704,12 +687,15 @@ impl ShoalApp {
         if self.screenshot_mode {
             return;
         }
-        if let Err(err) = storage::save_library(&self.library) {
-            eprintln!("library save failed: {err}");
-            self.show_toast(
-                tr!("toast.library_save_failed", error = err),
-                ToastKind::Error,
-            );
+        match storage::save_library(&self.library) {
+            Ok(()) => self.library.release_art_cache(),
+            Err(err) => {
+                eprintln!("library save failed: {err}");
+                self.show_toast(
+                    tr!("toast.library_save_failed", error = err),
+                    ToastKind::Error,
+                );
+            }
         }
     }
 
@@ -880,9 +866,7 @@ impl ShoalApp {
                 }
                 AnalysisMsg::Track { id, result } => match result {
                     Ok(r) => {
-                        if let Some(t) = self.library.track_mut(id) {
-                            t.loudness_lufs = Some(r.lufs);
-                            t.peak_level = Some(r.peak);
+                        if self.library.set_analysis(id, r.lufs, r.peak) {
                             changed = true;
                         }
                     }
@@ -942,8 +926,7 @@ impl ShoalApp {
         let removed = self.library.remove_root(root);
         let removed_set: HashSet<u64> = removed.iter().copied().collect();
         for id in &removed {
-            self.textures.remove(id);
-            self.cover_misses.remove(id);
+            self.cover_cache.remove(*id);
         }
         self.queue.retain(|id| !removed_set.contains(id));
         if self.queue_pos >= self.queue.len() {

@@ -60,18 +60,12 @@ fn next_queue_choice(
     exists: impl Fn(u64) -> bool,
 ) -> Option<NextChoice> {
     if auto && repeat == RepeatMode::One {
-        return current_id
-            .filter(|id| exists(*id))
-            .map(|id| NextChoice {
-                id,
-                rng_after: rng_state,
-            });
+        return current_id.filter(|id| exists(*id)).map(|id| NextChoice {
+            id,
+            rng_after: rng_state,
+        });
     }
-    let valid: Vec<u64> = queue
-        .iter()
-        .copied()
-        .filter(|id| exists(*id))
-        .collect();
+    let valid: Vec<u64> = queue.iter().copied().filter(|id| exists(*id)).collect();
     if valid.is_empty() {
         return None;
     }
@@ -439,8 +433,11 @@ impl ShoalApp {
     }
 
     pub(crate) fn toggle_favorite(&mut self, id: u64) {
-        if let Some(track) = self.library.track_mut(id) {
-            track.favorite = !track.favorite;
+        let Some(track) = self.library.track(id) else {
+            return;
+        };
+        let favorite = !track.favorite;
+        if self.library.set_favorite(id, favorite) {
             self.persist_library();
         }
     }
@@ -569,8 +566,7 @@ impl ShoalApp {
             return;
         }
         self.library.rebuild_folder_tree();
-        self.textures.remove(&id);
-        self.cover_misses.remove(&id);
+        self.cover_cache.remove(id);
         let was_current = self.current_id == Some(id);
         let was_playing = self.is_playing;
         self.queue.retain(|q| *q != id);
@@ -875,7 +871,11 @@ impl ShoalApp {
             self.persist_session();
         }
         if self.engine.is_some() {
-            if let Some(err) = self.engine.as_ref().and_then(AudioEngine::take_prepare_error) {
+            if let Some(err) = self
+                .engine
+                .as_ref()
+                .and_then(AudioEngine::take_prepare_error)
+            {
                 self.engine_prepared_next = None;
                 self.gapless_engine_armed_for = None;
                 self.gapless_prepare_failed_for = self.current_id;
@@ -1004,15 +1004,7 @@ mod tests {
     fn repeat_one_restarts_the_current_track_without_shuffle() {
         for shuffle in [false, true] {
             assert_eq!(
-                choice(
-                    &[1, 2, 3],
-                    Some(2),
-                    1,
-                    shuffle,
-                    RepeatMode::One,
-                    99,
-                    true
-                ),
+                choice(&[1, 2, 3], Some(2), 1, shuffle, RepeatMode::One, 99, true),
                 Some(NextChoice {
                     id: 2,
                     rng_after: 99
@@ -1024,10 +1016,26 @@ mod tests {
     #[test]
     fn shuffle_choice_is_stable_without_mutating_rng_state() {
         let rng = 0x1234_5678_9ABC_DEF0;
-        let first = choice(&[10, 20, 30, 40], Some(20), 1, true, RepeatMode::Off, rng, true)
-            .unwrap();
-        let second = choice(&[10, 20, 30, 40], Some(20), 1, true, RepeatMode::Off, rng, true)
-            .unwrap();
+        let first = choice(
+            &[10, 20, 30, 40],
+            Some(20),
+            1,
+            true,
+            RepeatMode::Off,
+            rng,
+            true,
+        )
+        .unwrap();
+        let second = choice(
+            &[10, 20, 30, 40],
+            Some(20),
+            1,
+            true,
+            RepeatMode::Off,
+            rng,
+            true,
+        )
+        .unwrap();
         assert_eq!(first, second);
         assert_ne!(first.id, 20);
         assert_ne!(first.rng_after, rng);
@@ -1094,6 +1102,9 @@ mod tests {
             color_seed: 0,
             loudness_lufs: None,
             peak_level: None,
+            file_size: 0,
+            file_mtime_secs: 0,
+            file_mtime_nanos: 0,
         }
     }
 
@@ -1180,5 +1191,4 @@ mod tests {
             &settings
         ));
     }
-
 }
