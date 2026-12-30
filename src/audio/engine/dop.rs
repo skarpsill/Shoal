@@ -35,6 +35,28 @@ pub(crate) struct DopShared {
     /// DSD idle pattern instead of attempting PCM gain.
     pub(crate) muted: AtomicBool,
     pub(crate) frames: AtomicU64,
+    pub(crate) device_errors: AtomicU64,
+    pub(crate) device_error: Mutex<Option<String>>,
+}
+
+impl DopShared {
+    pub(crate) fn record_device_error(&self, message: String) {
+        self.device_errors.fetch_add(1, Ordering::Relaxed);
+        let mut slot = self
+            .device_error
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if slot.is_none() {
+            *slot = Some(message);
+        }
+    }
+
+    pub(crate) fn device_error(&self) -> Option<String> {
+        self.device_error
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
 }
 
 pub(crate) fn build_dop_stream(
@@ -62,13 +84,14 @@ where
     if channels != 2 {
         return Err(crate::i18n::t("error.dop_stereo_only").to_string());
     }
+    let error_shared = shared.clone();
     let mut render = renderer::<T>(shared);
     let stream = device
         .build_output_stream::<T, _, _>(
             config.clone(),
             move |data, _| render(data),
             move |err| {
-                eprintln!("DoP stream error: {err}");
+                error_shared.record_device_error(format!("DoP stream error: {err}"));
             },
             None,
         )

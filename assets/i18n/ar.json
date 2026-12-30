@@ -33,6 +33,8 @@
   "audio.output.exclusive_warning": "يمنع الوضع الحصري التطبيقات الأخرى من استخدام هذا الجهاز حتى عند الإيقاف المؤقت.",
   "audio.output.dop_hint": "نقل DSD عبر PCM إلى محوّل متوافق مع الإخراج المباشر",
   "audio.pcm_underruns": "PCM · كتل ناقصة: {count}",
+  "audio.pcm_diagnostics": "PCM · القفل: {lock} · البيانات: {data} · الجهاز: {device}",
+  "audio.pcm_timings": "PCM · p95 فك/معالجة/عرض: {decode}/{dsp}/{render} مللي ثانية · أقصى حمل: {load}% · أدنى امتلاء: {fill}%",
   "audio.stopped": "توقف الإخراج",
   "audio.direct_unavailable": "الإخراج المباشر غير متاح.",
   "audio.shared_unavailable": "إخراج النظام غير متاح.",

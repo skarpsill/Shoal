@@ -69,17 +69,34 @@ impl ShoalApp {
         ui.add_space(6.0);
 
         self.audio_status_strip(ui, w, compact);
-        if let Some(n) = self
-            .engine
-            .as_ref()
-            .map(|e| e.pcm_underruns())
-            .filter(|n| *n > 0)
-        {
-            ui.label(
-                RichText::new(tr!("audio.pcm_underruns", count = n))
+        if let Some(stats) = self.engine.as_ref().and_then(|e| e.pcm_stats()) {
+            if stats.callbacks > 0 {
+                if stats.lock_misses + stats.data_underruns + stats.device_errors > 0 {
+                    ui.label(
+                        RichText::new(tr!(
+                            "audio.pcm_diagnostics",
+                            lock = stats.lock_misses,
+                            data = stats.data_underruns,
+                            device = stats.device_errors
+                        ))
+                        .font(regular(11.))
+                        .color(GOLD),
+                    );
+                }
+                let ms = |ns: u64| format!("{:.1}", ns as f64 / 1_000_000.0);
+                ui.label(
+                    RichText::new(tr!(
+                        "audio.pcm_timings",
+                        decode = ms(stats.decode.p95_ns),
+                        dsp = ms(stats.dsp.p95_ns),
+                        render = ms(stats.render.p95_ns),
+                        load = format!("{:.1}", stats.max_render_permille as f64 / 10.0),
+                        fill = format!("{:.1}", stats.min_fill_permille as f64 / 10.0)
+                    ))
                     .font(regular(11.))
-                    .color(GOLD),
-            );
+                    .color(TEXT_SOFT),
+                );
+            }
         }
         ui.add_space(6.0);
 

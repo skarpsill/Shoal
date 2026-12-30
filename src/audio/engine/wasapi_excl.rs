@@ -206,11 +206,12 @@ fn renderer(
     format: Format,
     count: usize,
     dither: bool,
+    rate: u32,
 ) -> Box<dyn FnMut(&mut [u8])> {
     if let EngineBackend::Pcm(shared) = &backend {
         if format == Format::Float {
             let mut samples = vec![0f32; count];
-            let mut render = pcm::renderer::<f32>(shared.clone(), 2, None, false);
+            let mut render = pcm::renderer::<f32>(shared.clone(), 2, None, false, rate);
             return Box::new(move |bytes| {
                 render(&mut samples);
                 for (out, value) in bytes.chunks_exact_mut(4).zip(&samples) {
@@ -224,7 +225,13 @@ fn renderer(
     let mut render: Box<dyn FnMut(&mut [i32])> = match backend {
         EngineBackend::Pcm(shared) => {
             let bits = super::format_info(format.sample()).1;
-            Box::new(pcm::renderer::<i32>(shared, 2, Some(bits.into()), dither))
+            Box::new(pcm::renderer::<i32>(
+                shared,
+                2,
+                Some(bits.into()),
+                dither,
+                rate,
+            ))
         }
         EngineBackend::Dop(shared) => Box::new(dop::renderer::<i32>(shared)),
     };
@@ -283,7 +290,7 @@ fn run(
         return Err("Некорректный буфер WASAPI".into());
     }
     let count = frames as usize * 2;
-    let mut render = renderer(backend, format, count, dither);
+    let mut render = renderer(backend, format, count, dither, rate);
     let mut bytes = vec![0u8; count * format.bytes()];
     let mut write = || -> Result<(), String> {
         render(&mut bytes);

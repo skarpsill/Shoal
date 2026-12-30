@@ -1,3 +1,5 @@
+use std::time::Instant;
+
 use super::dsp::chain::DspChain;
 use super::dsp::dither::GainRamp;
 use super::dsp::resample::SincResampler;
@@ -39,6 +41,7 @@ pub(crate) struct SourcePlayer {
     tmp_exact: Vec<i32>,
     volume_ramp: GainRamp,
     volume_started: bool,
+    decode_ns: u64,
 }
 
 impl SourcePlayer {
@@ -103,6 +106,7 @@ impl SourcePlayer {
             tmp_exact: Vec::new(),
             volume_ramp: GainRamp::new(1.0, EXACT_RAMP_MS, target_rate),
             volume_started: false,
+            decode_ns: 0,
         };
         if start_frame > 0 {
             player.raw.seek(start);
@@ -118,6 +122,11 @@ impl SourcePlayer {
         } else {
             t
         }
+    }
+
+    /// Nanoseconds spent in raw source reads during the last fill call.
+    pub(crate) fn last_decode_ns(&self) -> u64 {
+        self.decode_ns
     }
 
     fn last_index(&self) -> Option<u64> {
@@ -230,7 +239,11 @@ impl SourcePlayer {
                 _ => {}
             }
             self.tmp.clear();
+            let started = Instant::now();
             self.raw.read(&mut self.tmp, DECODE_CHUNK_FRAMES);
+            self.decode_ns = self.decode_ns.saturating_add(
+                started.elapsed().as_nanos().min(u64::MAX as u128) as u64,
+            );
             let pairs = self.tmp.len() / 2;
             if pairs == 0 {
                 self.tmp.clear();
@@ -255,9 +268,13 @@ impl SourcePlayer {
                 _ => {}
             }
             self.tmp_exact.clear();
+            let started = Instant::now();
             let ok = self
                 .raw
                 .read_exact_i32(&mut self.tmp_exact, DECODE_CHUNK_FRAMES);
+            self.decode_ns = self.decode_ns.saturating_add(
+                started.elapsed().as_nanos().min(u64::MAX as u128) as u64,
+            );
             if !ok {
                 self.tmp_exact.clear();
                 self.exact_eof = true;
@@ -311,6 +328,7 @@ impl SourcePlayer {
         if self.exact_bypass_possible().is_none() {
             return false;
         }
+        self.decode_ns = 0;
         self.switch_decode_mode(DecodeMode::Exact);
         let mut produced = 0usize;
         while produced < wanted_frames && !self.finished {
@@ -351,6 +369,7 @@ impl SourcePlayer {
         if self.exact_bypass_possible().is_none() {
             return None;
         }
+        self.decode_ns = 0;
         out.fill(0);
         let max_frames = max_frames.min(out.len() / 2);
         if max_frames == 0 {
@@ -401,6 +420,7 @@ impl SourcePlayer {
     /// Fills `out` (interleaved stereo f64) with up to `out.len() / 2` frames.
     /// Returns `(frames_written, finished)`.
     pub(crate) fn fill_stereo(&mut self, out: &mut [f64], volume: f32) -> (usize, bool) {
+        self.decode_ns = 0;
         out.fill(0.0);
         let max_frames = out.len() / 2;
         self.update_volume_from_callback(volume as f64);

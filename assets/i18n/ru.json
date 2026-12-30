@@ -33,6 +33,8 @@
   "audio.output.exclusive_warning": "Монопольный режим блокирует звук других приложений на этом устройстве, в том числе на паузе.",
   "audio.output.dop_hint": "DSD в PCM-контейнере для совместимого ЦАП с прямым выводом",
   "audio.pcm_underruns": "PCM · блоков с нехваткой данных: {count}",
+  "audio.pcm_diagnostics": "PCM · замок: {lock} · данные: {data} · устройство: {device}",
+  "audio.pcm_timings": "PCM · p95 декод/DSP/рендер: {decode}/{dsp}/{render} мс · макс. нагрузка: {load}% · мин. заполнение: {fill}%",
   "audio.stopped": "Вывод остановлен",
   "audio.direct_unavailable": "Прямой вывод недоступен.",
   "audio.shared_unavailable": "Системный вывод недоступен.",

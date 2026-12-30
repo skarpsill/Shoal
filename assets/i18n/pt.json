@@ -33,6 +33,8 @@
   "audio.output.exclusive_warning": "O modo exclusivo impede outros aplicativos de usar este dispositivo, mesmo em pausa.",
   "audio.output.dop_hint": "DSD sobre PCM para um DAC compatível com saída direta",
   "audio.pcm_underruns": "PCM · blocos incompletos: {count}",
+  "audio.pcm_diagnostics": "PCM · bloqueio: {lock} · dados: {data} · dispositivo: {device}",
+  "audio.pcm_timings": "PCM · p95 decod./DSP/render.: {decode}/{dsp}/{render} ms · carga máx.: {load}% · preenchimento mín.: {fill}%",
   "audio.stopped": "Saída interrompida",
   "audio.direct_unavailable": "Saída direta indisponível.",
   "audio.shared_unavailable": "Saída do sistema indisponível.",

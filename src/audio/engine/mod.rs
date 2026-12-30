@@ -7,7 +7,7 @@ mod wasapi_excl;
 mod wasapi_format;
 use output::{OutputStream, Plan};
 
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use cpal::SampleFormat;
@@ -34,6 +34,7 @@ use super::types::{
 
 use self::dop::{build_dop_stream, DopShared};
 use self::pcm::{build_stream, EngineShared};
+pub(crate) use self::pcm::EngineStats;
 
 #[derive(Clone)]
 enum EngineBackend {
@@ -155,7 +156,13 @@ impl AudioEngine {
     }
 
     pub fn stream_failure(&self) -> Option<String> {
-        self.stream.failure()
+        if let Some(err) = self.stream.failure() {
+            return Some(err);
+        }
+        match &self.backend {
+            EngineBackend::Pcm(shared) => shared.device_error(),
+            EngineBackend::Dop(shared) => shared.device_error(),
+        }
     }
 
     fn start_on(
@@ -231,6 +238,8 @@ impl AudioEngine {
                                     finished: AtomicBool::new(false),
                                     muted: AtomicBool::new(doped_volume),
                                     frames: AtomicU64::new(start_frame),
+                                    device_errors: AtomicU64::new(0),
+                                    device_error: Mutex::new(None),
                                 });
                                 let backend = EngineBackend::Dop(shared.clone());
                                 match plan.start(&device, &backend, false) {
@@ -394,18 +403,7 @@ impl AudioEngine {
 
         let source_bit_depth = track.bit_depth;
         let resampled = out_rate != source_rate;
-        let shared = Arc::new(EngineShared {
-            position: AtomicU64::new(player.position().to_bits()),
-            md5: AtomicU32::new(0),
-            underruns: AtomicU64::new(0),
-            player: Mutex::new(player),
-            playing: AtomicBool::new(false),
-            finished: AtomicBool::new(false),
-            volume_bits: AtomicU32::new(settings.volume_linear().to_bits()),
-            peak_l_bits: AtomicU32::new(0),
-            peak_r_bits: AtomicU32::new(0),
-            clip_flag: AtomicBool::new(false),
-        });
+        let shared = Arc::new(EngineShared::new(player, settings.volume_linear()));
 
         let backend = EngineBackend::Pcm(shared.clone());
         let (stream, sample_format) =
@@ -470,10 +468,10 @@ impl AudioEngine {
         }
     }
 
-    pub(crate) fn pcm_underruns(&self) -> u64 {
+    pub(crate) fn pcm_stats(&self) -> Option<EngineStats> {
         match &self.backend {
-            EngineBackend::Pcm(shared) => shared.underruns.load(Ordering::Relaxed),
-            EngineBackend::Dop(_) => 0,
+            EngineBackend::Pcm(shared) => Some(shared.stats()),
+            EngineBackend::Dop(_) => None,
         }
     }
     pub fn is_finished(&self) -> bool {

@@ -33,6 +33,8 @@
   "audio.output.exclusive_warning": "独占模式下其他应用无法使用此设备，即使暂停播放也是如此。",
   "audio.output.dop_hint": "通过直通输出向兼容的 DAC 发送 DoP 信号",
   "audio.pcm_underruns": "PCM · 缓冲不足的音频块: {count}",
+  "audio.pcm_diagnostics": "PCM · 锁: {lock} · 数据: {data} · 设备: {device}",
+  "audio.pcm_timings": "PCM · p95 解码/DSP/渲染: {decode}/{dsp}/{render} 毫秒 · 最大负载: {load}% · 最低填充: {fill}%",
   "audio.stopped": "输出已停止",
   "audio.direct_unavailable": "直通输出不可用。",
   "audio.shared_unavailable": "系统输出不可用。",
