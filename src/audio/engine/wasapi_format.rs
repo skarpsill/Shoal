@@ -39,26 +39,14 @@ impl Format {
             _ => 4,
         }
     }
-    // PCM renderer samples are already left-justified i32 values.
+    // PCM and DoP renderers both provide left-justified i32 samples.
     pub fn pack(self, samples: &[i32], data: &mut [u8]) {
-        for (word, out) in samples.iter().zip(data.chunks_exact_mut(self.bytes())) {
-            self.write_left_justified(*word, out);
-        }
-    }
-
-    // DoP renderer samples are low-aligned signed 24-bit words.
-    pub fn pack_dop(self, samples: &[i32], data: &mut [u8]) {
-        debug_assert!(matches!(self, Self::Valid24 | Self::Packed24));
-        for (word, out) in samples.iter().zip(data.chunks_exact_mut(self.bytes())) {
-            self.write_left_justified(word.wrapping_shl(8), out);
-        }
-    }
-
-    fn write_left_justified(self, word: i32, out: &mut [u8]) {
         let bytes = self.bytes();
-        out.copy_from_slice(&word.to_le_bytes()[4 - bytes..]);
-        if self == Self::Valid24 {
-            out[0] = 0;
+        for (word, out) in samples.iter().zip(data.chunks_exact_mut(bytes)) {
+            out.copy_from_slice(&word.to_le_bytes()[4 - bytes..]);
+            if self == Self::Valid24 {
+                out[0] = 0;
+            }
         }
     }
 }
@@ -106,15 +94,17 @@ mod tests {
     #[test]
     fn wasapi_dop_payload_packing() {
         use crate::audio::dop::dop_word_i32;
+        // The DoP renderer's i32 sample type shifts low-aligned DoP words left
+        // by 8 bits, matching Format::pack's left-justified contract.
         let frames = [
-            dop_word_i32(false, [0x12, 0x34]),
-            dop_word_i32(true, [0xAB, 0xCD]),
+            dop_word_i32(false, [0x12, 0x34]) << 8,
+            dop_word_i32(true, [0xAB, 0xCD]) << 8,
         ];
         let mut valid = [0xEE; 8];
-        Valid24.pack_dop(&frames, &mut valid);
+        Valid24.pack(&frames, &mut valid);
         assert_eq!(valid, [0, 0x34, 0x12, 0x05, 0, 0xCD, 0xAB, 0xFA]);
         let mut packed = [0xEE; 6];
-        Packed24.pack_dop(&frames, &mut packed);
+        Packed24.pack(&frames, &mut packed);
         assert_eq!(packed, [0x34, 0x12, 0x05, 0xCD, 0xAB, 0xFA]);
     }
 }

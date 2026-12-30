@@ -220,7 +220,6 @@ fn renderer(
             });
         }
     }
-    let is_dop = matches!(&backend, EngineBackend::Dop(_));
     let mut samples = vec![0i32; count];
     let mut render: Box<dyn FnMut(&mut [i32])> = match backend {
         EngineBackend::Pcm(shared) => {
@@ -237,11 +236,7 @@ fn renderer(
     };
     Box::new(move |bytes| {
         render(&mut samples);
-        if is_dop {
-            format.pack_dop(&samples, bytes);
-        } else {
-            format.pack(&samples, bytes);
-        }
+        format.pack(&samples, bytes);
     })
 }
 

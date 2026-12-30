@@ -7,7 +7,7 @@ mod wasapi_excl;
 mod wasapi_format;
 use output::{OutputStream, Plan};
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 
 use cpal::SampleFormat;
@@ -32,7 +32,9 @@ use super::types::{
     OutputInfo, OutputRatePolicy, VolumeSettings,
 };
 
-use self::dop::{build_dop_stream, DopShared};
+use self::dop::{
+    build_dop_stream, new_dop_ring, spawn_dop_worker, DopCommands, DopShared, DopWorker,
+};
 use self::pcm::{
     build_stream, exact_output_bits, new_ring, spawn_worker, EngineShared, PcmWorker,
     RenderCommands,
@@ -49,6 +51,7 @@ pub struct AudioEngine {
     backend: EngineBackend,
     stream: OutputStream,
     _pcm_worker: Option<PcmWorker>,
+    _dop_worker: Option<DopWorker>,
     info: OutputInfo,
     duration: f64,
     /// Why DoP was skipped and playback fell back to PCM (when DoP was requested).
@@ -236,48 +239,58 @@ impl AudioEngine {
                                 let doped_volume = settings.volume.muted
                                     || (settings.volume.mode == super::types::VolumeMode::Internal
                                         && settings.volume.level_db <= -59.9);
-                                let shared = Arc::new(DopShared {
-                                    source: Mutex::new(source),
-                                    playing: AtomicBool::new(false),
-                                    finished: AtomicBool::new(false),
-                                    muted: AtomicBool::new(doped_volume),
-                                    frames: AtomicU64::new(start_frame),
-                                    device_errors: AtomicU64::new(0),
-                                    device_error: Mutex::new(None),
-                                });
+                                let commands = Arc::new(Mutex::new(DopCommands::default()));
+                                let (producer, consumer) = new_dop_ring(dop_rate);
+                                let shared = Arc::new(DopShared::new(
+                                    start_frame,
+                                    doped_volume,
+                                    commands.clone(),
+                                    consumer,
+                                ));
                                 let backend = EngineBackend::Dop(shared.clone());
                                 match plan.start(&device, &backend, false) {
                                     Ok((stream, _)) => {
-                                        shared.playing.store(playing, Ordering::Relaxed);
-                                        let info = OutputInfo {
-                                            device_name: device_name.clone(),
-                                            sample_rate: dop_rate,
-                                            channels: 2,
-                                            format_label: crate::i18n::t("common.dop_24bit")
-                                                .to_string(),
-                                            format_bits: 24,
-                                            source_rate: dsd_rate,
-                                            source_bit_depth: 1,
-                                            resampled: false,
-                                            bit_perfect: !processing_requested
-                                                || settings.dop_dsp_policy
-                                                    == DopDspPolicy::BlockDsp,
-                                            dop_active: true,
-                                            path: output_path,
-                                            path_fallback: None,
-                                            integer_format: true,
-                                        };
-                                        return Ok(Self {
-                                            backend,
-                                            stream,
-                                            _pcm_worker: None,
-                                            info,
-                                            duration,
-                                            dop_fallback: None,
-                                            settings: settings.clone(),
-                                            leveling_gain_db,
-                                            source_exact_bits: None,
-                                        });
+                                        match spawn_dop_worker(
+                                            Box::new(source),
+                                            producer,
+                                            shared.clone(),
+                                            commands,
+                                        ) {
+                                            Ok(dop_worker) => {
+                                                shared.playing.store(playing, Ordering::Relaxed);
+                                                let info = OutputInfo {
+                                                    device_name: device_name.clone(),
+                                                    sample_rate: dop_rate,
+                                                    channels: 2,
+                                                    format_label: crate::i18n::t("common.dop_24bit")
+                                                        .to_string(),
+                                                    format_bits: 24,
+                                                    source_rate: dsd_rate,
+                                                    source_bit_depth: 1,
+                                                    resampled: false,
+                                                    bit_perfect: !processing_requested
+                                                        || settings.dop_dsp_policy
+                                                            == DopDspPolicy::BlockDsp,
+                                                    dop_active: true,
+                                                    path: output_path,
+                                                    path_fallback: None,
+                                                    integer_format: true,
+                                                };
+                                                return Ok(Self {
+                                                    backend,
+                                                    stream,
+                                                    _pcm_worker: None,
+                                                    _dop_worker: Some(dop_worker),
+                                                    info,
+                                                    duration,
+                                                    dop_fallback: None,
+                                                    settings: settings.clone(),
+                                                    leveling_gain_db,
+                                                    source_exact_bits: None,
+                                                });
+                                            }
+                                            Err(err) => dop_fallback = Some(err),
+                                        }
                                     }
                                     Err(err) => dop_fallback = Some(err),
                                 }
@@ -462,6 +475,7 @@ impl AudioEngine {
             backend,
             stream,
             _pcm_worker: Some(pcm_worker),
+            _dop_worker: None,
             info,
             duration,
             dop_fallback,
@@ -560,12 +574,7 @@ impl AudioEngine {
                 shared.request_seek(target);
             }
             EngineBackend::Dop(shared) => {
-                if let Ok(mut source) = shared.source.lock() {
-                    source.seek(target);
-                }
-                let frame = (target * self.info.sample_rate.max(1) as f64).floor() as u64;
-                shared.frames.store(frame, Ordering::Relaxed);
-                shared.finished.store(false, Ordering::Relaxed);
+                shared.request_seek(target, self.info.sample_rate.max(1));
             }
         }
     }
