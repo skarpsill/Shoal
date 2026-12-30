@@ -131,6 +131,10 @@ impl SourcePlayer {
         self.decode_ns
     }
 
+    pub(crate) fn decode_error(&self) -> Option<String> {
+        self.raw.decode_error()
+    }
+
     /// Leaves final volume, limiter and clamp to the output callback.
     pub(crate) fn defer_output_gain(&mut self) {
         self.defer_output_gain = true;

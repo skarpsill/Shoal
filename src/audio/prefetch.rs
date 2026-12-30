@@ -12,12 +12,20 @@ enum Command {
     Stop,
 }
 
+fn set_error(slot: &Mutex<Option<String>>, message: String) {
+    let mut slot = slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if slot.is_none() {
+        *slot = Some(message);
+    }
+}
+
 pub(super) struct Prefetch {
     rate: u32,
     duration: f64,
     input: Consumer<f64>,
     command: Arc<Mutex<Option<Command>>>,
-    worker: thread::Thread,
+    worker: Option<thread::JoinHandle<()>>,
+    error: Arc<Mutex<Option<String>>>,
     pending: bool,
 }
 
@@ -33,73 +41,115 @@ impl Prefetch {
         let (producer, input) = RingBuffer::new(capacity(rate));
         let command = Arc::new(Mutex::new(None));
         let mailbox = command.clone();
+        let error = Arc::new(Mutex::new(None));
+        let worker_error = error.clone();
         let (ready, receive) = mpsc::channel();
         let worker = thread::Builder::new()
             .name("Shoal DSD decode".into())
             .spawn(move || {
-                let mut output = Some(producer);
-                let mut samples = Vec::with_capacity(CHUNK * 2);
-                let mut ready = Some(ready);
-                loop {
-                    let request = mailbox.lock().unwrap().take();
-                    match request {
-                        Some(Command::Stop) => break,
-                        Some(Command::Seek(time, next)) => {
-                            source.seek(time);
-                            output = Some(next);
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    let mut output = Some(producer);
+                    let mut samples = Vec::with_capacity(CHUNK * 2);
+                    let mut ready = Some(ready);
+                    loop {
+                        let request = mailbox
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner())
+                            .take();
+                        match request {
+                            Some(Command::Stop) => break,
+                            Some(Command::Seek(time, next)) => {
+                                source.seek(time);
+                                output = Some(next);
+                            }
+                            None => {}
                         }
-                        None => {}
-                    }
-                    let Some(tx) = output.as_mut() else {
-                        thread::park();
-                        continue;
-                    };
-                    if tx.slots() < CHUNK * 2 {
-                        thread::park_timeout(Duration::from_millis(2));
-                        continue;
-                    }
-                    samples.clear();
-                    source.read(&mut samples, CHUNK);
-                    if samples.is_empty() {
-                        // Drop the producer to publish EOF after the last sample.
-                        output = None;
-                    } else {
-                        tx.push_entire_slice(&samples)
-                            .expect("DSD chunk exceeds reserved space");
-                    }
-                    if ready.is_some()
-                        && output.as_ref().is_none_or(|tx| {
-                            capacity(rate) - tx.slots()
-                                >= 2 * (rate as usize / 25).min(capacity(rate) / 4)
-                        })
-                    {
-                        if ready.take().unwrap().send(()).is_err() {
+                        let Some(tx) = output.as_mut() else {
+                            thread::park();
+                            continue;
+                        };
+                        if tx.slots() < CHUNK * 2 {
+                            thread::park_timeout(Duration::from_millis(2));
+                            continue;
+                        }
+                        samples.clear();
+                        source.read(&mut samples, CHUNK);
+                        if let Some(err) = source.decode_error() {
+                            set_error(&worker_error, err);
+                            if !samples.is_empty() {
+                                let _ = tx.push_entire_slice(&samples);
+                            }
+                            output = None;
                             break;
                         }
+                        if samples.is_empty() {
+                            // Drop the producer to publish EOF after the last sample.
+                            output = None;
+                        } else if tx.push_entire_slice(&samples).is_err() {
+                            set_error(&worker_error, "DSD buffer overflow".into());
+                            output = None;
+                            break;
+                        }
+                        if ready.is_some()
+                            && output.as_ref().is_none_or(|tx| {
+                                capacity(rate) - tx.slots()
+                                    >= 2 * (rate as usize / 25).min(capacity(rate) / 4)
+                            })
+                        {
+                            if ready.take().unwrap().send(()).is_err() {
+                                break;
+                            }
+                        }
                     }
+                }));
+                if result.is_err() {
+                    set_error(&worker_error, "DSD worker stopped unexpectedly".into());
                 }
             })
             .map_err(|e| format!("DSD worker: {e}"))?;
-        let stream = Self {
+        let mut stream = Self {
             rate,
             duration,
             input,
             command,
-            worker: worker.thread().clone(),
+            worker: Some(worker),
+            error,
             pending: false,
         };
         // Prime once on open, outside the audio callback. Short files may already be at EOF.
-        receive.recv().map_err(|e| format!("DSD prefill: {e}"))?;
+        if let Err(err) = receive.recv() {
+            let detail = stream
+                .error
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .clone()
+                .unwrap_or_else(|| format!("DSD prefill: {err}"));
+            stream.shutdown();
+            return Err(detail);
+        }
         Ok(stream)
     }
+
     fn send(&self, cmd: Command) {
-        *self.command.lock().unwrap() = Some(cmd);
-        self.worker.unpark();
+        *self
+            .command
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(cmd);
+        if let Some(worker) = &self.worker {
+            worker.thread().unpark();
+        }
+    }
+
+    fn shutdown(&mut self) {
+        self.send(Command::Stop);
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
     }
 }
 impl Drop for Prefetch {
     fn drop(&mut self) {
-        self.send(Command::Stop);
+        self.shutdown();
     }
 }
 impl RawSource for Prefetch {
@@ -108,6 +158,12 @@ impl RawSource for Prefetch {
     }
     fn duration(&self) -> f64 {
         self.duration
+    }
+    fn decode_error(&self) -> Option<String> {
+        self.error
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
     }
     fn read(&mut self, out: &mut Vec<f64>, wanted: usize) {
         // Observe producer termination before sampling availability to drain the tail.
@@ -141,6 +197,7 @@ mod tests {
     use crate::audio::{pipeline::SourcePlayer, EqSettings};
     struct Gated {
         used: bool,
+        blocked: bool,
         gate: mpsc::Receiver<()>,
         generation: f64,
     }
@@ -152,7 +209,8 @@ mod tests {
             30.
         }
         fn read(&mut self, out: &mut Vec<f64>, n: usize) {
-            if self.used {
+            if self.used && !self.blocked {
+                self.blocked = true;
                 self.gate.recv_timeout(Duration::from_secs(5)).unwrap();
             }
             self.used = true;
@@ -169,6 +227,7 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         let source = Gated {
             used: false,
+            blocked: false,
             gate: rx,
             generation: 0.25,
         };
@@ -196,8 +255,90 @@ mod tests {
             assert!(std::time::Instant::now() < deadline);
             thread::yield_now();
         }
-        drop(player);
         let _ = tx.send(());
+        drop(player);
+    }
+
+    #[test]
+    fn drop_joins_worker_and_drops_source() {
+        struct Flag {
+            alive: Arc<std::sync::atomic::AtomicBool>,
+        }
+        impl Drop for Flag {
+            fn drop(&mut self) {
+                self.alive.store(false, std::sync::atomic::Ordering::Release);
+            }
+        }
+        impl RawSource for Flag {
+            fn sample_rate(&self) -> u32 {
+                8000
+            }
+            fn duration(&self) -> f64 {
+                1.
+            }
+            fn read(&mut self, _: &mut Vec<f64>, _: usize) {}
+            fn seek(&mut self, _: f64) {}
+        }
+        let alive = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let source = Flag {
+            alive: alive.clone(),
+        };
+        let stream = Prefetch::new(Box::new(source)).unwrap();
+        drop(stream);
+        assert!(
+            !alive.load(std::sync::atomic::Ordering::Acquire),
+            "Prefetch::drop must join the decoder thread"
+        );
+    }
+
+    #[test]
+    fn decoder_error_is_propagated_from_worker() {
+        struct Failing {
+            reads: usize,
+            failed: bool,
+        }
+        impl RawSource for Failing {
+            fn sample_rate(&self) -> u32 {
+                8000
+            }
+            fn duration(&self) -> f64 {
+                10.
+            }
+            fn read(&mut self, out: &mut Vec<f64>, n: usize) {
+                self.reads += 1;
+                if self.reads == 1 {
+                    out.resize(n * 2, 0.25);
+                } else {
+                    self.failed = true;
+                }
+            }
+            fn decode_error(&self) -> Option<String> {
+                self.failed.then(|| "decoder exploded".to_string())
+            }
+            fn seek(&mut self, _: f64) {}
+        }
+        let mut stream = Prefetch::new(Box::new(Failing {
+            reads: 0,
+            failed: false,
+        }))
+        .unwrap();
+        let mut out = Vec::new();
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        loop {
+            let before = out.len();
+            stream.read(&mut out, 1024);
+            if out.len() == before {
+                if stream.decode_error().is_some() {
+                    break;
+                }
+                if !stream.pending() {
+                    break;
+                }
+                assert!(std::time::Instant::now() < deadline);
+                thread::sleep(Duration::from_millis(1));
+            }
+        }
+        assert_eq!(stream.decode_error().as_deref(), Some("decoder exploded"));
     }
 }
 

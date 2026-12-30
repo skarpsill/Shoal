@@ -618,4 +618,11 @@ impl DsdDopSource {
             DopReader::WavPack(reader) => reader.seek_bytes(frame.saturating_mul(2)),
         }
     }
+
+    pub(crate) fn decode_error(&self) -> Option<String> {
+        match &self.reader {
+            DopReader::File(_) => None,
+            DopReader::WavPack(reader) => reader.decode_error(),
+        }
+    }
 }

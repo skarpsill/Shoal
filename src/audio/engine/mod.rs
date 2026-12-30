@@ -172,6 +172,13 @@ impl AudioEngine {
         }
     }
 
+    pub(crate) fn decoder_error(&self) -> Option<String> {
+        match &self.backend {
+            EngineBackend::Pcm(shared) => shared.decoder_error(),
+            EngineBackend::Dop(shared) => shared.decoder_error(),
+        }
+    }
+
     fn start_on(
         track: &Track,
         selected: Option<&super::OutputDevice>,

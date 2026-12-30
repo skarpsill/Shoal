@@ -292,6 +292,7 @@ pub(crate) struct EngineShared {
     dsp_timing: TimingWindow,
     render_timing: TimingWindow,
     device_error: Mutex<Option<String>>,
+    decoder_error: Mutex<Option<String>>,
     consumer: Mutex<Option<Consumer<RenderedFrame>>>,
     commands: Arc<Mutex<RenderCommands>>,
     generation: AtomicU64,
@@ -327,6 +328,7 @@ impl EngineShared {
             dsp_timing: TimingWindow::new(),
             render_timing: TimingWindow::new(),
             device_error: Mutex::new(None),
+            decoder_error: Mutex::new(None),
             consumer: Mutex::new(Some(consumer)),
             commands,
             generation: AtomicU64::new(0),
@@ -457,6 +459,23 @@ impl EngineShared {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clone()
     }
+
+    pub(super) fn record_decoder_error(&self, message: String) {
+        let mut slot = self
+            .decoder_error
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if slot.is_none() {
+            *slot = Some(message);
+        }
+    }
+
+    pub(super) fn decoder_error(&self) -> Option<String> {
+        self.decoder_error
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
 }
 
 pub(super) fn spawn_worker(
@@ -468,97 +487,108 @@ pub(super) fn spawn_worker(
     exact_output_bits: Option<u8>,
 ) -> Result<PcmWorker, String> {
     let worker_commands = commands.clone();
+    let panic_shared = shared.clone();
     let worker = thread::Builder::new()
         .name("Shoal PCM render".into())
         .spawn(move || {
-            let mut float_buf = vec![0.0f64; RING_CHUNK_FRAMES * 2];
-            let mut exact_buf = vec![0i32; RING_CHUNK_FRAMES * 2];
-            loop {
-                let (pending, generation) = {
-                    let mut guard = worker_commands
-                        .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner());
-                    let pending = std::mem::take(&mut *guard);
-                    (pending, shared.generation.load(Ordering::Acquire))
-                };
-                if pending.stop {
-                    break;
-                }
-                if let Some(settings) = &pending.audio_settings {
-                    player.set_audio_settings(settings, sample_rate);
-                }
-                if let Some(eq) = pending.eq {
-                    player.set_eq(eq, sample_rate);
-                }
-                if let Some(gain) = pending.leveling_gain_db {
-                    player.set_leveling_gain_db(gain);
-                }
-                if let Some(target) = pending.seek {
-                    player.seek(target);
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let mut float_buf = vec![0.0f64; RING_CHUNK_FRAMES * 2];
+                let mut exact_buf = vec![0i32; RING_CHUNK_FRAMES * 2];
+                loop {
+                    let (pending, generation) = {
+                        let mut guard = worker_commands
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner());
+                        let pending = std::mem::take(&mut *guard);
+                        (pending, shared.generation.load(Ordering::Acquire))
+                    };
+                    if pending.stop {
+                        break;
+                    }
+                    if let Some(settings) = &pending.audio_settings {
+                        player.set_audio_settings(settings, sample_rate);
+                    }
+                    if let Some(eq) = pending.eq {
+                        player.set_eq(eq, sample_rate);
+                    }
+                    if let Some(gain) = pending.leveling_gain_db {
+                        player.set_leveling_gain_db(gain);
+                    }
+                    if let Some(target) = pending.seek {
+                        player.seek(target);
+                        shared.publish_md5(&player);
+                        shared.producer_eof.store(false, Ordering::Relaxed);
+                    }
+                    let volume =
+                        clamp_volume(f32::from_bits(shared.volume_bits.load(Ordering::Relaxed)));
+                    player.set_volume(volume as f64);
+                    if shared.producer_eof.load(Ordering::Relaxed) {
+                        thread::park_timeout(RING_POLL);
+                        continue;
+                    }
+                    if producer.slots() < RING_CHUNK_FRAMES {
+                        thread::park_timeout(RING_POLL);
+                        continue;
+                    }
+                    let exact = exact_output_bits.is_some_and(|bits| {
+                        player
+                            .exact_bypass_possible()
+                            .is_some_and(|source_bits| source_bits <= bits)
+                    });
+                    let started = Instant::now();
+                    let (written, fin) = if exact {
+                        match player.fill_exact_i32_into(
+                            &mut exact_buf[..RING_CHUNK_FRAMES * 2],
+                            RING_CHUNK_FRAMES,
+                        ) {
+                            Some(result) => result,
+                            None => continue,
+                        }
+                    } else {
+                        player.fill_stereo(
+                            &mut float_buf[..RING_CHUNK_FRAMES * 2],
+                            volume as f32,
+                        )
+                    };
+                    let fill_ns = elapsed_ns(started);
+                    let decode_ns = player.last_decode_ns().min(fill_ns);
+                    shared.decode_timing.record(decode_ns);
+                    shared
+                        .dsp_timing
+                        .record(fill_ns.saturating_sub(decode_ns));
                     shared.publish_md5(&player);
-                    shared.producer_eof.store(false, Ordering::Relaxed);
-                }
-                let volume =
-                    clamp_volume(f32::from_bits(shared.volume_bits.load(Ordering::Relaxed)));
-                player.set_volume(volume as f64);
-                if shared.producer_eof.load(Ordering::Relaxed) {
-                    thread::park_timeout(RING_POLL);
-                    continue;
-                }
-                if producer.slots() < RING_CHUNK_FRAMES {
-                    thread::park_timeout(RING_POLL);
-                    continue;
-                }
-                let exact = exact_output_bits.is_some_and(|bits| {
-                    player
-                        .exact_bypass_possible()
-                        .is_some_and(|source_bits| source_bits <= bits)
-                });
-                let started = Instant::now();
-                let (written, fin) = if exact {
-                    match player.fill_exact_i32_into(
-                        &mut exact_buf[..RING_CHUNK_FRAMES * 2],
-                        RING_CHUNK_FRAMES,
-                    ) {
-                        Some(result) => result,
-                        None => continue,
+                    let decode_error = player.decode_error();
+                    if exact {
+                        for i in 0..written {
+                            let frame = RenderedFrame {
+                                generation,
+                                data: FrameData::Exact([exact_buf[i * 2], exact_buf[i * 2 + 1]]),
+                            };
+                            let _ = producer.push(frame);
+                        }
+                    } else {
+                        for i in 0..written {
+                            let frame = RenderedFrame {
+                                generation,
+                                data: FrameData::Float([float_buf[i * 2], float_buf[i * 2 + 1]]),
+                            };
+                            let _ = producer.push(frame);
+                        }
                     }
-                } else {
-                    player.fill_stereo(
-                        &mut float_buf[..RING_CHUNK_FRAMES * 2],
-                        volume as f32,
-                    )
-                };
-                let fill_ns = elapsed_ns(started);
-                let decode_ns = player.last_decode_ns().min(fill_ns);
-                shared.decode_timing.record(decode_ns);
-                shared
-                    .dsp_timing
-                    .record(fill_ns.saturating_sub(decode_ns));
-                shared.publish_md5(&player);
-                if exact {
-                    for i in 0..written {
-                        let frame = RenderedFrame {
-                            generation,
-                            data: FrameData::Exact([exact_buf[i * 2], exact_buf[i * 2 + 1]]),
-                        };
-                        let _ = producer.push(frame);
+                    if let Some(err) = decode_error {
+                        shared.record_decoder_error(err);
+                        break;
                     }
-                } else {
-                    for i in 0..written {
-                        let frame = RenderedFrame {
-                            generation,
-                            data: FrameData::Float([float_buf[i * 2], float_buf[i * 2 + 1]]),
-                        };
-                        let _ = producer.push(frame);
+                    if fin {
+                        shared.producer_eof.store(true, Ordering::Relaxed);
+                        thread::park_timeout(RING_POLL);
+                    } else if written == 0 {
+                        thread::park_timeout(RING_POLL);
                     }
                 }
-                if fin {
-                    shared.producer_eof.store(true, Ordering::Relaxed);
-                    thread::park_timeout(RING_POLL);
-                } else if written == 0 {
-                    thread::park_timeout(RING_POLL);
-                }
+            }));
+            if result.is_err() {
+                panic_shared.record_decoder_error("PCM decoder worker stopped unexpectedly".into());
             }
         })
         .map_err(|e| format!("PCM worker: {e}"))?;
@@ -1281,6 +1311,99 @@ mod tests {
         assert!(rig.shared.clip_flag.load(Ordering::Relaxed));
         let peak = f32::from_bits(rig.shared.peak_l_bits.load(Ordering::Relaxed));
         assert!(peak > 1.15, "peak meter must show pre-limiter peak: {peak}");
+    }
+
+    #[test]
+    fn worker_reports_decoder_error_separately_from_device() {
+        struct Failing {
+            failed: bool,
+        }
+        impl RawSource for Failing {
+            fn sample_rate(&self) -> u32 {
+                48000
+            }
+            fn duration(&self) -> f64 {
+                1.
+            }
+            fn read(&mut self, out: &mut Vec<f64>, _: usize) {
+                out.extend([0.25, -0.25]);
+                self.failed = true;
+            }
+            fn decode_error(&self) -> Option<String> {
+                self.failed.then(|| "decode failed".to_string())
+            }
+            fn seek(&mut self, _: f64) {}
+        }
+        let rig = make_rig::<f32>(
+            SourcePlayer::new(
+                Box::new(Failing { failed: false }),
+                48000,
+                EqSettings::default(),
+                0.,
+            ),
+            48000,
+            None,
+            None,
+            false,
+        );
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while rig.shared.decoder_error().is_none() {
+            assert!(Instant::now() < deadline, "decoder error was not reported");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(
+            rig.shared.decoder_error().as_deref(),
+            Some("decode failed")
+        );
+        assert_eq!(rig.shared.device_error(), None);
+        assert_eq!(rig.shared.stats().device_errors, 0);
+    }
+
+    #[test]
+    fn pcm_workers_stop_and_drop_sources_on_repeated_close() {
+        struct Tracked {
+            alive: Arc<std::sync::atomic::AtomicUsize>,
+        }
+        impl Drop for Tracked {
+            fn drop(&mut self) {
+                self.alive
+                    .fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+            }
+        }
+        impl RawSource for Tracked {
+            fn sample_rate(&self) -> u32 {
+                48000
+            }
+            fn duration(&self) -> f64 {
+                1.
+            }
+            fn read(&mut self, _: &mut Vec<f64>, _: usize) {}
+            fn seek(&mut self, _: f64) {}
+        }
+        for _ in 0..8 {
+            let alive = Arc::new(std::sync::atomic::AtomicUsize::new(1));
+            let player = SourcePlayer::new(
+                Box::new(Tracked {
+                    alive: alive.clone(),
+                }),
+                48000,
+                EqSettings::default(),
+                0.,
+            );
+            let commands = Arc::new(Mutex::new(RenderCommands::default()));
+            let (producer, consumer) = new_ring(48000);
+            let shared = Arc::new(EngineShared::new(
+                0., 0, 1.0, true, commands.clone(), consumer,
+            ));
+            let worker = spawn_worker(player, producer, shared, commands, 48000, None).unwrap();
+            assert_eq!(alive.load(std::sync::atomic::Ordering::Acquire), 1);
+            drop(worker);
+            assert_eq!(
+                alive.load(std::sync::atomic::Ordering::Acquire),
+                0,
+                "PCM worker must be joined and its source dropped"
+            );
+        }
     }
 
     #[test]

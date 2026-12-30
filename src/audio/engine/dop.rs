@@ -36,6 +36,9 @@ impl DopSample for i32 {
 pub(super) trait DopPayloadSource: Send {
     fn read_frame(&mut self, out: &mut [[u8; 2]; 2]) -> bool;
     fn seek(&mut self, secs: f64);
+    fn decode_error(&self) -> Option<String> {
+        None
+    }
 }
 
 impl DopPayloadSource for DsdDopSource {
@@ -45,6 +48,10 @@ impl DopPayloadSource for DsdDopSource {
 
     fn seek(&mut self, secs: f64) {
         DsdDopSource::seek(self, secs)
+    }
+
+    fn decode_error(&self) -> Option<String> {
+        DsdDopSource::decode_error(self)
     }
 }
 
@@ -104,6 +111,7 @@ pub(crate) struct DopShared {
     pub(crate) frames: AtomicU64,
     pub(crate) device_errors: AtomicU64,
     pub(crate) device_error: Mutex<Option<String>>,
+    decoder_error: Mutex<Option<String>>,
     consumer: Mutex<Option<Consumer<DopFrame>>>,
     commands: Arc<Mutex<DopCommands>>,
     generation: AtomicU64,
@@ -124,6 +132,7 @@ impl DopShared {
             frames: AtomicU64::new(frames),
             device_errors: AtomicU64::new(0),
             device_error: Mutex::new(None),
+            decoder_error: Mutex::new(None),
             consumer: Mutex::new(Some(consumer)),
             commands,
             generation: AtomicU64::new(0),
@@ -168,6 +177,23 @@ impl DopShared {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clone()
     }
+
+    pub(super) fn record_decoder_error(&self, message: String) {
+        let mut slot = self
+            .decoder_error
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if slot.is_none() {
+            *slot = Some(message);
+        }
+    }
+
+    pub(super) fn decoder_error(&self) -> Option<String> {
+        self.decoder_error
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
 }
 
 pub(super) fn spawn_dop_worker(
@@ -177,53 +203,63 @@ pub(super) fn spawn_dop_worker(
     commands: Arc<Mutex<DopCommands>>,
 ) -> Result<DopWorker, String> {
     let worker_commands = commands.clone();
+    let panic_shared = shared.clone();
     let worker = thread::Builder::new()
         .name("Shoal DoP decode".into())
         .spawn(move || {
-            let mut payload = [[0u8; 2]; 2];
-            loop {
-                let (pending, generation) = {
-                    let mut guard = worker_commands
-                        .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner());
-                    let pending = std::mem::take(&mut *guard);
-                    (pending, shared.generation.load(Ordering::Acquire))
-                };
-                if pending.stop {
-                    break;
-                }
-                if let Some(target) = pending.seek {
-                    source.seek(target);
-                    shared.producer_eof.store(false, Ordering::Relaxed);
-                }
-                if shared.producer_eof.load(Ordering::Relaxed) {
-                    thread::park_timeout(DOP_POLL);
-                    continue;
-                }
-                if producer.slots() < DOP_CHUNK_FRAMES {
-                    thread::park_timeout(DOP_POLL);
-                    continue;
-                }
-                let mut read = 0usize;
-                let mut eof = false;
-                for _ in 0..DOP_CHUNK_FRAMES {
-                    if source.read_frame(&mut payload) {
-                        let _ = producer.push(DopFrame {
-                            generation,
-                            payload,
-                        });
-                        read += 1;
-                    } else {
-                        eof = true;
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let mut payload = [[0u8; 2]; 2];
+                loop {
+                    let (pending, generation) = {
+                        let mut guard = worker_commands
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner());
+                        let pending = std::mem::take(&mut *guard);
+                        (pending, shared.generation.load(Ordering::Acquire))
+                    };
+                    if pending.stop {
                         break;
                     }
+                    if let Some(target) = pending.seek {
+                        source.seek(target);
+                        shared.producer_eof.store(false, Ordering::Relaxed);
+                    }
+                    if shared.producer_eof.load(Ordering::Relaxed) {
+                        thread::park_timeout(DOP_POLL);
+                        continue;
+                    }
+                    if producer.slots() < DOP_CHUNK_FRAMES {
+                        thread::park_timeout(DOP_POLL);
+                        continue;
+                    }
+                    let mut read = 0usize;
+                    let mut eof = false;
+                    for _ in 0..DOP_CHUNK_FRAMES {
+                        if source.read_frame(&mut payload) {
+                            let _ = producer.push(DopFrame {
+                                generation,
+                                payload,
+                            });
+                            read += 1;
+                        } else {
+                            eof = true;
+                            break;
+                        }
+                    }
+                    if let Some(err) = source.decode_error() {
+                        shared.record_decoder_error(err);
+                        break;
+                    }
+                    if eof {
+                        shared.producer_eof.store(true, Ordering::Relaxed);
+                        thread::park_timeout(DOP_POLL);
+                    } else if read == 0 {
+                        thread::park_timeout(DOP_POLL);
+                    }
                 }
-                if eof {
-                    shared.producer_eof.store(true, Ordering::Relaxed);
-                    thread::park_timeout(DOP_POLL);
-                } else if read == 0 {
-                    thread::park_timeout(DOP_POLL);
-                }
+            }));
+            if result.is_err() {
+                panic_shared.record_decoder_error("DoP decoder worker stopped unexpectedly".into());
             }
         })
         .map_err(|e| format!("DoP worker: {e}"))?;
@@ -542,6 +578,81 @@ mod tests {
         fn seek(&mut self, secs: f64) {
             self.pos = ((secs * self.rate as f64).floor() as usize).min(self.total);
         }
+    }
+
+    #[test]
+    fn dop_workers_stop_and_drop_sources_on_repeated_close() {
+        struct Tracked {
+            alive: Arc<std::sync::atomic::AtomicUsize>,
+        }
+        impl Drop for Tracked {
+            fn drop(&mut self) {
+                self.alive
+                    .fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+            }
+        }
+        impl DopPayloadSource for Tracked {
+            fn read_frame(&mut self, _: &mut [[u8; 2]; 2]) -> bool {
+                false
+            }
+            fn seek(&mut self, _: f64) {}
+        }
+        for _ in 0..8 {
+            let alive = Arc::new(std::sync::atomic::AtomicUsize::new(1));
+            let commands = Arc::new(Mutex::new(DopCommands::default()));
+            let (producer, consumer) = new_dop_ring(176_400);
+            let shared = Arc::new(DopShared::new(0, false, commands.clone(), consumer));
+            let worker = spawn_dop_worker(
+                Box::new(Tracked {
+                    alive: alive.clone(),
+                }),
+                producer,
+                shared,
+                commands,
+            )
+            .unwrap();
+            assert_eq!(alive.load(std::sync::atomic::Ordering::Acquire), 1);
+            drop(worker);
+            assert_eq!(
+                alive.load(std::sync::atomic::Ordering::Acquire),
+                0,
+                "DoP worker must be joined and its source dropped"
+            );
+        }
+    }
+
+    #[test]
+    fn dop_worker_reports_decoder_error_separately() {
+        struct FailingDopSource;
+        impl DopPayloadSource for FailingDopSource {
+            fn read_frame(&mut self, _: &mut [[u8; 2]; 2]) -> bool {
+                false
+            }
+            fn seek(&mut self, _: f64) {}
+            fn decode_error(&self) -> Option<String> {
+                Some("dop decode failed".into())
+            }
+        }
+        let commands = Arc::new(Mutex::new(DopCommands::default()));
+        let (producer, consumer) = new_dop_ring(176_400);
+        let shared = Arc::new(DopShared::new(0, false, commands.clone(), consumer));
+        let _worker = spawn_dop_worker(
+            Box::new(FailingDopSource),
+            producer,
+            shared.clone(),
+            commands,
+        )
+        .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while shared.decoder_error().is_none() {
+            assert!(Instant::now() < deadline, "DoP decoder error was not reported");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(
+            shared.decoder_error().as_deref(),
+            Some("dop decode failed")
+        );
+        assert_eq!(shared.device_error(), None);
     }
 
     #[test]

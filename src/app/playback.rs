@@ -594,6 +594,9 @@ impl ShoalApp {
         if let Some(err) = self.engine.as_ref().and_then(AudioEngine::stream_failure) {
             self.stop_output_error(err);
             self.persist_session();
+        } else if let Some(err) = self.engine.as_ref().and_then(AudioEngine::decoder_error) {
+            self.stop_output_error(err);
+            self.persist_session();
         }
         if let Some(engine) = &self.engine {
             let (pl, pr, clip) = engine.peak_levels();

@@ -376,6 +376,10 @@ impl RawSource for FlacRawSource {
         self.info.duration
     }
 
+    fn decode_error(&self) -> Option<String> {
+        self.decode_error.clone()
+    }
+
     fn read(&mut self, out: &mut Vec<f64>, wanted_frames: usize) {
         let mut produced = 0usize;
         while produced < wanted_frames {

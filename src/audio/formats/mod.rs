@@ -150,6 +150,10 @@ pub(crate) trait RawSource: Send {
     fn pending(&self) -> bool {
         false
     }
+    /// A fatal decoder error, distinct from normal EOF. `None` after a clean EOF.
+    fn decode_error(&self) -> Option<String> {
+        None
+    }
     /// Exact integer path: interleaved stereo, i32 left-justified (low
     /// `32 - exact_bits` bits are zero).  Returns false if the source is not
     /// integer or cannot provide exact samples (float/DSD/downmixed).
