@@ -14,8 +14,8 @@ impl ShoalApp {
             w,
             dev_h,
             Icon::Device,
-            "Устройство вывода",
-            "Полный список устройств · нативный путь",
+            crate::i18n::t("audio.output.title"),
+            crate::i18n::t("audio.output.subtitle"),
             compact,
         );
         let body_rect = Rect::from_min_max(
@@ -101,7 +101,7 @@ impl ShoalApp {
                         p.text(
                             Pos2::new(row.right() - 10.0, row.center().y),
                             Align2::RIGHT_CENTER,
-                            "DEFAULT",
+                            crate::i18n::t("audio.output.default_badge"),
                             medium(7.2),
                             TEXT_DIM,
                         );
@@ -116,16 +116,40 @@ impl ShoalApp {
                 }
             });
         body.add_space(4.0);
+        #[cfg(not(target_os = "macos"))]
         audio_row_toggle(
             &mut body,
-            "Нативный вывод · ASIO / ALSA hw",
-            "Прямой путь к ЦАП в обход микшера ОС",
+            &format!(
+                "{} · {}",
+                crate::i18n::t("audio.output.direct"),
+                if cfg!(windows) {
+                    "WASAPI exclusive / ASIO"
+                } else {
+                    "ALSA hw"
+                }
+            ),
+            crate::i18n::t("audio.output.native_toggle_subtitle"),
             &mut audio.native_output,
         );
 
         ui.add_space(10.0);
 
         if cfg!(windows) {
+            if devices
+                .get(selected_device)
+                .is_some_and(|d| d.path == crate::audio::OutputPath::WasapiExclusive)
+            {
+                ui.label(
+                    RichText::new(crate::i18n::t("audio.output.exclusive_warning")).color(GOLD),
+                );
+            }
+            if let Some(reason) = self
+                .engine
+                .as_ref()
+                .and_then(|e| e.info().path_fallback.as_deref())
+            {
+                ui.label(RichText::new(format!("WASAPI shared · {reason}")).color(GOLD));
+            }
             self.asio_card(ui);
             ui.add_space(10.0);
         }
@@ -136,8 +160,8 @@ impl ShoalApp {
             w,
             of_h,
             Icon::Sliders,
-            "Output Format",
-            "Частота, разрядность, ресемплер и dither",
+            crate::i18n::t("audio.output.format_title"),
+            crate::i18n::t("audio.output.format_subtitle"),
             compact,
         );
         let body_rect = Rect::from_min_max(
@@ -154,8 +178,12 @@ impl ShoalApp {
         );
         body.set_width(body_rect.width());
         body.spacing_mut().item_spacing = Vec2::new(6.0, 4.0);
-        section_caption(&mut body, "ЧАСТОТА ДИСКРЕТИЗАЦИИ");
-        let policies = ["Частота источника", "Частота устройства", "Фиксированная"];
+        section_caption(&mut body, crate::i18n::t("audio.output.sample_rate"));
+        let policies = [
+            crate::i18n::t("audio.output.rate_source"),
+            crate::i18n::t("audio.output.rate_device"),
+            crate::i18n::t("audio.output.rate_fixed"),
+        ];
         let cur_policy = match audio.output_format.rate_policy {
             OutputRatePolicy::SourceRate => 0,
             OutputRatePolicy::DeviceDefault => 1,
@@ -181,8 +209,14 @@ impl ShoalApp {
             }
         }
         body.add_space(2.0);
-        section_caption(&mut body, "РАЗРЯДНОСТЬ ВЫВОДА");
-        let depths = ["Авто", "16 бит", "24 бит", "32 бит", "32-bit float"];
+        section_caption(&mut body, crate::i18n::t("audio.output.bit_depth"));
+        let depths = [
+            crate::i18n::t("audio.output.bit_auto"),
+            crate::i18n::t("audio.output.bit_16"),
+            crate::i18n::t("audio.output.bit_24"),
+            crate::i18n::t("audio.output.bit_32"),
+            crate::i18n::t("audio.output.bit_float"),
+        ];
         let cur_depth = match audio.output_format.bit_depth {
             OutputBitDepth::Auto => 0,
             OutputBitDepth::Bits16 => 1,
@@ -200,8 +234,11 @@ impl ShoalApp {
             };
         }
         body.add_space(2.0);
-        section_caption(&mut body, "РЕСЕМПЛЕР");
-        let q_labels = ["Стандарт · 16 тапов", "Высокое · 32 тапа"];
+        section_caption(&mut body, crate::i18n::t("audio.output.resampler"));
+        let q_labels = [
+            crate::i18n::t("audio.output.resampler_standard"),
+            crate::i18n::t("audio.output.resampler_high"),
+        ];
         let cur_q = match audio.output_format.resampler_quality {
             ResamplerQuality::Standard => 0,
             ResamplerQuality::High => 1,
@@ -215,8 +252,8 @@ impl ShoalApp {
         }
         audio_row_toggle(
             &mut body,
-            "TPDF dither",
-            "Добавляется только при целочисленном выводе и снижении разрядности",
+            crate::i18n::t("audio.output.dither_title"),
+            crate::i18n::t("audio.output.dither_subtitle"),
             &mut audio.output_format.dither,
         );
 
@@ -229,8 +266,8 @@ impl ShoalApp {
             w,
             dsd_h,
             Icon::Wave,
-            "DSD и DoP",
-            "Как воспроизводить DSF/DFF и WavPack DSD",
+            crate::i18n::t("audio.output.dsd_title"),
+            crate::i18n::t("audio.output.dsd_subtitle"),
             compact,
         );
         let body_rect = Rect::from_min_max(
@@ -250,16 +287,16 @@ impl ShoalApp {
         let mut dop = audio.dsd_mode == DsdMode::Dop;
         if audio_row_toggle(
             &mut body,
-            "DSD через DoP",
-            "DSD в PCM-контейнере для совместимого ЦАП (ALSA hw / ASIO)",
+            crate::i18n::t("audio.output.dop_title"),
+            crate::i18n::t("audio.output.dop_hint"),
             &mut dop,
         ) {
             audio.dsd_mode = if dop { DsdMode::Dop } else { DsdMode::Pcm };
         }
-        section_caption(&mut body, "DSD → PCM: КОЭФФИЦИЕНТ ДЕЦИМАЦИИ");
+        section_caption(&mut body, crate::i18n::t("audio.output.decimation_caption"));
         let ratio_labels = [
-            "16× · совместимость (176,4 кГц)",
-            "8× · качество (352,8 кГц)",
+            crate::i18n::t("audio.output.ratio_16"),
+            crate::i18n::t("audio.output.ratio_8"),
         ];
         let cur_ratio = if audio.dsd_pcm_ratio.is_x8() { 1 } else { 0 };
         if let Some(idx) = chip_row(&mut body, &ratio_labels, cur_ratio) {
@@ -269,8 +306,11 @@ impl ShoalApp {
                 DsdPcmRatio::X16
             };
         }
-        section_caption(&mut body, "ПОЛИТИКА DoP ↔ DSP");
-        let pol_labels = ["Авто: DSP → DSD→PCM", "Только чистый DoP"];
+        section_caption(&mut body, crate::i18n::t("audio.output.dop_policy_caption"));
+        let pol_labels = [
+            crate::i18n::t("audio.output.dop_policy_auto"),
+            crate::i18n::t("audio.output.dop_policy_pure"),
+        ];
         let cur_pol = if audio.dop_dsp_policy == DopDspPolicy::BlockDsp {
             1
         } else {
@@ -301,28 +341,43 @@ impl ShoalApp {
 impl ShoalApp {
     fn asio_card(&mut self, ui: &mut Ui) {
         use crate::audio::asio::{Host, SITE};
-        egui::Frame::new().fill(CARD).stroke(Stroke::new(1.0,BORDER)).corner_radius(12.0).inner_margin(16).show(ui,|ui|{
-            ui.set_width(ui.available_width());
-            ui.label(RichText::new("Драйверы ASIO").font(bold(15.0)).color(TEXT));
-            ui.label(RichText::new(self.asio_state.status()).color(TEXT_SOFT));
-            if matches!(self.asio_state,Host::Unsupported|Host::Installing){return;}
-            if let Host::Ready(drivers)=&self.asio_state {
-                for d in drivers {
-                    ui.label(d.label()).on_hover_text(&d.description);
+        egui::Frame::new()
+            .fill(CARD)
+            .stroke(Stroke::new(1.0, BORDER))
+            .corner_radius(12.0)
+            .inner_margin(16)
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(
+                    RichText::new(crate::i18n::t("asio.title"))
+                        .font(bold(15.0))
+                        .color(TEXT),
+                );
+                ui.label(RichText::new(self.asio_state.status()).color(TEXT_SOFT));
+                if matches!(self.asio_state, Host::Unsupported | Host::Installing) {
+                    return;
                 }
-            }
-            ui.add_space(5.0);
-            ui.horizontal_wrapped(|ui|{
-                if self.asio_state.can_install() && ui.button("Установить ASIO4ALL").clicked(){
-                    self.asio_confirm=true;
+                if let Host::Ready(drivers) = &self.asio_state {
+                    for d in drivers {
+                        ui.label(d.label()).on_hover_text(&d.description);
+                    }
                 }
-                if ui.button("Проверить снова").clicked(){self.refresh_output_devices();}
-                ui.hyperlink_to("Открыть сайт ASIO4ALL",SITE);
+                ui.add_space(5.0);
+                ui.horizontal_wrapped(|ui| {
+                    if self.asio_state.can_install()
+                        && ui.button(crate::i18n::t("asio.install")).clicked()
+                    {
+                        self.asio_confirm = true;
+                    }
+                    if ui.button(crate::i18n::t("asio.check")).clicked() {
+                        self.refresh_output_devices();
+                    }
+                    ui.hyperlink_to(crate::i18n::t("asio.site"), SITE);
+                });
+                ui.collapsing(crate::i18n::t("asio.vendor"), |ui| {
+                    ui.label(crate::i18n::t("asio.find"));
+                    ui.label(crate::i18n::t("asio.connect"));
+                });
             });
-            ui.collapsing("Драйвер производителя ЦАПа",|ui|{
-                ui.label("Найдите точную модель ЦАПа на сайте производителя.");
-                ui.label("Установите его ASIO-драйвер для Windows x64, подключите ЦАП и нажмите «Проверить снова».");
-            });
-        });
     }
 }

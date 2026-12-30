@@ -275,6 +275,8 @@ impl DsdFileReader {
         if rate == 0 || data_len == 0 {
             return Err("Некорректные параметры DFF".to_string());
         }
+        file.seek(SeekFrom::Start(data_start))
+            .map_err(|e| format!("DFF: {e}"))?;
         let total_bits = (data_len / channels as u64).saturating_mul(8);
         Ok(Self {
             file,
@@ -382,11 +384,8 @@ impl DsdFileReader {
                 if self.dff_pos.saturating_add(need as u64) > self.data_len {
                     return false;
                 }
-                // `dff_pos` is already relative to the data chunk.
-                let absolute = self.data_start.saturating_add(self.dff_pos);
-                if self.file.seek(SeekFrom::Start(absolute)).is_err() {
-                    return false;
-                }
+                // open_dff and seek_frame position the buffered reader. Sequential
+                // reads must not invalidate its read-ahead on every stereo frame.
                 let mut tmp = [0u8; MAX_DSD_CHANNELS * 2];
                 if self.file.read_exact(&mut tmp[..need]).is_err() {
                     return false;
@@ -429,6 +428,15 @@ impl DsdFileReader {
                 self.dff_pos = byte_group
                     .saturating_mul(self.channels as u64)
                     .min(self.data_len);
+                if self
+                    .file
+                    .seek(SeekFrom::Start(
+                        self.data_start.saturating_add(self.dff_pos),
+                    ))
+                    .is_err()
+                {
+                    self.dff_pos = self.data_len;
+                }
             }
         }
     }
@@ -444,6 +452,8 @@ pub(crate) struct DsdRawSource {
     decimator: &'static DsdDecimator,
     states: Vec<DsdChannelState>,
     frame_buf: [[u8; 2]; MAX_DSD_CHANNELS],
+    // At 8× there are two PCM frames per 16-bit DSD group.
+    second_half: bool,
 }
 
 impl DsdRawSource {
@@ -462,6 +472,7 @@ impl DsdRawSource {
             decimator,
             states,
             frame_buf: [[0u8; 2]; MAX_DSD_CHANNELS],
+            second_half: false,
         })
     }
 }
@@ -482,11 +493,13 @@ impl RawSource for DsdRawSource {
         let outputs_per_read = 2 / bytes_per_output;
         let mut produced = 0usize;
         while produced < wanted_frames {
-            if !self.reader.read_frame(&mut self.frame_buf) {
+            if !self.second_half && !self.reader.read_frame(&mut self.frame_buf) {
                 break;
             }
-            for k in 0..outputs_per_read {
+            let first = usize::from(std::mem::take(&mut self.second_half));
+            for k in first..outputs_per_read {
                 if produced >= wanted_frames {
+                    self.second_half = true;
                     break;
                 }
                 let mut vals = [0.0f32; MAX_DSD_CHANNELS];
@@ -514,7 +527,9 @@ impl RawSource for DsdRawSource {
     fn seek(&mut self, secs: f64) {
         let target = if secs.is_finite() { secs.max(0.0) } else { 0.0 };
         let frame = (target * self.out_rate as f64).floor() as u64;
-        self.reader.seek_frame(frame);
+        let per_group = 16 / u64::from(self.ratio.decimation());
+        self.reader.seek_frame(frame / per_group);
+        self.second_half = frame % per_group != 0 && self.reader.read_frame(&mut self.frame_buf);
         for state in &mut self.states {
             *state = self.decimator.new_state();
         }

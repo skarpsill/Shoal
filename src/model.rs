@@ -75,6 +75,15 @@ pub struct Track {
     pub peak_level: Option<f32>,
 }
 
+pub fn display_tag(s: &str) -> &str {
+    match s {
+        DEFAULT_TITLE => crate::i18n::t("common.unknown_title"),
+        DEFAULT_ARTIST => crate::i18n::t("common.unknown_artist"),
+        DEFAULT_ALBUM => crate::i18n::t("common.unknown_album"),
+        DEFAULT_GENRE => crate::i18n::t("common.unknown_genre"),
+        _ => s,
+    }
+}
 impl Track {
     /// Tracks above CD quality (more than 44.1 kHz or more than 16 bit).
     pub fn is_hires(&self) -> bool {
@@ -98,12 +107,12 @@ impl Track {
             return "—".to_string();
         }
         if self.sample_rate >= 1_000_000 {
-            format!(
-                "{} МГц",
-                format_decimal(self.sample_rate as f64 / 1_000_000.0)
+            tr!(
+                "units.mhz",
+                value = format_decimal(self.sample_rate as f64 / 1_000_000.0)
             )
         } else {
-            format!("{} кГц", self.rate_short())
+            tr!("units.khz", value = self.rate_short())
         }
     }
 
@@ -112,17 +121,17 @@ impl Track {
         if self.bit_depth == 0 {
             "—".to_string()
         } else {
-            format!("{} бит", self.bit_depth)
+            tr!("units.bits", bits = self.bit_depth)
         }
     }
 
     /// Human readable channel layout.
     pub fn channels_label(&self) -> String {
         match self.channels {
-            1 => "Моно".to_string(),
-            2 => "Стерео".to_string(),
+            1 => crate::i18n::t("common.mono").to_string(),
+            2 => crate::i18n::t("common.stereo").to_string(),
             6 => "5.1".to_string(),
-            n => format!("{} кан.", n),
+            n => tr!("units.channels", count = n),
         }
     }
 
@@ -144,7 +153,7 @@ impl Track {
                     format!("{}/{}", depth, self.rate_short())
                 }
                 (_, rate) if rate > 0 => self.rate_khz_label(),
-                (depth, _) if depth > 0 => format!("{} бит", depth),
+                (depth, _) if depth > 0 => tr!("units.bits", bits = depth),
                 _ => self.format.clone(),
             }
         } else if self.bitrate_kbps > 0 {
@@ -163,9 +172,9 @@ impl Track {
         if self.sample_rate == 0 {
             "—".to_string()
         } else if self.sample_rate >= 1_000_000 {
-            format!(
-                "{} МГц",
-                format_decimal(self.sample_rate as f64 / 1_000_000.0)
+            tr!(
+                "units.mhz",
+                value = format_decimal(self.sample_rate as f64 / 1_000_000.0)
             )
         } else {
             format_decimal(self.sample_rate as f64 / 1_000.0)
@@ -179,6 +188,27 @@ pub struct Playlist {
     pub description: String,
     pub track_ids: Vec<u64>,
     pub seed: u32,
+}
+
+// System playlist names also identify the persisted collection. Localize only
+// at presentation time so switching languages never changes the library.
+impl Playlist {
+    pub fn display_name(&self) -> &str {
+        match self.name.as_str() {
+            PLAYLIST_ALL => crate::i18n::t("playlists.system_all_name"),
+            PLAYLIST_HIRES => crate::i18n::t("playlists.system_hires_name"),
+            PLAYLIST_RECENT => crate::i18n::t("playlists.system_recent_name"),
+            other => other,
+        }
+    }
+    pub fn display_description(&self) -> &str {
+        match self.description.as_str() {
+            PLAYLIST_ALL_DESC => crate::i18n::t("playlists.system_all_description"),
+            PLAYLIST_HIRES_DESC => crate::i18n::t("playlists.system_hires_description"),
+            PLAYLIST_RECENT_DESC => crate::i18n::t("playlists.system_recent_description"),
+            other => other,
+        }
+    }
 }
 
 /// A directory of audio files. Tracks are ordered by file name, never by
@@ -982,8 +1012,8 @@ impl Library {
         for (key, track_ids) in artists {
             out.push(SmartPlaylist {
                 kind: SmartKind::Artist,
-                name: format!("Исполнитель · {key}"),
-                description: "Умная подборка по метаданным исполнителя".to_string(),
+                name: tr!("smart.artist_title", key = key),
+                description: crate::i18n::t("smart.artist_description").to_string(),
                 seed: seed_from_text(&format!("smart-artist|{key}")),
                 key,
                 track_ids,
@@ -992,8 +1022,8 @@ impl Library {
         for (key, track_ids) in genres {
             out.push(SmartPlaylist {
                 kind: SmartKind::Genre,
-                name: format!("Жанр · {key}"),
-                description: "Умная подборка по метаданным жанра".to_string(),
+                name: tr!("smart.genre_title", key = key),
+                description: crate::i18n::t("smart.genre_description").to_string(),
                 seed: seed_from_text(&format!("smart-genre|{key}")),
                 key,
                 track_ids,
@@ -1115,7 +1145,7 @@ fn format_decimal(value: f64) -> String {
     if (rounded - rounded.round()).abs() < 1e-9 {
         format!("{}", rounded.round() as i64)
     } else {
-        format!("{:.1}", rounded).replace('.', ",")
+        format!("{:.1}", rounded).replace('.', crate::i18n::decimal_point())
     }
 }
 

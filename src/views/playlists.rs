@@ -14,25 +14,30 @@ impl ShoalApp {
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    let (top, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 24.0), Sense::hover());
+                    let (top, _) = ui
+                        .allocate_exact_size(Vec2::new(ui.available_width(), 24.0), Sense::hover());
                     ui.painter().text(
                         Pos2::new(top.left(), top.top() + 2.0),
                         Align2::LEFT_TOP,
-                        format!("{} подборки для вашего настроения", self.library.playlists.len()),
+                        tr!("playlists.count", count = self.library.playlists.len()),
                         regular(11.5),
                         TEXT_DIM,
                     );
                     ui.add_space(10.0);
                     let gap = 14.0;
                     let cols = if ui.available_width() >= 800.0 { 2 } else { 1 };
-                    let cw = ((ui.available_width() - gap * (cols as f32 - 1.0)) / cols as f32).max(240.0);
+                    let cw = ((ui.available_width() - gap * (cols as f32 - 1.0)) / cols as f32)
+                        .max(240.0);
                     let mut col = 0usize;
                     let mut row_rect: Option<Rect> = None;
                     let mut select: Option<usize> = None;
                     let playlists = self.library.playlists.clone();
                     for (i, playlist) in playlists.iter().enumerate() {
                         if col == 0 {
-                            let (r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 142.0), Sense::hover());
+                            let (r, _) = ui.allocate_exact_size(
+                                Vec2::new(ui.available_width(), 142.0),
+                                Sense::hover(),
+                            );
                             row_rect = Some(r);
                         }
                         let base = row_rect.unwrap();
@@ -40,7 +45,11 @@ impl ShoalApp {
                             Pos2::new(base.left() + (cw + gap) * col as f32, base.top()),
                             Vec2::new(cw, 142.0),
                         );
-                        let resp = ui.interact(cell, Id::unique(("aura_playlist_card", i)), Sense::click());
+                        let resp = ui.interact(
+                            cell,
+                            Id::unique(("aura_playlist_card", i)),
+                            Sense::click(),
+                        );
                         let hovered = resp.hovered();
                         if hovered {
                             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
@@ -70,22 +79,39 @@ impl ShoalApp {
                             p,
                             art,
                             (playlist.seed as u64) * 7 + 3,
-                            &playlist.name,
-                            "SHOAL · подборка",
+                            playlist.display_name(),
+                            crate::i18n::t("playlists.cover_label"),
                             None,
                         );
                         if t > 0.01 {
                             let c = art.center();
-                            p.circle_filled(c, 18.0, Color32::from_rgba_unmultiplied(10, 14, 20, (170.0 * t) as u8));
-                            paint_icon(p, c, 15.0, Icon::Play, with_alpha(GOLD_BRIGHT, (240.0 * t) as u8), 1.5);
+                            p.circle_filled(
+                                c,
+                                18.0,
+                                Color32::from_rgba_unmultiplied(10, 14, 20, (170.0 * t) as u8),
+                            );
+                            paint_icon(
+                                p,
+                                c,
+                                15.0,
+                                Icon::Play,
+                                with_alpha(GOLD_BRIGHT, (240.0 * t) as u8),
+                                1.5,
+                            );
                         }
                         let tx = art.right() + 16.0;
                         let tw = cell.right() - tx - 34.0;
                         let tf = bold(16.0);
-                        let name = fit_text(p, &playlist.name, &tf, tw);
-                        p.text(Pos2::new(tx, cell.top() + 25.0), Align2::LEFT_TOP, name, tf, TEXT);
+                        let name = fit_text(p, playlist.display_name(), &tf, tw);
+                        p.text(
+                            Pos2::new(tx, cell.top() + 25.0),
+                            Align2::LEFT_TOP,
+                            name,
+                            tf,
+                            TEXT,
+                        );
                         let df = regular(11.3);
-                        let desc_lines = wrap_lines(p, &playlist.description, &df, tw, 2);
+                        let desc_lines = wrap_lines(p, playlist.display_description(), &df, tw, 2);
                         for (li, line) in desc_lines.iter().enumerate() {
                             p.text(
                                 Pos2::new(tx, cell.top() + 52.0 + li as f32 * 15.0),
@@ -106,7 +132,15 @@ impl ShoalApp {
                             .filter_map(|id| self.library.track(*id))
                             .map(|t| t.duration)
                             .sum();
-                        let meta = format!("{count} треков · {}", if dur > 0.0 { fmt_time(dur) } else { "—".to_owned() });
+                        let meta = tr!(
+                            "playlists.meta",
+                            count = count,
+                            duration = if dur > 0.0 {
+                                fmt_time(dur)
+                            } else {
+                                "—".to_owned()
+                            }
+                        );
                         p.text(
                             Pos2::new(tx, cell.bottom() - 25.0),
                             Align2::LEFT_CENTER,
@@ -138,34 +172,30 @@ impl ShoalApp {
                     // Metadata-driven smart playlists (artist / genre).
                     ui.add_space(14.0);
                     let smarts = self.library.smart_playlists();
-                    let (hr, _) = ui.allocate_exact_size(
-                        Vec2::new(ui.available_width(), 30.0),
-                        Sense::hover(),
-                    );
+                    let (hr, _) = ui
+                        .allocate_exact_size(Vec2::new(ui.available_width(), 30.0), Sense::hover());
                     {
                         let p = ui.painter();
                         p.text(
                             Pos2::new(hr.left(), hr.center().y),
                             Align2::LEFT_CENTER,
-                            "Умные подборки по метаданным",
+                            crate::i18n::t("playlists.smart_section"),
                             bold(16.0),
                             TEXT,
                         );
                         p.text(
                             Pos2::new(hr.right() - 10.0, hr.center().y),
                             Align2::RIGHT_CENTER,
-                            "по тегам исполнителя и жанра · кириллица и иероглифы поддерживаются",
+                            crate::i18n::t("playlists.smart_hint"),
                             regular(10.2),
                             TEXT_DIM,
                         );
                     }
                     if smarts.is_empty() {
                         ui.label(
-                            RichText::new(
-                                "Добавьте треки с тегами исполнителя или жанра — подборки появятся автоматически.",
-                            )
-                            .font(regular(11.5))
-                            .color(TEXT_DIM),
+                            RichText::new(crate::i18n::t("playlists.smart_empty"))
+                                .font(regular(11.5))
+                                .color(TEXT_DIM),
                         );
                     } else {
                         let gap = 10.0;
@@ -214,8 +244,8 @@ impl ShoalApp {
                                 .filter(|id| self.library.track(**id).is_some())
                                 .count();
                             let kind_label = match sp.kind {
-                                SmartKind::Artist => "ИСПОЛНИТЕЛЬ",
-                                SmartKind::Genre => "ЖАНР",
+                                SmartKind::Artist => crate::i18n::t("playlists.kind_artist"),
+                                SmartKind::Genre => crate::i18n::t("playlists.kind_genre"),
                             };
                             let p = ui.painter();
                             p.rect(
@@ -260,7 +290,8 @@ impl ShoalApp {
                                 nf,
                                 if hovered { TEXT } else { TEXT_SOFT },
                             );
-                            let meta = format!("{count} треков · {kind_label}");
+                            let meta =
+                                tr!("playlists.smart_meta", count = count, kind = kind_label);
                             let mf = regular(10.2);
                             p.text(
                                 Pos2::new(tx, cell.bottom() - 24.0),
@@ -336,7 +367,7 @@ impl ShoalApp {
                 );
                 let back = ghost_button(
                     &mut bui,
-                    "Все плейлисты",
+                    crate::i18n::t("playlists.back"),
                     Some(Icon::ArrowLeft),
                     false,
                     30.0,
@@ -362,21 +393,21 @@ impl ShoalApp {
                         p,
                         art,
                         (playlist.seed as u64) * 7 + 3,
-                        &playlist.name,
-                        "SHOAL · подборка",
+                        playlist.display_name(),
+                        crate::i18n::t("playlists.cover_label"),
                         None,
                     );
                     let tx = art.right() + 24.0;
                     tracked(
                         p,
                         Pos2::new(tx, hero.top() + 15.0),
-                        "ПЛЕЙЛИСТ",
+                        crate::i18n::t("playlists.overline"),
                         medium(9.0),
                         GOLD,
                         1.7,
                     );
                     let tf = bold(27.0);
-                    let title = fit_text(p, &playlist.name, &tf, hero.right() - tx - 4.0);
+                    let title = fit_text(p, playlist.display_name(), &tf, hero.right() - tx - 4.0);
                     p.text(
                         Pos2::new(tx, hero.top() + 34.0),
                         Align2::LEFT_TOP,
@@ -386,7 +417,7 @@ impl ShoalApp {
                     );
                     let desc = fit_text(
                         p,
-                        &playlist.description,
+                        playlist.display_description(),
                         &regular(12.2),
                         hero.right() - tx - 4.0,
                     );
@@ -400,10 +431,10 @@ impl ShoalApp {
                     p.text(
                         Pos2::new(tx, hero.top() + 97.0),
                         Align2::LEFT_TOP,
-                        format!(
-                            "{} треков · {}",
-                            ids.len(),
-                            if dur > 0.0 {
+                        tr!(
+                            "playlists.meta",
+                            count = ids.len(),
+                            duration = if dur > 0.0 {
                                 fmt_time(dur)
                             } else {
                                 "—".to_owned()
@@ -423,8 +454,13 @@ impl ShoalApp {
                         .max_rect(play_rect)
                         .layout(Layout::left_to_right(Align::Center)),
                 );
-                let play_all =
-                    gold_button(&mut pui, "Слушать всё", Some(Icon::Play), 38.0).clicked();
+                let play_all = gold_button(
+                    &mut pui,
+                    crate::i18n::t("playlists.play_all"),
+                    Some(Icon::Play),
+                    38.0,
+                )
+                .clicked();
                 let shuffle_rect = Rect::from_min_size(
                     Pos2::new(play_rect.right() + 10.0, btn_y),
                     Vec2::new(150.0, 38.0),
@@ -434,17 +470,22 @@ impl ShoalApp {
                         .max_rect(shuffle_rect)
                         .layout(Layout::left_to_right(Align::Center)),
                 );
-                let shuffle_all =
-                    ghost_button(&mut sui, "Перемешать", Some(Icon::Shuffle), false, 38.0)
-                        .clicked();
+                let shuffle_all = ghost_button(
+                    &mut sui,
+                    crate::i18n::t("common.shuffle"),
+                    Some(Icon::Shuffle),
+                    false,
+                    38.0,
+                )
+                .clicked();
                 ui.add_space(12.0);
 
                 if ids.is_empty() {
                     let _ = empty_state(
                         ui,
                         Icon::Playlist,
-                        "В подборке пока нет треков",
-                        "Добавьте музыку в медиатеку или измените поиск",
+                        crate::i18n::t("playlists.empty_title"),
+                        crate::i18n::t("playlists.empty_hint"),
                         None,
                     );
                 } else {
@@ -493,8 +534,8 @@ impl ShoalApp {
             })
             .collect();
         let kind_label = match playlist.kind {
-            SmartKind::Artist => "ИСПОЛНИТЕЛЬ",
-            SmartKind::Genre => "ЖАНР",
+            SmartKind::Artist => crate::i18n::t("playlists.kind_artist"),
+            SmartKind::Genre => crate::i18n::t("playlists.kind_genre"),
         };
         let accent = match playlist.kind {
             SmartKind::Artist => BLUE,
@@ -522,7 +563,7 @@ impl ShoalApp {
                 );
                 back_clicked = ghost_button(
                     &mut bui,
-                    "Все плейлисты",
+                    crate::i18n::t("playlists.back"),
                     Some(Icon::ArrowLeft),
                     false,
                     30.0,
@@ -548,14 +589,14 @@ impl ShoalApp {
                         art,
                         (playlist.seed as u64) * 7 + 3,
                         &playlist.key,
-                        "SHOAL · умная подборка",
+                        crate::i18n::t("playlists.smart_cover_label"),
                         None,
                     );
                     let tx = art.right() + 24.0;
                     tracked(
                         p,
                         Pos2::new(tx, hero.top() + 15.0),
-                        &format!("УМНАЯ ПОДБОРКА · {kind_label}"),
+                        &tr!("playlists.smart_overline", kind = kind_label),
                         medium(9.0),
                         accent,
                         1.7,
@@ -585,10 +626,10 @@ impl ShoalApp {
                     p.text(
                         Pos2::new(tx, hero.top() + 97.0),
                         Align2::LEFT_TOP,
-                        format!(
-                            "{} треков · {} · обновляется вместе с медиатекой",
-                            ids.len(),
-                            if dur > 0.0 {
+                        tr!(
+                            "playlists.smart_meta_detail",
+                            count = ids.len(),
+                            duration = if dur > 0.0 {
                                 fmt_time(dur)
                             } else {
                                 "—".to_owned()
@@ -608,7 +649,13 @@ impl ShoalApp {
                         .max_rect(play_rect)
                         .layout(Layout::left_to_right(Align::Center)),
                 );
-                play_all = gold_button(&mut pui, "Слушать всё", Some(Icon::Play), 38.0).clicked();
+                play_all = gold_button(
+                    &mut pui,
+                    crate::i18n::t("playlists.play_all"),
+                    Some(Icon::Play),
+                    38.0,
+                )
+                .clicked();
                 let shuffle_rect = Rect::from_min_size(
                     Pos2::new(play_rect.right() + 10.0, btn_y),
                     Vec2::new(150.0, 38.0),
@@ -618,17 +665,22 @@ impl ShoalApp {
                         .max_rect(shuffle_rect)
                         .layout(Layout::left_to_right(Align::Center)),
                 );
-                shuffle_all =
-                    ghost_button(&mut sui, "Перемешать", Some(Icon::Shuffle), false, 38.0)
-                        .clicked();
+                shuffle_all = ghost_button(
+                    &mut sui,
+                    crate::i18n::t("common.shuffle"),
+                    Some(Icon::Shuffle),
+                    false,
+                    38.0,
+                )
+                .clicked();
                 ui.add_space(12.0);
 
                 if ids.is_empty() {
                     let _ = empty_state(
                         ui,
                         Icon::Sparkle,
-                        "В подборке пока нет треков",
-                        "Добавьте музыку с тегами или измените поиск",
+                        crate::i18n::t("playlists.empty_title"),
+                        crate::i18n::t("playlists.smart_empty_hint"),
                         None,
                     );
                 } else {

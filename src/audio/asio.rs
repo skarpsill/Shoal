@@ -86,15 +86,11 @@ impl Host {
     }
     pub fn status(&self) -> &str {
         match self {
-            Self::Unsupported => {
-                "Сборка без ASIO-хоста. Требуется Windows и сборка с --features asio."
-            }
-            Self::NoDriver => "ASIO-драйвер не найден.",
-            Self::Ready(d) if d.iter().any(|d| d.visible) => {
-                "Выберите ASIO-устройство в списке вывода."
-            }
-            Self::Ready(_) => "Хост не видит доступных выходов ASIO.",
-            Self::Installing => "Идёт установка ASIO4ALL…",
+            Self::Unsupported => crate::i18n::t("asio.unsupported"),
+            Self::NoDriver => crate::i18n::t("asio.none"),
+            Self::Ready(d) if d.iter().any(|d| d.visible) => crate::i18n::t("asio.choose"),
+            Self::Ready(_) => crate::i18n::t("asio.empty"),
+            Self::Installing => crate::i18n::t("asio.installing"),
             Self::Error(e) => e,
         }
     }

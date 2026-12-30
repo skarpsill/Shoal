@@ -9,9 +9,9 @@ impl ShoalApp {
             if let Some(resp) = empty_state(
                 ui,
                 Icon::MusicNote,
-                "Ничего не играет",
-                "Добавьте папку с музыкой через проводник — она появится в библиотеке",
-                Some(("Добавить музыку", Icon::Plus)),
+                crate::i18n::t("now_playing.empty_title"),
+                crate::i18n::t("now_playing.empty_hint"),
+                Some((crate::i18n::t("topbar.add_music"), Icon::Plus)),
             ) {
                 if resp.clicked() {
                     self.add_modal_open = true;
@@ -36,15 +36,15 @@ impl ShoalApp {
             tracked(
                 painter,
                 Pos2::new(row_rect.left(), row_rect.center().y - 6.0),
-                "СЕЙЧАС ИГРАЕТ",
+                crate::i18n::t("now_playing.overline"),
                 medium(9.5),
                 GOLD,
                 1.9,
             );
             let status = if self.is_playing {
-                "ИГРАЕТ"
+                crate::i18n::t("now_playing.playing")
             } else {
-                "ПАУЗА"
+                crate::i18n::t("now_playing.paused")
             };
             let font = medium(9.2);
             let w = tracked_width(painter, status, &font, 1.4);
@@ -72,9 +72,9 @@ impl ShoalApp {
                 Pos2::new(dx - 14.0, row_rect.center().y),
                 Align2::RIGHT_CENTER,
                 if track.is_demo {
-                    "Демо-трек"
+                    crate::i18n::t("now_playing.demo_track")
                 } else {
-                    "Локальный файл"
+                    crate::i18n::t("now_playing.local_file")
                 },
                 regular(10.5),
                 TEXT_DIM,
@@ -141,7 +141,7 @@ impl ShoalApp {
             let painter = info.painter();
             let mut x = pill_row.left();
             if track.is_hires() {
-                let label = "HI-RES AUDIO";
+                let label = crate::i18n::t("now_playing.badge_hires");
                 let font = medium(9.4);
                 let w = tracked_width(painter, label, &font, 1.3) + 36.0;
                 let r = Rect::from_min_size(Pos2::new(x, pill_row.top()), Vec2::new(w, 26.0));
@@ -158,7 +158,7 @@ impl ShoalApp {
                 );
                 x = r.right() + 8.0;
             } else {
-                let label = "СТАНДАРТ CD";
+                let label = crate::i18n::t("now_playing.badge_cd");
                 let font = medium(9.4);
                 let w = tracked_width(painter, label, &font, 1.3) + 24.0;
                 let r = Rect::from_min_size(Pos2::new(x, pill_row.top()), Vec2::new(w, 26.0));
@@ -212,7 +212,7 @@ impl ShoalApp {
                 TEXT_DIM
             },
             GOLD_BRIGHT,
-            "В избранное · F",
+            crate::i18n::t("now_playing.favorite_tooltip"),
         )
         .clicked()
         {
@@ -232,7 +232,13 @@ impl ShoalApp {
             28.0
         };
         let title_font = bold(title_size);
-        let title_lines = wrap_lines(info.painter(), &track.title, &title_font, info_w - 2.0, 2);
+        let title_lines = wrap_lines(
+            info.painter(),
+            crate::model::display_tag(&track.title),
+            &title_font,
+            info_w - 2.0,
+            2,
+        );
         let title_line_h = (title_size * 1.18).round();
         let title_h = (title_lines.len() as f32 * title_line_h).max(38.0);
         let (title_rect, _) = info.allocate_exact_size(Vec2::new(info_w, title_h), Sense::hover());
@@ -254,7 +260,12 @@ impl ShoalApp {
         {
             let p = info.painter();
             let font = medium(17.5);
-            let text = fit_text(p, &track.artist, &font, info_w - 2.0);
+            let text = fit_text(
+                p,
+                crate::model::display_tag(&track.artist),
+                &font,
+                info_w - 2.0,
+            );
             p.text(
                 Pos2::new(artist_rect.left(), artist_rect.center().y),
                 Align2::LEFT_CENTER,
@@ -267,12 +278,18 @@ impl ShoalApp {
         let (meta_rect, _) = info.allocate_exact_size(Vec2::new(info_w, 18.0), Sense::hover());
         {
             let p = info.painter();
-            let mut meta = format!("Альбом «{}»", track.album);
+            let mut meta = tr!(
+                "now_playing.album_label",
+                album = crate::model::display_tag(&track.album)
+            );
             if track.year > 0 {
                 meta.push_str(&format!(" · {}", track.year));
             }
             if track.track_no > 0 {
-                meta.push_str(&format!(" · трек {}", track.track_no));
+                meta.push_str(&format!(
+                    " · {}",
+                    tr!("now_playing.track_number", number = track.track_no)
+                ));
             }
             let meta = fit_text(p, &meta, &regular(11.8), info_w - 2.0);
             p.text(
@@ -314,10 +331,26 @@ impl ShoalApp {
             let gap = 8.0;
             let tile_w = ((info_w - gap * 3.0) / 4.0).max(44.0);
             let tiles = [
-                ("ФОРМАТ", track.format.to_uppercase(), GOLD),
-                ("РАЗРЯДНОСТЬ", track.bit_depth_label(), VIOLET),
-                ("ЧАСТОТА", track.rate_khz_label(), MINT),
-                ("КАНАЛЫ", track.channels_label(), BLUE),
+                (
+                    crate::i18n::t("now_playing.tech_format"),
+                    track.format.to_uppercase(),
+                    GOLD,
+                ),
+                (
+                    crate::i18n::t("now_playing.tech_bit_depth"),
+                    track.bit_depth_label(),
+                    VIOLET,
+                ),
+                (
+                    crate::i18n::t("now_playing.tech_rate"),
+                    track.rate_khz_label(),
+                    MINT,
+                ),
+                (
+                    crate::i18n::t("now_playing.tech_channels"),
+                    track.channels_label(),
+                    BLUE,
+                ),
             ];
             for (i, (label, value, accent)) in tiles.iter().enumerate() {
                 let r = Rect::from_min_size(
@@ -346,25 +379,47 @@ impl ShoalApp {
                     1.0,
                     *accent,
                 );
+                let caption_font = medium(if tile_w < 80.0 { 6.9 } else { 7.8 });
+                let max = tile_w - pad_x * 2.0;
+                let full = *label;
+                let label = if tracked_width(p, full, &caption_font, 0.8) > max {
+                    match i {
+                        1 => crate::i18n::t("now_playing.bits_short"),
+                        2 => crate::i18n::t("now_playing.rate_short"),
+                        _ => full,
+                    }
+                } else {
+                    full
+                };
+                let tracking = if tracked_width(p, label, &caption_font, 1.15) <= max {
+                    1.15
+                } else {
+                    0.0
+                };
                 tracked(
                     p,
                     Pos2::new(
                         r.left() + pad_x,
                         r.top() + if compact { 14.0 } else { 17.0 },
                     ),
-                    label,
-                    medium(if tile_w < 80.0 { 6.9 } else { 7.8 }),
+                    &fit_text(p, label, &caption_font, max),
+                    caption_font,
                     TEXT_DIM,
-                    if tile_w < 80.0 { 0.8 } else { 1.15 },
+                    tracking,
                 );
-                let vf = medium(if tile_w < 74.0 {
+                info.interact(r, info.scope_id().with(("tech", i)), Sense::hover())
+                    .on_hover_text(format!("{full} · {value}"));
+                let mut vf = medium(if tile_w < 74.0 {
                     12.6
                 } else if tile_w < 90.0 {
                     14.5
                 } else {
                     17.0
                 });
-                let val = fit_text(p, value, &vf, tile_w - pad_x * 2.0);
+                while vf.size > 10.0 && text_width(p, value, &vf) > max {
+                    vf.size -= 0.5;
+                }
+                let val = fit_text(p, value, &vf, max);
                 p.text(
                     Pos2::new(
                         r.left() + pad_x,
@@ -386,13 +441,13 @@ impl ShoalApp {
             let p = info.painter();
             let mut parts = vec![track.format.to_uppercase()];
             if track.bitrate_kbps > 0 {
-                parts.push(format!("{} кбит/с", track.bitrate_kbps));
+                parts.push(tr!("now_playing.bitrate", bitrate = track.bitrate_kbps));
             }
             parts.push(fmt_time(track.duration));
             parts.push(if track.is_lossless() {
-                "без потерь".to_owned()
+                crate::i18n::t("now_playing.lossless").to_owned()
             } else {
-                "сжатый".to_owned()
+                crate::i18n::t("now_playing.compressed").to_owned()
             });
             let line = fit_text(p, &parts.join("  ·  "), &regular(10.8), info_w - 2.0);
             p.text(
@@ -418,7 +473,7 @@ impl ShoalApp {
         let (hint_rect, _) = ui.allocate_exact_size(Vec2::new(avail_w, hint_h), Sense::hover());
         {
             let p = ui.painter();
-            let hint = "Пробел — пауза   ·   ← → — ±5 сек   ·   M — звук   ·   F — в избранное";
+            let hint = crate::i18n::t("now_playing.shortcuts_hint");
             p.text(
                 Pos2::new(hint_rect.left() + 2.0, hint_rect.center().y),
                 Align2::LEFT_CENTER,
@@ -469,24 +524,24 @@ impl ShoalApp {
         tracked(
             p,
             Pos2::new(rect.left() + 18.0, rect.top() + 14.0),
-            "АУДИОТРАКТ",
+            crate::i18n::t("signal.title"),
             medium(8.8),
             TEXT_DIM,
             1.6,
         );
         // badge
         let (badge_text, badge_col) = if sv.dop_active {
-            ("DSD · DOP", MINT)
+            (crate::i18n::t("signal.badge_dsd_dop"), MINT)
         } else if dsd_pcm {
-            ("DSD → PCM", GOLD)
+            (crate::i18n::t("signal.badge_dsd_pcm"), GOLD)
         } else if sv.bit_perfect {
-            ("BIT-PERFECT", MINT)
+            (crate::i18n::t("signal.badge_bit_perfect"), MINT)
         } else if sv.resampled {
-            ("РЕСЕМПЛИНГ", GOLD)
+            (crate::i18n::t("signal.badge_resampling"), GOLD)
         } else if sv.eq_active {
-            ("DSP · ЭКВАЛАЙЗЕР", GOLD)
+            (crate::i18n::t("signal.badge_dsp_eq"), GOLD)
         } else {
-            ("БЕЗ ОБРАБОТКИ", TEXT_SOFT)
+            (crate::i18n::t("signal.badge_no_processing"), TEXT_SOFT)
         };
         let bfont = medium(8.8);
         let bw = tracked_width(p, badge_text, &bfont, 1.2) + 34.0;
@@ -525,7 +580,7 @@ impl ShoalApp {
             .unwrap_or_else(|| "—".to_owned());
         let src_sub = track
             .map(|t| format!("{} · {}", t.bit_depth_label(), t.rate_khz_label()))
-            .unwrap_or_else(|| "Источник".to_owned());
+            .unwrap_or_else(|| crate::i18n::t("signal.source").to_owned());
         let dev_short = sv.device_name.clone();
         let nodes: [(Icon, String, String, Color32); 4] = [
             (Icon::Disc, src_title, src_sub, GOLD),
@@ -538,25 +593,25 @@ impl ShoalApp {
                     Icon::Shield
                 },
                 if dsd_pcm {
-                    "DSD → PCM".to_owned()
+                    crate::i18n::t("signal.badge_dsd_pcm").to_owned()
                 } else if eq_active {
-                    "EQ 15 полос".to_owned()
+                    crate::i18n::t("signal.eq_15_bands").to_owned()
                 } else {
-                    "Без обработки".to_owned()
+                    crate::i18n::t("signal.no_processing_node").to_owned()
                 },
                 if dsd_pcm {
-                    "FIR-фильтр".to_owned()
+                    crate::i18n::t("signal.fir_filter").to_owned()
                 } else if eq_active {
-                    "DSP включён".to_owned()
+                    crate::i18n::t("signal.dsp_enabled").to_owned()
                 } else {
-                    "Прямой сигнал".to_owned()
+                    crate::i18n::t("signal.direct_signal").to_owned()
                 },
                 if dsd_pcm || eq_active { GOLD } else { MINT },
             ),
             (
                 Icon::Device,
                 dev_short,
-                "Устройство вывода".to_owned(),
+                crate::i18n::t("signal.device_output").to_owned(),
                 BLUE,
             ),
             (
@@ -567,9 +622,9 @@ impl ShoalApp {
                     "—".to_owned()
                 },
                 if sv.format_label == "—" {
-                    "Нет сигнала".to_owned()
+                    crate::i18n::t("signal.no_signal").to_owned()
                 } else {
-                    format!("{} · выход", sv.format_label)
+                    tr!("signal.output_rate", rate = sv.format_label)
                 },
                 if state_good { MINT } else { GOLD },
             ),
@@ -655,42 +710,52 @@ impl ShoalApp {
 
         // footer explanation
         let footer = if dsd_pcm {
-            format!(
-                "DSD → PCM: {} → {}. FIR-фильтр сохраняет слышимый диапазон; громкость регулируется в PCM.",
-                track
+            tr!(
+                "signal.footer_dsd_pcm",
+                source = track
                     .map(|t| t.rate_khz_label())
                     .unwrap_or_else(|| "DSD".to_owned()),
-                if sv.out_rate > 0 {
+                output = if sv.out_rate > 0 {
                     fmt_rate(sv.out_rate)
                 } else {
                     "—".to_owned()
                 }
             )
         } else if sv.resampled {
-            format!(
-                "Ресемплинг: {} → {}. Для прямого вывода включите приоритет частоты источника.",
-                fmt_rate(sv.source_rate),
-                fmt_rate(sv.out_rate)
+            tr!(
+                "signal.footer_resampled",
+                source = fmt_rate(sv.source_rate),
+                output = fmt_rate(sv.out_rate)
             )
         } else if eq_active {
-            format!(
-                "Эквалайзер изменяет сигнал ({} → {}). Отключите его для прямого вывода.",
-                fmt_rate(sv.source_rate),
-                if sv.out_rate > 0 {
+            tr!(
+                "signal.footer_eq",
+                source = fmt_rate(sv.source_rate),
+                output = if sv.out_rate > 0 {
                     fmt_rate(sv.out_rate)
                 } else {
                     "—".to_owned()
                 }
             )
         } else {
-            format!(
-                "Частота сохранена: {} → {}. Громкость регулируется после цифро-аналогового преобразования.",
-                fmt_rate(sv.source_rate),
-                if sv.out_rate > 0 { fmt_rate(sv.out_rate) } else { "—".to_owned() }
+            tr!(
+                "signal.footer_preserved",
+                source = fmt_rate(sv.source_rate),
+                output = if sv.out_rate > 0 {
+                    fmt_rate(sv.out_rate)
+                } else {
+                    "—".to_owned()
+                }
             )
         };
         let footer = if sv.fallback {
-            format!("{footer} Демо-режим: устройство вывода недоступно.")
+            if self.using_fallback {
+                format!("{footer}{}", crate::i18n::t("signal.footer_demo_suffix"))
+            } else {
+                self.engine_error
+                    .clone()
+                    .unwrap_or_else(|| crate::i18n::t("audio.stopped").into())
+            }
         } else {
             footer
         };

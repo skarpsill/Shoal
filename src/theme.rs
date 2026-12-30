@@ -70,6 +70,8 @@ fn load_cjk_fallback(fonts: &mut FontDefinitions) -> Option<String> {
         "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
         "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
         "/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf",
+        "/System/Library/Fonts/PingFang.ttc",
+        "/System/Library/Fonts/STHeiti Light.ttc",
         "C:\\Windows\\Fonts\\msyh.ttc",
         "C:\\Windows\\Fonts\\msyh.ttf",
         "C:\\Windows\\Fonts\\meiryo.ttc",
@@ -160,6 +162,24 @@ pub fn setup(ctx: &egui::Context) {
     fonts.families.insert(family_medium(), medium_family);
     fonts.families.insert(FontFamily::Monospace, mono_family);
 
+    for path in [
+        "/usr/share/fonts/TTF/DejaVuSans.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/noto/NotoSansArabic-Regular.ttf",
+        r"C:\Windows\Fonts	ahoma.ttf",
+        "/System/Library/Fonts/Supplemental/Arial.ttf",
+        "/System/Library/Fonts/GeezaPro.ttc",
+    ] {
+        if let Ok(bytes) = std::fs::read(path) {
+            fonts
+                .font_data
+                .insert("shoal-ar".into(), Arc::new(FontData::from_owned(bytes)));
+            for family in fonts.families.values_mut() {
+                family.push("shoal-ar".into());
+            }
+            break;
+        }
+    }
     ctx.set_fonts(fonts);
 
     let mut style = (*ctx.global_style()).clone();
@@ -248,6 +268,11 @@ pub fn tracked(
     color: Color32,
     tracking: f32,
 ) -> f32 {
+    if crate::i18n::current().code == "ar" {
+        return painter
+            .text(left_top, Align2::LEFT_TOP, value, font, color)
+            .width();
+    }
     let mut x = left_top.x;
     for ch in value.chars() {
         if ch == ' ' {
@@ -264,6 +289,9 @@ pub fn tracked(
 }
 
 pub fn tracked_width(painter: &Painter, value: &str, font: &FontId, tracking: f32) -> f32 {
+    if crate::i18n::current().code == "ar" {
+        return text_width(painter, value, font);
+    }
     let mut w = 0.0;
     for ch in value.chars() {
         let s = if ch == ' ' { " " } else { &ch.to_string()[..] };

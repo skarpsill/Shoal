@@ -1,10 +1,16 @@
 mod dop;
+mod output;
 mod pcm;
+#[cfg(windows)]
+mod wasapi_excl;
+#[cfg(any(windows, test))]
+mod wasapi_format;
+use output::{OutputStream, Plan};
 
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use cpal::{SampleFormat, Stream};
+use cpal::SampleFormat;
 
 use crate::model::Track;
 
@@ -29,6 +35,7 @@ use super::types::{
 use self::dop::{build_dop_stream, DopShared};
 use self::pcm::{build_stream, EngineShared};
 
+#[derive(Clone)]
 enum EngineBackend {
     Pcm(Arc<EngineShared>),
     Dop(Arc<DopShared>),
@@ -36,7 +43,7 @@ enum EngineBackend {
 
 pub struct AudioEngine {
     backend: EngineBackend,
-    _stream: Stream,
+    stream: OutputStream,
     info: OutputInfo,
     duration: f64,
     /// Why DoP was skipped and playback fell back to PCM (when DoP was requested).
@@ -122,6 +129,43 @@ impl AudioEngine {
         playing: bool,
         leveling_gain_db: f64,
     ) -> Result<Self, String> {
+        let open = |device: Option<&super::OutputDevice>| {
+            Self::start_on(
+                track,
+                device,
+                start_secs,
+                settings,
+                playing,
+                leveling_gain_db,
+            )
+        };
+        let result = open(selected);
+        match (selected, result) {
+            (Some(d), Err(reason)) if d.path == super::OutputPath::WasapiExclusive => {
+                let shared = d
+                    .wasapi_variant(super::OutputPath::WasapiShared)
+                    .ok_or_else(|| reason.clone())?;
+                let mut engine = open(Some(&shared))
+                    .map_err(|e| format!("WASAPI exclusive: {reason}. Shared: {e}"))?;
+                engine.info.path_fallback = Some(reason);
+                Ok(engine)
+            }
+            (_, result) => result,
+        }
+    }
+
+    pub fn stream_failure(&self) -> Option<String> {
+        self.stream.failure()
+    }
+
+    fn start_on(
+        track: &Track,
+        selected: Option<&super::OutputDevice>,
+        start_secs: f64,
+        settings: &AudioSettings,
+        playing: bool,
+        leveling_gain_db: f64,
+    ) -> Result<Self, String> {
         let leveling_gain_db = if leveling_gain_db.is_finite() {
             leveling_gain_db.clamp(-36.0, 24.0)
         } else {
@@ -145,13 +189,12 @@ impl AudioEngine {
             && processing_requested
             && settings.dop_dsp_policy == DopDspPolicy::AutoPcm
         {
-            dop_fallback =
-                Some("DoP: активна DSP-обработка или громкость — выбран DSD→PCM".to_string());
+            dop_fallback = Some(crate::i18n::t("error.dop_dsp_active").to_string());
         }
         if dop_allowed {
             match (track.path.as_deref(), output_path.dop_error()) {
                 (None, _) => {
-                    dop_fallback = Some("у трека нет DSD-файла".to_string());
+                    dop_fallback = Some(crate::i18n::t("error.dop_no_dsd_file").to_string());
                 }
                 (Some(_), Some(reason)) => dop_fallback = Some(reason.to_owned()),
                 (Some(path), None) => match DsdDopSource::open(path) {
@@ -159,9 +202,15 @@ impl AudioEngine {
                     Ok(mut source) => {
                         let dsd_rate = source.dsd_rate;
                         let dop_rate = source.sample_rate;
-                        match choose_dop_config(&device, dop_rate) {
+                        match Plan::choose(
+                            &device,
+                            selected,
+                            dop_rate,
+                            &settings.output_format,
+                            true,
+                        ) {
                             Err(err) => dop_fallback = Some(err),
-                            Ok((dop_config, dop_format)) => {
+                            Ok(plan) => {
                                 let raw_duration = source.duration;
                                 let duration = if raw_duration.is_finite() && raw_duration > 0.0 {
                                     raw_duration
@@ -183,19 +232,16 @@ impl AudioEngine {
                                     muted: AtomicBool::new(doped_volume),
                                     frames: AtomicU64::new(start_frame),
                                 });
-                                match build_dop_stream(
-                                    &device,
-                                    &dop_config,
-                                    dop_format,
-                                    shared.clone(),
-                                ) {
-                                    Ok(stream) => {
+                                let backend = EngineBackend::Dop(shared.clone());
+                                match plan.start(&device, &backend, false) {
+                                    Ok((stream, _)) => {
                                         shared.playing.store(playing, Ordering::Relaxed);
                                         let info = OutputInfo {
                                             device_name: device_name.clone(),
                                             sample_rate: dop_rate,
                                             channels: 2,
-                                            format_label: "DoP 24 бит".to_string(),
+                                            format_label: crate::i18n::t("common.dop_24bit")
+                                                .to_string(),
                                             format_bits: 24,
                                             source_rate: dsd_rate,
                                             source_bit_depth: 1,
@@ -205,11 +251,12 @@ impl AudioEngine {
                                                     == DopDspPolicy::BlockDsp,
                                             dop_active: true,
                                             path: output_path,
+                                            path_fallback: None,
                                             integer_format: true,
                                         };
                                         return Ok(Self {
-                                            backend: EngineBackend::Dop(shared),
-                                            _stream: stream,
+                                            backend,
+                                            stream,
                                             info,
                                             duration,
                                             dop_fallback: None,
@@ -280,16 +327,19 @@ impl AudioEngine {
                 )
             })
             .unwrap_or(false);
+        let mut buffer_dsd = false;
         let raw: Box<dyn RawSource> = match track.path.as_ref() {
             None => Box::new(SynthRawSource::new(track)),
             Some(_) if track.is_demo => Box::new(SynthRawSource::new(track)),
             Some(path) if is_dsd_path => {
+                buffer_dsd = true;
                 Box::new(DsdRawSource::open(path, settings.dsd_pcm_ratio)?)
             }
-            Some(path) if is_wavpack_path => Box::new(WavPackRawSource::open_with_ratio(
-                path,
-                settings.dsd_pcm_ratio,
-            )?),
+            Some(path) if is_wavpack_path => {
+                let source = WavPackRawSource::open_with_ratio(path, settings.dsd_pcm_ratio)?;
+                buffer_dsd = matches!(source, WavPackRawSource::Dsd(_));
+                Box::new(source)
+            }
             Some(path) if is_flac_path => Box::new(FlacRawSource::open(path)?),
             Some(path) if is_aiff_path => Box::new(AiffRawSource::open(path)?),
             Some(path) if is_alac_container_path => match AlacRawSource::open(path) {
@@ -326,19 +376,41 @@ impl AudioEngine {
             0.0
         };
 
-        let (stream_config, sample_format) =
-            choose_output_config(&device, source_rate, &settings.output_format)?;
-        let out_rate = stream_config.sample_rate.max(1);
-        let out_channels = stream_config.channels;
-        let (format_label, format_bits) = format_info(sample_format);
-
+        let plan = Plan::choose(
+            &device,
+            selected,
+            source_rate,
+            &settings.output_format,
+            false,
+        )?;
+        let (out_rate, out_channels) = plan.layout();
         let start = clamp_start_secs(start_secs, duration);
         let mut player = SourcePlayer::with_audio(raw, out_rate, settings, start);
+        if buffer_dsd {
+            player = player.buffer_dsd()?;
+        }
         player.set_volume_now(settings.volume_linear() as f64);
         player.set_leveling_gain_db(leveling_gain_db);
 
         let source_bit_depth = track.bit_depth;
         let resampled = out_rate != source_rate;
+        let shared = Arc::new(EngineShared {
+            position: AtomicU64::new(player.position().to_bits()),
+            md5: AtomicU32::new(0),
+            underruns: AtomicU64::new(0),
+            player: Mutex::new(player),
+            playing: AtomicBool::new(false),
+            finished: AtomicBool::new(false),
+            volume_bits: AtomicU32::new(settings.volume_linear().to_bits()),
+            peak_l_bits: AtomicU32::new(0),
+            peak_r_bits: AtomicU32::new(0),
+            clip_flag: AtomicBool::new(false),
+        });
+
+        let backend = EngineBackend::Pcm(shared.clone());
+        let (stream, sample_format) =
+            plan.start(&device, &backend, settings.output_format.dither)?;
+        let (format_label, format_bits) = format_info(sample_format);
         let integer_format = is_integer_format(sample_format);
         let info = OutputInfo {
             device_name,
@@ -360,31 +432,15 @@ impl AudioEngine {
             ),
             dop_active: false,
             path: output_path,
+            path_fallback: None,
             integer_format,
         };
 
-        let shared = Arc::new(EngineShared {
-            player: Mutex::new(player),
-            playing: AtomicBool::new(false),
-            finished: AtomicBool::new(false),
-            volume_bits: AtomicU32::new(settings.volume_linear().to_bits()),
-            peak_l_bits: AtomicU32::new(0),
-            peak_r_bits: AtomicU32::new(0),
-            clip_flag: AtomicBool::new(false),
-        });
-
-        let stream = build_stream(
-            &device,
-            &stream_config,
-            sample_format,
-            shared.clone(),
-            settings.output_format.dither,
-        )?;
         shared.playing.store(playing, Ordering::Relaxed);
 
         Ok(Self {
-            backend: EngineBackend::Pcm(shared),
-            _stream: stream,
+            backend,
+            stream,
             info,
             duration,
             dop_fallback,
@@ -396,10 +452,7 @@ impl AudioEngine {
 
     pub fn position_secs(&self) -> f64 {
         match &self.backend {
-            EngineBackend::Pcm(shared) => match shared.player.lock() {
-                Ok(player) => player.position(),
-                Err(_) => 0.0,
-            },
+            EngineBackend::Pcm(shared) => f64::from_bits(shared.position.load(Ordering::Relaxed)),
             EngineBackend::Dop(shared) => {
                 let frames = shared.frames.load(Ordering::Relaxed) as f64;
                 let rate = self.info.sample_rate.max(1) as f64;
@@ -417,6 +470,12 @@ impl AudioEngine {
         }
     }
 
+    pub(crate) fn pcm_underruns(&self) -> u64 {
+        match &self.backend {
+            EngineBackend::Pcm(shared) => shared.underruns.load(Ordering::Relaxed),
+            EngineBackend::Dop(_) => 0,
+        }
+    }
     pub fn is_finished(&self) -> bool {
         match &self.backend {
             EngineBackend::Pcm(shared) => shared.finished.load(Ordering::Relaxed),
@@ -470,6 +529,7 @@ impl AudioEngine {
             EngineBackend::Pcm(shared) => {
                 if let Ok(mut player) = shared.player.lock() {
                     player.seek(target);
+                    shared.publish(&player);
                 }
                 shared.finished.store(false, Ordering::Relaxed);
             }
@@ -542,11 +602,11 @@ impl AudioEngine {
 
     pub(crate) fn md5_status(&self) -> Md5Status {
         match &self.backend {
-            EngineBackend::Pcm(shared) => shared
-                .player
-                .try_lock()
-                .map(|player| player.md5_status())
-                .unwrap_or(Md5Status::NotVerified),
+            EngineBackend::Pcm(shared) => match shared.md5.load(Ordering::Relaxed) {
+                1 => Md5Status::Verified,
+                2 => Md5Status::Mismatch,
+                _ => Md5Status::NotVerified,
+            },
             EngineBackend::Dop(_) => Md5Status::NotVerified,
         }
     }

@@ -67,9 +67,9 @@ impl ShoalApp {
             dropped[0]
                 .file_name()
                 .map(|s| s.to_string_lossy().to_string())
-                .unwrap_or_else(|| "Добавленные файлы".to_owned())
+                .unwrap_or_else(|| crate::i18n::t("drop.added_files").to_owned())
         } else {
-            format!("{} объекта(ов)", dropped.len())
+            tr!("drop.objects", count = dropped.len())
         };
         self.start_scan(dropped, label);
     }

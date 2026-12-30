@@ -145,6 +145,11 @@ pub(crate) trait RawSource: Send {
     /// Appends up to `wanted_frames` interleaved stereo frames (L, R), normalized
     /// f64 in [-1, 1), to `out`.
     fn read(&mut self, out: &mut Vec<f64>, wanted_frames: usize);
+    /// An empty read normally signals EOF. A background decoder may instead
+    /// have no samples available yet, in which case playback must retry.
+    fn pending(&self) -> bool {
+        false
+    }
     /// Exact integer path: interleaved stereo, i32 left-justified (low
     /// `32 - exact_bits` bits are zero).  Returns false if the source is not
     /// integer or cannot provide exact samples (float/DSD/downmixed).

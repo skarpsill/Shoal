@@ -9,6 +9,7 @@ mod engine;
 pub(crate) mod formats;
 mod loudness;
 mod pipeline;
+mod prefetch;
 mod types;
 
 #[allow(unused_imports)]

@@ -17,6 +17,9 @@ pub(crate) const SETTINGS_VERSION: u32 = 1;
 #[serde(default)]
 pub(crate) struct AppSettings {
     pub version: u32,
+    pub language: String,
+    pub show_quality: bool,
+    pub button_tips: bool,
     pub audio: AudioSettings,
 }
 
@@ -24,6 +27,9 @@ impl Default for AppSettings {
     fn default() -> Self {
         Self {
             version: SETTINGS_VERSION,
+            language: "ru".into(),
+            show_quality: true,
+            button_tips: true,
             audio: AudioSettings::default(),
         }
     }
@@ -144,6 +150,12 @@ mod tests {
         let dir = TempDir::new("roundtrip");
         let mut settings = AppSettings::default();
         assert_eq!(load_settings_from(&dir.0).audio.volume.level_db, -6.0);
+        let previous: AppSettings = serde_json::from_str(r#"{"version":1}"#).unwrap();
+        assert_eq!(previous.language, "ru");
+        assert!(previous.show_quality && previous.button_tips);
+        settings.language = "zh-CN".into();
+        settings.show_quality = false;
+        settings.button_tips = false;
         settings.audio.dsd_mode = DsdMode::Dop;
         settings.audio.eq.enabled = true;
         settings.audio.eq.gains_db[3] = 4.5;
@@ -158,6 +170,8 @@ mod tests {
         settings.audio.leveling.mode = crate::audio::LevelingMode::Album;
         save_settings_to(&dir.0, &settings).expect("save");
         let loaded = load_settings_from(&dir.0);
+        assert_eq!(loaded.language, settings.language);
+        assert!(!loaded.show_quality && !loaded.button_tips);
         assert_eq!(loaded.audio, settings.audio);
         assert!(dir.0.join("settings.json").is_file());
         // A second save keeps the previous file in .bak.

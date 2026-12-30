@@ -1,4 +1,5 @@
 use super::*;
+use crate::audio::OutputPath;
 
 impl ShoalApp {
     // ── Playback orchestration ─────────────────────────────────────────
@@ -66,6 +67,21 @@ impl ShoalApp {
             .output_devices
             .get(self.selected_device)
             .filter(|d| !d.host_id.is_empty());
+        let wasapi = selected.is_some_and(|d| {
+            matches!(
+                d.path,
+                OutputPath::WasapiShared | OutputPath::WasapiExclusive
+            )
+        });
+        // Release the previous client before trying to acquire the same endpoint.
+        if wasapi
+            || self
+                .engine
+                .as_ref()
+                .is_some_and(|e| e.info().path == OutputPath::WasapiExclusive)
+        {
+            self.engine = None;
+        }
         let leveling_gain = leveling_gain_db(
             &self.library,
             &track,
@@ -87,7 +103,7 @@ impl ShoalApp {
         // Do not silently move DoP playback onto a system mixer: markers and the
         // exact DoP carrier rate are destroyed there. Only non-DoP playback may
         // fall back to a non-native output.
-        if result.is_err() && selected_native && !dop_requested {
+        if result.is_err() && selected_native && !wasapi && !dop_requested {
             // A native ALSA hw / ASIO device can be busy or exclusive. Fall back
             // to the normal desktop output rather than leaving the user with
             // silent preview mode.
@@ -118,25 +134,51 @@ impl ShoalApp {
                 } else {
                     None
                 };
+                let path_reason = engine.info().path_fallback.clone();
+                if path_reason.is_some() {
+                    if let Some(shared) = self
+                        .output_devices
+                        .get(self.selected_device)
+                        .and_then(|d| d.wasapi_variant(OutputPath::WasapiShared))
+                    {
+                        if let Some(idx) = self
+                            .output_devices
+                            .iter()
+                            .position(|d| d.key() == shared.key())
+                        {
+                            self.selected_device = idx;
+                            self.audio.native_output = false;
+                            self.audio.device_key = shared.key();
+                            self.mark_settings_dirty();
+                        }
+                    }
+                }
                 self.engine = Some(engine);
                 self.engine_error = None;
                 self.using_fallback = false;
                 self.is_playing = autoplay;
-                if native_fallback {
+                if let Some(reason) = path_reason {
+                    let dsd = if dop_fallback { " DSD → PCM." } else { "" };
                     self.show_toast(
-                        "Нативное устройство недоступно или занято — включён системный вывод.",
+                        format!("{reason}. {}{dsd}", crate::i18n::t("audio.shared_fallback")),
+                        ToastKind::Warn,
+                    );
+                } else if native_fallback {
+                    self.show_toast(
+                        crate::i18n::t("toast.native_fallback_busy"),
                         ToastKind::Warn,
                     );
                 } else if dop_fallback {
                     let msg = match dop_reason {
-                        Some(reason) => format!(
-                            "DoP недоступен: {reason}. DSD декодируется в PCM без потерь."
-                        ),
-                        None => "DoP недоступен для этого ЦАП или файла — DSD декодируется в PCM без потерь.".to_string(),
+                        Some(reason) => {
+                            tr!("toast.dop_unavailable_reason", reason = reason)
+                        }
+                        None => crate::i18n::t("toast.dop_unavailable_generic").to_string(),
                     };
                     self.show_toast(msg, ToastKind::Info);
                 }
             }
+            Err(err) if wasapi => self.stop_output_error(err),
             Err(err) => {
                 self.engine = None;
                 self.engine_error = Some(err);
@@ -144,12 +186,23 @@ impl ShoalApp {
                 self.is_playing = autoplay;
                 self.sim_last_tick = Instant::now();
                 self.show_toast(
-                    "Звуковое устройство недоступно — включён режим предпросмотра.",
+                    crate::i18n::t("toast.audio_device_unavailable"),
                     ToastKind::Warn,
                 );
             }
         }
         self.persist_session();
+    }
+
+    fn stop_output_error(&mut self, err: String) {
+        self.engine = None;
+        self.is_playing = false;
+        self.using_fallback = false;
+        self.engine_error = Some(err.clone());
+        self.show_toast(
+            format!("{}. {err}", crate::i18n::t("audio.stopped")),
+            ToastKind::Error,
+        );
     }
 
     pub(crate) fn toggle_play(&mut self) {
@@ -292,6 +345,12 @@ impl ShoalApp {
         let device = &self.output_devices[idx];
         self.audio.native_output = device.is_direct();
         self.audio.device_key = device.key();
+        if device.path == OutputPath::WasapiExclusive {
+            self.show_toast(
+                crate::i18n::t("audio.output.exclusive_warning"),
+                ToastKind::Warn,
+            );
+        }
         self.mark_settings_dirty();
         self.restart_current_if_active();
     }
@@ -306,9 +365,7 @@ impl ShoalApp {
         }
     }
 
-    /// Turn direct hardware output on/off. Enabling selects the first native
-    /// device (ASIO on Windows when built with `--features asio`, ALSA `hw:` on
-    /// Linux); disabling returns to the default desktop output.
+    /// Prefer switching modes on the same endpoint over changing devices.
     pub(crate) fn set_native_output(&mut self, direct: bool) {
         if self.audio.native_output == direct {
             return;
@@ -318,16 +375,20 @@ impl ShoalApp {
             .iter()
             .enumerate()
             .filter(|(_, d)| d.is_direct() == direct)
-            .min_by_key(|(_, d)| !d.is_default)
+            .min_by_key(|(_, d)| {
+                let selected = &self.output_devices[self.selected_device];
+                let same = d.host_id == selected.host_id && d.interface_id == selected.interface_id;
+                (!same, !d.is_default)
+            })
             .map(|(idx, _)| idx);
         if let Some(idx) = target {
             self.select_device(idx);
         } else {
             self.show_toast(
                 if direct {
-                    "Прямой вывод недоступен."
+                    crate::i18n::t("audio.direct_unavailable")
                 } else {
-                    "Системный вывод недоступен."
+                    crate::i18n::t("audio.shared_unavailable")
                 },
                 ToastKind::Warn,
             );
@@ -408,7 +469,7 @@ impl ShoalApp {
         }
         self.persist_session();
         self.persist_library();
-        self.show_toast("Трек удалён из медиатеки и плейлистов.", ToastKind::Info);
+        self.show_toast(crate::i18n::t("toast.track_removed"), ToastKind::Info);
     }
 
     pub(crate) fn clear_detail_selections(&mut self) {
@@ -530,6 +591,10 @@ impl ShoalApp {
 
     pub(super) fn poll_playback(&mut self, ctx: &Context) {
         self.poll_loudness_analysis();
+        if let Some(err) = self.engine.as_ref().and_then(AudioEngine::stream_failure) {
+            self.stop_output_error(err);
+            self.persist_session();
+        }
         if let Some(engine) = &self.engine {
             let (pl, pr, clip) = engine.peak_levels();
             self.peak_l = (self.peak_l * 0.78).max(pl);
@@ -549,10 +614,7 @@ impl ShoalApp {
         });
         if md5_mismatch && self.md5_warn_id != self.current_id {
             self.md5_warn_id = self.current_id;
-            self.show_toast(
-                "Контрольная сумма MD5 не совпадает — файл повреждён",
-                ToastKind::Warn,
-            );
+            self.show_toast(crate::i18n::t("toast.md5_mismatch"), ToastKind::Warn);
         }
         if let Some(engine) = &self.engine {
             if engine.is_finished() && self.is_playing {

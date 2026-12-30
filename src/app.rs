@@ -49,34 +49,37 @@ pub(crate) enum View {
     Folders,
     Playlists,
     Favorites,
+    Settings,
     Audio,
 }
 
 impl View {
     pub(crate) fn title(&self) -> &'static str {
         match self {
-            View::NowPlaying => "Сейчас играет",
-            View::Library => "Медиатека",
-            View::Albums => "Альбомы",
-            View::Artists => "Исполнители",
-            View::Tracks => "Треки",
-            View::Folders => "Папки",
-            View::Playlists => "Плейлисты",
-            View::Favorites => "Избранное",
-            View::Audio => "Звук",
+            View::NowPlaying => crate::i18n::t("view.now_playing.title"),
+            View::Library => crate::i18n::t("view.library.title"),
+            View::Albums => crate::i18n::t("view.albums.title"),
+            View::Artists => crate::i18n::t("view.artists.title"),
+            View::Tracks => crate::i18n::t("view.tracks.title"),
+            View::Folders => crate::i18n::t("view.folders.title"),
+            View::Playlists => crate::i18n::t("view.playlists.title"),
+            View::Favorites => crate::i18n::t("view.favorites.title"),
+            View::Settings => crate::i18n::t("view.settings.title"),
+            View::Audio => crate::i18n::t("view.audio.title"),
         }
     }
     pub(crate) fn subtitle(&self) -> &'static str {
         match self {
-            View::NowPlaying => "Плеер и аудиотракт",
-            View::Library => "Обзор вашей коллекции",
-            View::Albums => "Альбомы в высоком разрешении",
-            View::Artists => "Исполнители вашей коллекции",
-            View::Tracks => "Все композиции медиатеки",
-            View::Folders => "Проигрывание по папкам с автопереключением",
-            View::Playlists => "Плейлисты и умные подборки по метаданным",
-            View::Favorites => "Треки, отмеченные сердцем",
-            View::Audio => "Устройство, DSP, громкость и эквалайзер",
+            View::NowPlaying => crate::i18n::t("view.now_playing.subtitle"),
+            View::Library => crate::i18n::t("view.library.subtitle"),
+            View::Albums => crate::i18n::t("view.albums.subtitle"),
+            View::Artists => crate::i18n::t("view.artists.subtitle"),
+            View::Tracks => crate::i18n::t("view.tracks.subtitle"),
+            View::Folders => crate::i18n::t("view.folders.subtitle"),
+            View::Playlists => crate::i18n::t("view.playlists.subtitle"),
+            View::Favorites => crate::i18n::t("view.favorites.subtitle"),
+            View::Settings => crate::i18n::t("view.settings.subtitle"),
+            View::Audio => crate::i18n::t("view.audio.subtitle"),
         }
     }
 }
@@ -129,11 +132,11 @@ impl AudioTab {
     ];
     pub(crate) fn label(self) -> &'static str {
         match self {
-            Self::Output => "Вывод",
-            Self::Equalizer => "Эквалайзер",
-            Self::Volume => "Громкость",
-            Self::Processing => "Обработка",
-            Self::Room => "Комната",
+            Self::Output => crate::i18n::t("audio.tab.output"),
+            Self::Equalizer => crate::i18n::t("audio.tab.equalizer"),
+            Self::Volume => crate::i18n::t("audio.tab.volume"),
+            Self::Processing => crate::i18n::t("audio.tab.processing"),
+            Self::Room => crate::i18n::t("audio.tab.room"),
         }
     }
     pub(crate) fn key(self) -> &'static str {
@@ -213,6 +216,8 @@ pub struct ShoalApp {
     pub(crate) analysis_done: usize,
     pub(crate) analysis_total: usize,
     analysis_rx: Option<Receiver<AnalysisMsg>>,
+    pub(crate) show_quality: bool,
+    pub(crate) button_tips: bool,
     settings_dirty: bool,
     last_settings_save: Instant,
     pub(crate) asio_state: crate::audio::asio::Host,
@@ -257,7 +262,18 @@ pub struct ShoalApp {
 impl ShoalApp {
     pub fn new(cc: &CreationContext<'_>, screenshot_path: Option<PathBuf>) -> Self {
         setup(&cc.egui_ctx);
-        set_tooltips_enabled(screenshot_path.is_none());
+        let prefs = if screenshot_path.is_some() {
+            AppSettings::default()
+        } else {
+            settings::load_settings()
+        };
+        if screenshot_path.is_none() && std::env::var_os("SHOAL_LANG").is_none() {
+            crate::i18n::set(&prefs.language);
+        }
+        cc.egui_ctx.send_viewport_cmd(ViewportCommand::Title(
+            crate::i18n::raw("app.window_title").into(),
+        ));
+        set_tooltips_enabled(prefs.button_tips && screenshot_path.is_none());
 
         let screenshot_mode = screenshot_path.is_some();
         let demo_requested = crate::env_first(&["SHOAL_DEMO", "PLAYCRAFT_DEMO"])
@@ -281,11 +297,7 @@ impl ShoalApp {
             }
             loaded
         };
-        let mut audio = if screenshot_mode {
-            AudioSettings::default()
-        } else {
-            settings::load_settings().audio
-        };
+        let mut audio = prefs.audio;
         let session = if demo_requested || screenshot_mode {
             None
         } else {
@@ -355,7 +367,8 @@ impl ShoalApp {
             .iter()
             .position(|d| {
                 let raw = d.raw_name.to_lowercase();
-                !raw.contains("discard")
+                d.path != crate::audio::OutputPath::WasapiExclusive
+                    && !raw.contains("discard")
                     && !raw.contains("null")
                     && (raw == "default"
                         || raw.contains("pipewire")
@@ -365,7 +378,9 @@ impl ShoalApp {
             .or_else(|| {
                 output_devices.iter().position(|d| {
                     let raw = d.raw_name.to_lowercase();
-                    !raw.contains("discard") && !raw.contains("null")
+                    d.path != crate::audio::OutputPath::WasapiExclusive
+                        && !raw.contains("discard")
+                        && !raw.contains("null")
                 })
             })
             .unwrap_or(0);
@@ -377,7 +392,7 @@ impl ShoalApp {
             // Keep a usable label even on machines without an enumerable host device.
             output_devices.push(OutputDevice {
                 raw_name: String::new(),
-                display_name: "Системный вывод".to_owned(),
+                display_name: crate::i18n::t("common.system_output").to_owned(),
                 is_default: true,
                 host_id: String::new(),
                 interface_id: String::new(),
@@ -485,6 +500,8 @@ impl ShoalApp {
             analysis_done: 0,
             analysis_total: 0,
             analysis_rx: None,
+            show_quality: prefs.show_quality,
+            button_tips: prefs.button_tips,
             settings_dirty: migrate_key,
             last_settings_save: Instant::now(),
             asio_state: crate::audio::asio::Host::scan(&output_devices),
@@ -547,7 +564,7 @@ impl ShoalApp {
         self.output_devices
             .get(self.selected_device)
             .map(|d| d.display_name.clone())
-            .unwrap_or_else(|| "Системный вывод".to_owned())
+            .unwrap_or_else(|| crate::i18n::t("common.system_output").to_owned())
     }
 
     pub(crate) fn signal_view(&self) -> SignalView {
@@ -584,13 +601,15 @@ impl ShoalApp {
                 .output_devices
                 .get(self.selected_device)
                 .map_or(crate::audio::OutputPath::Unknown, |d| d.path);
-            let dop_active = track.is_dsd()
+            let dop_active = self.engine_error.is_none()
+                && track.is_dsd()
                 && path.allows_dop()
                 && matches!(self.audio.dsd_mode, DsdMode::Dop)
                 && !resampled
                 && !dsp_active
                 && !self.audio.volume_active();
-            let bit_perfect = !dop_active
+            let bit_perfect = self.engine_error.is_none()
+                && !dop_active
                 && !resampled
                 && !dsp_active
                 && !self.audio.volume_active()
@@ -601,7 +620,7 @@ impl ShoalApp {
                 out_rate,
                 channels: 2,
                 format_label: if dop_active {
-                    "DoP 24 бит".to_owned()
+                    crate::i18n::t("common.dop_24bit").to_owned()
                 } else {
                     "PCM".to_owned()
                 },
@@ -680,7 +699,7 @@ impl ShoalApp {
         if let Err(err) = storage::save_library(&self.library) {
             eprintln!("library save failed: {err}");
             self.show_toast(
-                format!("Не удалось сохранить библиотеку: {err}"),
+                tr!("toast.library_save_failed", error = err),
                 ToastKind::Error,
             );
         }
@@ -727,12 +746,15 @@ impl ShoalApp {
         }
         let file = AppSettings {
             version: settings::SETTINGS_VERSION,
+            language: crate::i18n::current().code.to_owned(),
+            show_quality: self.show_quality,
+            button_tips: self.button_tips,
             audio: self.audio.clone(),
         };
         if let Err(err) = settings::save_settings(&file) {
             eprintln!("settings save failed: {err}");
             self.show_toast(
-                format!("Не удалось сохранить настройки: {err}"),
+                tr!("toast.settings_save_failed", error = err),
                 ToastKind::Error,
             );
         }
@@ -799,10 +821,7 @@ impl ShoalApp {
             .cloned()
             .collect();
         if tracks.is_empty() {
-            self.show_toast(
-                "Все треки с файлами уже проанализированы для R128.",
-                ToastKind::Info,
-            );
+            self.show_toast(crate::i18n::t("toast.r128_all_analyzed"), ToastKind::Info);
             return;
         }
         let total = tracks.len();
@@ -880,7 +899,7 @@ impl ShoalApp {
     /// start scanning them into the library.
     pub(crate) fn pick_folders_via_dialog(&mut self) {
         let Some(paths) = rfd::FileDialog::new()
-            .set_title("Выбрать папки для библиотеки")
+            .set_title(crate::i18n::t("dialog.choose_folders_title"))
             .pick_folders()
         else {
             return;
@@ -895,7 +914,7 @@ impl ShoalApp {
             }
         }
         if dirs.is_empty() {
-            self.show_toast("Папка не выбрана.", ToastKind::Info);
+            self.show_toast(crate::i18n::t("toast.no_folder_selected"), ToastKind::Info);
             return;
         }
         let label = if dirs.len() == 1 {
@@ -904,7 +923,7 @@ impl ShoalApp {
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_else(|| dirs[0].display().to_string())
         } else {
-            format!("Выбранные папки ({})", dirs.len())
+            tr!("toast.selected_folders", count = dirs.len())
         };
         self.start_scan(dirs, label);
     }
@@ -960,10 +979,7 @@ impl ShoalApp {
         self.persist_session();
         self.persist_library();
         self.show_toast(
-            format!(
-                "Папка удалена из библиотеки. Удалено треков: {}",
-                removed.len()
-            ),
+            tr!("toast.folder_removed", count = removed.len()),
             ToastKind::Info,
         );
     }
@@ -1007,10 +1023,10 @@ fn fmt_rate_short(rate: u32) -> String {
     }
     if rate >= 1_000_000 {
         let m = rate as f64 / 1_000_000.0;
-        format!("{} МГц", format_decimal(m))
+        tr!("units.mhz", value = format_decimal(m))
     } else {
         let k = rate as f64 / 1000.0;
-        format!("{} кГц", format_decimal(k))
+        tr!("units.khz", value = format_decimal(k))
     }
 }
 
@@ -1018,24 +1034,23 @@ fn format_decimal(v: f64) -> String {
     if (v - v.round()).abs() < 0.005 {
         format!("{}", v.round() as i64)
     } else {
-        format!("{v:.1}").replace('.', ",")
+        format!("{v:.1}").replace('.', crate::i18n::decimal_point())
     }
 }
 
 fn save_png(image: &egui::ColorImage, path: &Path) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
-            std::fs::create_dir_all(parent)
-                .map_err(|e| format!("не удалось создать папку: {e}"))?;
+            std::fs::create_dir_all(parent).map_err(|e| tr!("error.save_folder", error = e))?;
         }
     }
     let w = image.width() as u32;
     let h = image.height() as u32;
     let raw = image.as_raw().to_vec();
     let img = image::RgbaImage::from_raw(w, h, raw)
-        .ok_or_else(|| "неверный размер изображения".to_owned())?;
+        .ok_or_else(|| crate::i18n::t("error.invalid_image_size").to_owned())?;
     img.save_with_format(path, image::ImageFormat::Png)
-        .map_err(|e| format!("не удалось сохранить PNG: {e}"))
+        .map_err(|e| tr!("error.save_png", error = e))
 }
 
 fn view_key(view: View) -> &'static str {
@@ -1048,6 +1063,7 @@ fn view_key(view: View) -> &'static str {
         View::Folders => "folders",
         View::Playlists => "playlists",
         View::Favorites => "favorites",
+        View::Settings => "settings",
         View::Audio => "audio",
     }
 }
@@ -1061,6 +1077,7 @@ fn view_from_key(key: &str) -> View {
         "folders" => View::Folders,
         "playlists" => View::Playlists,
         "favorites" => View::Favorites,
+        "settings" => View::Settings,
         "audio" => View::Audio,
         _ => View::NowPlaying,
     }
@@ -1136,19 +1153,23 @@ impl eframe::App for ShoalApp {
         }
 
         // Sidebar
-        Panel::left("aura_sidebar")
-            .exact_size(SIDEBAR_W)
-            .resizable(false)
-            .show_separator_line(false)
-            .frame(Frame::new().fill(SIDEBAR).inner_margin(Margin {
-                left: 16,
-                right: 16,
-                top: 16,
-                bottom: 16,
-            }))
-            .show(ui, |ui| {
-                self.sidebar(ui);
-            });
+        (if crate::i18n::current().code == "ar" {
+            Panel::right("aura_sidebar")
+        } else {
+            Panel::left("aura_sidebar")
+        })
+        .exact_size(SIDEBAR_W)
+        .resizable(false)
+        .show_separator_line(false)
+        .frame(Frame::new().fill(SIDEBAR).inner_margin(Margin {
+            left: 16,
+            right: 16,
+            top: 16,
+            bottom: 16,
+        }))
+        .show(ui, |ui| {
+            self.sidebar(ui);
+        });
 
         // Header
         Panel::top("aura_topbar")
@@ -1186,23 +1207,27 @@ impl eframe::App for ShoalApp {
 
         // Queue column (only in the Now Playing view with a non-empty queue)
         if self.view == View::NowPlaying && !self.queue.is_empty() {
-            Panel::right("aura_queue")
-                .exact_size(QUEUE_W)
-                .resizable(false)
-                .show_separator_line(false)
-                .frame(
-                    Frame::new()
-                        .fill(Color32::from_rgb(9, 13, 20))
-                        .inner_margin(Margin {
-                            left: 16,
-                            right: 16,
-                            top: 16,
-                            bottom: 14,
-                        }),
-                )
-                .show(ui, |ui| {
-                    self.queue_panel(ui);
-                });
+            (if crate::i18n::current().code == "ar" {
+                Panel::left("aura_queue")
+            } else {
+                Panel::right("aura_queue")
+            })
+            .exact_size(QUEUE_W)
+            .resizable(false)
+            .show_separator_line(false)
+            .frame(
+                Frame::new()
+                    .fill(Color32::from_rgb(9, 13, 20))
+                    .inner_margin(Margin {
+                        left: 16,
+                        right: 16,
+                        top: 16,
+                        bottom: 14,
+                    }),
+            )
+            .show(ui, |ui| {
+                self.queue_panel(ui);
+            });
         }
 
         // Main content
@@ -1236,6 +1261,7 @@ impl eframe::App for ShoalApp {
                     View::Folders => self.view_folders(ui),
                     View::Playlists => self.view_playlists(ui),
                     View::Favorites => self.view_favorites(ui),
+                    View::Settings => self.view_settings(ui),
                     View::Audio => self.view_audio(ui),
                 }
             });
@@ -1263,3 +1289,6 @@ impl eframe::App for ShoalApp {
         self.persist_settings();
     }
 }
+
+#[cfg(test)]
+mod layout_tests;

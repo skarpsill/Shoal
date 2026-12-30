@@ -19,16 +19,26 @@ impl ShoalApp {
                     let gap = 12.0;
                     let tw = ((srect.width() - gap * 3.0) / 4.0).max(100.0);
                     let tiles: [(&str, String, Icon, Color32); 4] = [
-                        ("ТРЕКОВ", stats.tracks.to_string(), Icon::MusicNote, GOLD),
-                        ("АЛЬБОМОВ", stats.albums.to_string(), Icon::Album, VIOLET),
                         (
-                            "ИСПОЛНИТЕЛЕЙ",
+                            crate::i18n::t("library.stat_tracks"),
+                            stats.tracks.to_string(),
+                            Icon::MusicNote,
+                            GOLD,
+                        ),
+                        (
+                            crate::i18n::t("library.stat_albums"),
+                            stats.albums.to_string(),
+                            Icon::Album,
+                            VIOLET,
+                        ),
+                        (
+                            crate::i18n::t("library.stat_artists"),
                             stats.artists.to_string(),
                             Icon::Artist,
                             BLUE,
                         ),
                         (
-                            "ЗВУЧАНИЕ",
+                            crate::i18n::t("library.stat_listening"),
                             total_duration_label(stats.total_duration),
                             Icon::Clock,
                             MINT,
@@ -77,7 +87,11 @@ impl ShoalApp {
                 // Albums
                 let albums = self.library.albums();
                 let mut open_albums = false;
-                if section_header(ui, "Альбомы", "Все альбомы") {
+                if section_header(
+                    ui,
+                    crate::i18n::t("library.albums"),
+                    crate::i18n::t("library.all_albums"),
+                ) {
                     open_albums = true;
                 }
                 let gap = 18.0;
@@ -124,7 +138,11 @@ impl ShoalApp {
                 ui.add_space(10.0);
                 let all_ids: Vec<u64> = self.library.tracks.iter().map(|t| t.id).collect();
                 let mut show_all_tracks = false;
-                if section_header(ui, "Треки", "Все треки") {
+                if section_header(
+                    ui,
+                    crate::i18n::t("library.tracks"),
+                    crate::i18n::t("library.all_tracks"),
+                ) {
                     show_all_tracks = true;
                 }
                 let ids = self.play_filtered(&all_ids, crate::app::TrackFilter::All);
@@ -225,7 +243,12 @@ impl ShoalApp {
             // text
             let ty = art_rect.bottom() + 12.0;
             let tf = medium(13.5);
-            let title = fit_text(p, &album.title, &tf, rect.width() - 4.0);
+            let title = fit_text(
+                p,
+                crate::model::display_tag(&album.title),
+                &tf,
+                rect.width() - 4.0,
+            );
             p.text(
                 Pos2::new(rect.left() + 1.0, ty),
                 Align2::LEFT_TOP,
@@ -234,7 +257,7 @@ impl ShoalApp {
                 if hovered { GOLD_BRIGHT } else { TEXT },
             );
             let sf = regular(11.2);
-            let mut sub = album.artist.clone();
+            let mut sub = crate::model::display_tag(&album.artist).to_owned();
             if album.year > 0 {
                 sub.push_str(&format!(" · {}", album.year));
             }
@@ -270,8 +293,8 @@ impl ShoalApp {
                     let _ = empty_state(
                         ui,
                         Icon::Album,
-                        "Альбомы не найдены",
-                        "Измените запрос или добавьте музыку в медиатеку",
+                        crate::i18n::t("albums.empty_title"),
+                        crate::i18n::t("albums.empty_hint"),
                         None,
                     );
                     return;
@@ -281,10 +304,10 @@ impl ShoalApp {
                 ui.painter().text(
                     Pos2::new(top.left(), top.top() + 2.0),
                     Align2::LEFT_TOP,
-                    format!(
-                        "{} альбомов · {} исполнителей",
-                        albums.len(),
-                        self.library.artists().len()
+                    tr!(
+                        "albums.count",
+                        albums = albums.len(),
+                        artists = self.library.artists().len()
                     ),
                     regular(11.5),
                     TEXT_DIM,
@@ -343,8 +366,8 @@ impl ShoalApp {
                     let _ = empty_state(
                         ui,
                         Icon::Artist,
-                        "Исполнители не найдены",
-                        "Попробуйте другой запрос",
+                        crate::i18n::t("artists.empty_title"),
+                        crate::i18n::t("artists.empty_hint"),
                         None,
                     );
                     return;
@@ -397,7 +420,12 @@ impl ShoalApp {
                     paint_avatar(p, ac, 27.0, artist.color_seed as u64, &artist.name);
                     let tx = cell.left() + 82.0;
                     let tf = medium(15.0);
-                    let name = fit_text(p, &artist.name, &tf, cell.width() - 190.0);
+                    let name = fit_text(
+                        p,
+                        crate::model::display_tag(&artist.name),
+                        &tf,
+                        cell.width() - 190.0,
+                    );
                     p.text(
                         Pos2::new(tx, cell.center().y - 16.0),
                         Align2::LEFT_CENTER,
@@ -406,15 +434,10 @@ impl ShoalApp {
                         TEXT,
                     );
                     let sf = regular(11.2);
-                    let sub = format!(
-                        "{} треков · {} {}",
-                        artist.track_count,
-                        artist.album_count,
-                        if artist.album_count == 1 {
-                            "альбом"
-                        } else {
-                            "альбома"
-                        }
+                    let sub = tr!(
+                        "artists.meta",
+                        tracks = artist.track_count,
+                        albums = artist.album_count
                     );
                     p.text(
                         Pos2::new(tx, cell.center().y + 7.0),
@@ -490,10 +513,22 @@ impl ShoalApp {
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 let filter_labels = [
-                    (crate::app::TrackFilter::All, "Все"),
-                    (crate::app::TrackFilter::Hires, "Hi-Res"),
-                    (crate::app::TrackFilter::Lossless, "Без потерь"),
-                    (crate::app::TrackFilter::Favorites, "Избранное"),
+                    (
+                        crate::app::TrackFilter::All,
+                        crate::i18n::t("tracks.filter_all"),
+                    ),
+                    (
+                        crate::app::TrackFilter::Hires,
+                        crate::i18n::t("tracks.filter_hires"),
+                    ),
+                    (
+                        crate::app::TrackFilter::Lossless,
+                        crate::i18n::t("tracks.filter_lossless"),
+                    ),
+                    (
+                        crate::app::TrackFilter::Favorites,
+                        crate::i18n::t("tracks.filter_favorites"),
+                    ),
                 ];
                 let mut new_filter = None;
                 ui.horizontal(|ui| {
@@ -505,7 +540,7 @@ impl ShoalApp {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let count = self.filtered_ids(self.track_filter).len();
                         ui.label(
-                            RichText::new(format!("Найдено: {count}"))
+                            RichText::new(tr!("tracks.found", count = count))
                                 .font(regular(11.0))
                                 .color(TEXT_DIM),
                         );
@@ -518,11 +553,11 @@ impl ShoalApp {
                 let ids = self.filtered_ids(self.track_filter);
                 if ids.is_empty() {
                     let sub = if self.track_filter == crate::app::TrackFilter::Favorites {
-                        "Отмечайте треки сердцем, чтобы собрать любимое здесь"
+                        crate::i18n::t("tracks.favorites_hint")
                     } else if !self.search.trim().is_empty() {
-                        "По запросу ничего не найдено — измените поиск"
+                        crate::i18n::t("tracks.empty_search")
                     } else {
-                        "Добавьте музыку в медиатеку, чтобы начать слушать"
+                        crate::i18n::t("tracks.empty_library")
                     };
                     let _ = empty_state(
                         ui,
@@ -531,7 +566,7 @@ impl ShoalApp {
                         } else {
                             Icon::Tracks
                         },
-                        "Здесь пока пусто",
+                        crate::i18n::t("tracks.empty_title"),
                         sub,
                         None,
                     );
@@ -554,7 +589,7 @@ impl ShoalApp {
                 ui.painter().text(
                     Pos2::new(top.left(), top.center().y),
                     Align2::LEFT_CENTER,
-                    format!("{} любимых треков", ids.len()),
+                    tr!("favorites.count", count = ids.len()),
                     regular(11.5),
                     TEXT_SOFT,
                 );
@@ -563,8 +598,8 @@ impl ShoalApp {
                     let _ = empty_state(
                         ui,
                         Icon::Heart,
-                        "В избранном пока пусто",
-                        "Нажмите на сердце у трека или в плеере — он появится здесь",
+                        crate::i18n::t("favorites.empty_title"),
+                        crate::i18n::t("favorites.empty_hint"),
                         None,
                     );
                 } else {
@@ -635,7 +670,7 @@ impl ShoalApp {
             tracked(
                 p,
                 Pos2::new(hrect.left() + pad + 4.0, hrect.center().y - 5.0),
-                "№",
+                crate::i18n::t("track_table.number"),
                 hf.clone(),
                 TEXT_FAINT,
                 1.1,
@@ -643,7 +678,7 @@ impl ShoalApp {
             tracked(
                 p,
                 Pos2::new(hrect.left() + title_x, hrect.center().y - 5.0),
-                "НАЗВАНИЕ",
+                crate::i18n::t("track_table.title"),
                 hf.clone(),
                 TEXT_FAINT,
                 1.1,
@@ -652,7 +687,7 @@ impl ShoalApp {
                 tracked(
                     p,
                     Pos2::new(hrect.left() + album_x, hrect.center().y - 5.0),
-                    "АЛЬБОМ",
+                    crate::i18n::t("track_table.album"),
                     hf.clone(),
                     TEXT_FAINT,
                     1.1,
@@ -661,7 +696,7 @@ impl ShoalApp {
             tracked(
                 p,
                 Pos2::new(hrect.left() + fmt_x, hrect.center().y - 5.0),
-                "ФОРМАТ",
+                crate::i18n::t("track_table.format"),
                 hf.clone(),
                 TEXT_FAINT,
                 1.1,
@@ -669,7 +704,7 @@ impl ShoalApp {
             tracked(
                 p,
                 Pos2::new(hrect.left() + qual_x, hrect.center().y - 5.0),
-                "КАЧЕСТВО",
+                crate::i18n::t("track_table.quality"),
                 hf.clone(),
                 TEXT_FAINT,
                 1.1,
@@ -677,7 +712,7 @@ impl ShoalApp {
             tracked(
                 p,
                 Pos2::new(hrect.left() + dur_x, hrect.center().y - 5.0),
-                "ВРЕМЯ",
+                crate::i18n::t("track_table.time"),
                 hf.clone(),
                 TEXT_FAINT,
                 1.1,
@@ -795,7 +830,12 @@ impl ShoalApp {
                 }
                 // title + artist
                 let tf = medium(12.8);
-                let title = fit_text(p, &track.title, &tf, title_w - 2.0);
+                let title = fit_text(
+                    p,
+                    crate::model::display_tag(&track.title),
+                    &tf,
+                    title_w - 2.0,
+                );
                 p.text(
                     Pos2::new(row.left() + title_x, row.center().y - 15.0),
                     Align2::LEFT_CENTER,
@@ -804,7 +844,12 @@ impl ShoalApp {
                     if active { GOLD_BRIGHT } else { TEXT },
                 );
                 let af = regular(10.6);
-                let artist = fit_text(p, &track.artist, &af, title_w - 2.0);
+                let artist = fit_text(
+                    p,
+                    crate::model::display_tag(&track.artist),
+                    &af,
+                    title_w - 2.0,
+                );
                 p.text(
                     Pos2::new(row.left() + title_x, row.center().y + 8.0),
                     Align2::LEFT_CENTER,
@@ -818,7 +863,12 @@ impl ShoalApp {
                 );
                 if album_w > 0.0 {
                     let albf = regular(11.2);
-                    let alb = fit_text(p, &track.album, &albf, album_w - 4.0);
+                    let alb = fit_text(
+                        p,
+                        crate::model::display_tag(&track.album),
+                        &albf,
+                        album_w - 4.0,
+                    );
                     p.text(
                         Pos2::new(row.left() + album_x, row.center().y),
                         Align2::LEFT_CENTER,

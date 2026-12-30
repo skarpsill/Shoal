@@ -8,6 +8,7 @@ mod now_playing;
 mod output;
 mod playlists;
 mod processing;
+mod settings;
 mod volume;
 
 use std::collections::HashSet;
@@ -36,20 +37,23 @@ const EQ_FREQ_LABELS: [&str; 15] = [
     "16k",
 ];
 
-const EQ_GROUPS: [(&str, usize, usize); 3] =
-    [("НИЗКИЕ", 0, 5), ("СРЕДНИЕ", 5, 10), ("ВЫСОКИЕ", 10, 15)];
+const EQ_GROUPS: [(&str, usize, usize); 3] = [
+    ("audio.eq.group_low", 0, 5),
+    ("audio.eq.group_mid", 5, 10),
+    ("audio.eq.group_high", 10, 15),
+];
 
 const EQ_ZONES: [(&str, usize, usize); 10] = [
-    ("НИЖНИЙ БАС", 0, 2),
-    ("МИД-БАС", 2, 4),
-    ("ВЕРХНИЙ БАС", 4, 5),
-    ("НИЖ. СЕРЕДИНА", 5, 7),
-    ("СРЕД. СЕРЕДИНА", 7, 9),
-    ("ВЕРХ. СЕРЕДИНА", 9, 10),
-    ("НИЖ. ВЫСОКИЕ", 10, 12),
-    ("СРЕД. ВЫСОКИЕ", 12, 13),
-    ("ВЕРХ. ВЫСОКИЕ", 13, 14),
-    ("ВЕРХ. ОКТАВА", 14, 15),
+    ("audio.eq.zone_sub_bass", 0, 2),
+    ("audio.eq.zone_mid_bass", 2, 4),
+    ("audio.eq.zone_upper_bass", 4, 5),
+    ("audio.eq.zone_lower_mid", 5, 7),
+    ("audio.eq.zone_mid_mid", 7, 9),
+    ("audio.eq.zone_upper_mid", 9, 10),
+    ("audio.eq.zone_lower_high", 10, 12),
+    ("audio.eq.zone_mid_high", 12, 13),
+    ("audio.eq.zone_upper_high", 13, 14),
+    ("audio.eq.zone_top_octave", 14, 15),
 ];
 
 fn track_matches(track: &Track, query: &str) -> bool {
@@ -74,9 +78,13 @@ fn track_matches(track: &Track, query: &str) -> bool {
 fn total_duration_label(secs: f64) -> String {
     let mins = (secs / 60.0).round() as u64;
     if mins >= 60 {
-        format!("{} ч {} мин", mins / 60, mins % 60)
+        tr!(
+            "units.hours_minutes",
+            hours = mins / 60,
+            minutes = mins % 60
+        )
     } else {
-        format!("{mins} мин")
+        tr!("units.minutes", minutes = mins)
     }
 }
 
@@ -85,15 +93,19 @@ fn fmt_rate(rate: u32) -> String {
         return "—".to_owned();
     }
     if rate >= 1_000_000 {
-        format!("{:.1} МГц", rate as f64 / 1_000_000.0).replace('.', ",")
+        tr!(
+            "units.mhz",
+            value = format!("{:.1}", rate as f64 / 1_000_000.0)
+        )
+        .replace('.', crate::i18n::decimal_point())
     } else {
         let k = rate as f64 / 1000.0;
         let s = if (k - k.round()).abs() < 0.005 {
             format!("{}", k.round() as i64)
         } else {
-            format!("{k:.1}").replace('.', ",")
+            format!("{k:.1}").replace('.', crate::i18n::decimal_point())
         };
-        format!("{s} кГц")
+        tr!("units.khz", value = s)
     }
 }
 
@@ -605,26 +617,40 @@ fn section_caption(ui: &mut Ui, text: &str) {
 }
 
 fn audio_row_toggle(ui: &mut Ui, title: &str, subtitle: &str, value: &mut bool) -> bool {
+    let rtl = crate::i18n::current().code == "ar";
     let width = ui.available_width();
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 38.0), Sense::hover());
+    let x = if rtl { rect.right() } else { rect.left() };
+    let align = if rtl {
+        Align2::RIGHT_CENTER
+    } else {
+        Align2::LEFT_CENTER
+    };
     let p = ui.painter();
     p.text(
-        Pos2::new(rect.left(), rect.center().y - 7.8),
-        Align2::LEFT_CENTER,
+        Pos2::new(x, rect.center().y - 7.8),
+        align,
         title,
         medium(11.2),
         if *value { TEXT } else { TEXT_SOFT },
     );
     let sub = fit_text(p, subtitle, &regular(9.2), width - 64.0);
     p.text(
-        Pos2::new(rect.left(), rect.center().y + 7.8),
-        Align2::LEFT_CENTER,
+        Pos2::new(x, rect.center().y + 7.8),
+        align,
         sub,
         regular(9.2),
         TEXT_DIM,
     );
     let sw_rect = Rect::from_center_size(
-        Pos2::new(rect.right() - 23.0, rect.center().y),
+        Pos2::new(
+            if rtl {
+                rect.left() + 23.0
+            } else {
+                rect.right() - 23.0
+            },
+            rect.center().y,
+        ),
         Vec2::new(42.0, 24.0),
     );
     let mut sui = ui.new_child(

@@ -13,7 +13,11 @@ impl ShoalApp {
             .unwrap_or_else(|| {
                 let mut missing = current.clone();
                 if !missing.host_id.is_empty() {
-                    missing.display_name = format!("Недоступно · {}", missing.raw_name);
+                    missing.display_name = format!(
+                        "{} · {}",
+                        crate::i18n::t("audio.unavailable"),
+                        missing.raw_name
+                    );
                 }
                 devices.push(missing);
                 devices.len() - 1
@@ -30,21 +34,19 @@ impl ShoalApp {
                 return;
             }
             Err(TryRecvError::Disconnected) => {
-                Outcome::Failed("Установщик завершился без результата.".into())
+                Outcome::Failed(crate::i18n::t("asio.no_result").into())
             }
         };
         self.asio_rx = None;
         self.refresh_output_devices();
         match result {
-            Outcome::Installed if self.asio_state.installed_visible() => self.show_toast(
-                "ASIO4ALL установлен. Выберите ASIO · ASIO4ALL.",
-                ToastKind::Success,
-            ),
-            Outcome::Installed => self.show_toast(
-                "Хост пока не видит ASIO4ALL. Проверьте драйвер снова или перезапустите Shoal.",
-                ToastKind::Warn,
-            ),
-            Outcome::Cancelled => self.show_toast("Установка отменена.", ToastKind::Info),
+            Outcome::Installed if self.asio_state.installed_visible() => {
+                self.show_toast(crate::i18n::t("asio.installed"), ToastKind::Success)
+            }
+            Outcome::Installed => self.show_toast(crate::i18n::t("asio.retry"), ToastKind::Warn),
+            Outcome::Cancelled => {
+                self.show_toast(crate::i18n::t("asio.cancelled"), ToastKind::Info)
+            }
             Outcome::Failed(e) => self.show_toast(e, ToastKind::Error),
         }
     }
@@ -52,16 +54,14 @@ impl ShoalApp {
     pub(super) fn confirm_asio(&mut self, ctx: &Context) {
         let dialog = egui::Modal::new(Id::unique("asio4all_confirm")).show(ctx, |ui| {
             ui.set_width(420.0);
-            ui.heading("Установить ASIO4ALL?");
-            ui.label(
-                "Будет установлен внешний драйвер ASIO4ALL через WinGet или с сайта asio4all.org. ",
-            );
-            ui.label("Windows может запросить права администратора. Текущий выход не изменится.");
+            ui.heading(crate::i18n::t("asio.title_confirm"));
+            ui.label(crate::i18n::t("asio.external"));
+            ui.label(crate::i18n::t("asio.admin"));
             ui.horizontal(|ui| {
-                if ui.button("Отмена").clicked() {
+                if ui.button(crate::i18n::t("common.cancel")).clicked() {
                     self.asio_confirm = false;
                 }
-                if ui.button("Продолжить").clicked() {
+                if ui.button(crate::i18n::t("asio.proceed")).clicked() {
                     self.asio_confirm = false;
                     self.asio_rx = self.asio_state.install();
                     ctx.request_repaint();

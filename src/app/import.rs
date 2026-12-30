@@ -28,7 +28,7 @@ impl ShoalApp {
         }
         if existing.is_empty() {
             let _ = missing;
-            self.add_error = Some("Путь не найден. Проверьте адрес папки или файла.".to_owned());
+            self.add_error = Some(crate::i18n::t("modal.error_path_not_found").to_owned());
             return;
         }
         self.add_modal_open = false;
@@ -67,7 +67,7 @@ impl ShoalApp {
             Err(TryRecvError::Disconnected) => {
                 self.scan_rx = None;
                 self.scanning = false;
-                self.show_toast("Не удалось завершить сканирование.", ToastKind::Error);
+                self.show_toast(crate::i18n::t("toast.scan_failed"), ToastKind::Error);
             }
             Err(TryRecvError::Empty) => {}
         }
@@ -76,10 +76,10 @@ impl ShoalApp {
     fn finish_import(&mut self, report: ScanReport) {
         let mut notes: Vec<String> = Vec::new();
         if report.dsd_found > 0 {
-            notes.push(format!("DSD-файлов: {}", report.dsd_found));
+            notes.push(tr!("scan.dsd_files", count = report.dsd_found));
         }
         if report.skipped_files > 0 {
-            notes.push(format!("пропущено файлов: {}", report.skipped_files));
+            notes.push(tr!("scan.skipped_files", count = report.skipped_files));
         }
         let suffix = if notes.is_empty() {
             String::new()
@@ -89,12 +89,9 @@ impl ShoalApp {
 
         if report.tracks.is_empty() {
             let msg = if report.scanned_files == 0 {
-                "Аудиофайлы не найдены. Поддерживаются FLAC, WAV, AIFF, ALAC, M4A, MP3, OGG, AAC и DSD (DSF/DFF).".to_owned()
+                crate::i18n::t("scan.no_audio_found").to_owned()
             } else {
-                format!(
-                    "Не удалось прочитать аудиофайлы: {}.",
-                    report.skipped_files.max(1)
-                )
+                tr!("scan.read_failed", count = report.skipped_files.max(1))
             };
             self.show_toast(msg, ToastKind::Warn);
             self.library.rebuild_folder_tree();
@@ -129,7 +126,7 @@ impl ShoalApp {
             self.view = View::Library;
             self.scrubbing = false;
             self.show_toast(
-                format!("Импортировано треков: {added}. Демо-коллекция скрыта.{suffix}"),
+                tr!("import.demo_replaced", added = added, suffix = suffix),
                 ToastKind::Success,
             );
         } else {
@@ -146,13 +143,10 @@ impl ShoalApp {
                 self.position = 0.0;
             }
             if added == 0 {
-                self.show_toast(
-                    "Новых треков не найдено — эти файлы уже есть в медиатеке.",
-                    ToastKind::Info,
-                );
+                self.show_toast(crate::i18n::t("import.no_new"), ToastKind::Info);
             } else {
                 self.show_toast(
-                    format!("Добавлено треков: {added}.{suffix}"),
+                    tr!("import.added", added = added, suffix = suffix),
                     ToastKind::Success,
                 );
             }

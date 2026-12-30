@@ -193,8 +193,8 @@ fn source_player_constant_resample_volume_and_eof() {
     let expected_pos = 2048.0 * 0.5 / 48000.0;
     assert!((player.position() - expected_pos).abs() < 1e-9);
 
-    // Full playback from the start: 0.5 s at 48 kHz -> 47998 output frames at 96 kHz
-    // (the last source frame is the EOF boundary; one output frame per 0.5 source frames).
+    // Full playback from the start: 0.5 s at 48 kHz -> 48000 output frames at 96 kHz
+    // (the final source frame is part of the signal; one output frame per 0.5 source frames).
     let mut p2 = SourcePlayer::new(
         Box::new(FakeRawSource::constant(48000, 0.5, 0.5)),
         96000,
@@ -203,7 +203,7 @@ fn source_player_constant_resample_volume_and_eof() {
     );
     let (all, finished) = collect_frames(&mut p2, 1_000_000, 1.0);
     assert!(finished);
-    assert_eq!(all.len(), 47_998);
+    assert_eq!(all.len(), 48_000);
     assert!(all
         .iter()
         .all(|f| (f[0] - 0.5).abs() < 1e-4 && (f[1] + 0.5).abs() < 1e-4));
@@ -223,7 +223,7 @@ fn source_player_constant_resample_volume_and_eof() {
     assert!((p2.position() - 0.25).abs() < 1e-6);
     let (rest, fin3) = collect_frames(&mut p2, 1_000_000, 1.0);
     assert!(fin3);
-    assert_eq!(rest.len(), 23_998);
+    assert_eq!(rest.len(), 24_000);
     assert!(rest.iter().all(|f| (f[0] - 0.5).abs() < 1e-4));
 
     // Seeking past the duration clamps to the end and ends immediately.
@@ -348,9 +348,9 @@ fn source_player_eq_changes_audio_and_bypass_matches_input() {
 
     let (a, _) = collect_frames(&mut bypass, frames, 1.0);
     let (b, _) = collect_frames(&mut boosted, frames, 1.0);
-    // EOF stops once the play position reaches the last decoded frame index.
-    assert_eq!(a.len(), frames - 1);
-    assert_eq!(b.len(), frames - 1);
+    // The last decoded frame belongs to the track.
+    assert_eq!(a.len(), frames);
+    assert_eq!(b.len(), frames);
 
     // Bypassed EQ must match the raw sine exactly.
     for (i, f) in a.iter().enumerate() {
@@ -2561,7 +2561,11 @@ fn print_output_devices() {
     for (i, d) in list_output_devices().iter().enumerate() {
         println!(
             "{i}: host={} native={} default={} raw={:?} display={:?}",
-            d.host_id, d.is_direct(), d.is_default, d.raw_name, d.display_name
+            d.host_id,
+            d.is_direct(),
+            d.is_default,
+            d.raw_name,
+            d.display_name
         );
     }
     let host = cpal::default_host();
@@ -5608,4 +5612,189 @@ mod output_selection {
             assert_eq!(serde_json::to_value(path).unwrap(), path.key());
         }
     }
+}
+
+#[test]
+fn wasapi_shared_fallback_keeps_endpoint_and_never_allows_dop() {
+    use super::{OutputDevice, OutputPath};
+    let shared = OutputDevice {
+        host_id: "wasapi".into(),
+        raw_name: "DAC".into(),
+        display_name: "WASAPI shared · DAC".into(),
+        interface_id: "endpoint-a".into(),
+        path: OutputPath::WasapiShared,
+        is_default: true,
+    };
+    let exclusive = shared.wasapi_variant(OutputPath::WasapiExclusive).unwrap();
+    assert_eq!(exclusive.key(), "wasapi|wasapi_exclusive|endpoint-a");
+    assert!(!exclusive.is_default);
+    assert!(exclusive.is_direct());
+    assert!(exclusive.display_name.starts_with("WASAPI exclusive"));
+    let fallback = exclusive.wasapi_variant(OutputPath::WasapiShared).unwrap();
+    assert_eq!(fallback.key(), shared.key());
+    assert!(!fallback.path.allows_dop());
+    assert!(!fallback.is_direct());
+    assert_eq!(fallback.display_name, shared.display_name);
+    let mut unknown = shared;
+    unknown.interface_id.clear();
+    assert!(unknown
+        .wasapi_variant(OutputPath::WasapiExclusive)
+        .is_none());
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "Requires an idle WASAPI endpoint; plays quiet demo audio"]
+fn wasapi_exclusive_output_smoke() {
+    use super::{AudioSettings, OutputPath};
+    let devices = list_output_devices();
+    let endpoint = std::env::var("SHOAL_TEST_ENDPOINT").ok();
+    let selected = devices
+        .iter()
+        .find(|d| {
+            d.path == OutputPath::WasapiExclusive
+                && endpoint.as_ref().is_none_or(|id| id == &d.interface_id)
+        })
+        .expect("No matching WASAPI exclusive endpoint");
+    let demo = crate::model::Library::new_demo();
+    let mut settings = AudioSettings::default();
+    settings.volume.level_db = -32.0;
+    let engine = AudioEngine::start_with_settings(
+        demo.track(1).unwrap(),
+        Some(selected),
+        0.0,
+        &settings,
+        true,
+        0.0,
+    )
+    .unwrap();
+    assert_eq!(
+        engine.info().path,
+        OutputPath::WasapiExclusive,
+        "{:?}",
+        engine.info().path_fallback
+    );
+    std::thread::sleep(std::time::Duration::from_millis(600));
+    assert_eq!(engine.stream_failure(), None);
+    assert!(engine.position_secs() > 0.0);
+}
+
+#[test]
+fn dsd_pcm_prefetch_matches_direct_read_and_seek() {
+    use super::prefetch::Prefetch;
+    for extension in ["dsf", "dff", "wv"] {
+        let path = temp_audio_path("prefetch", extension);
+        match extension {
+            "dsf" => write_test_dsf(&path),
+            "dff" => write_test_dff(&path),
+            _ => std::fs::write(
+                &path,
+                include_bytes!("../../tests/fixtures/wavpack_dsd_fast.wv"),
+            )
+            .unwrap(),
+        }
+        for ratio in [DsdPcmRatio::X16, DsdPcmRatio::X8] {
+            let open = || -> Box<dyn RawSource> {
+                if extension == "wv" {
+                    Box::new(WavPackRawSource::open_with_ratio(&path, ratio).unwrap())
+                } else {
+                    Box::new(DsdRawSource::open(&path, ratio).unwrap())
+                }
+            };
+            let mut direct = open();
+            let mut buffered = Prefetch::new(open()).unwrap();
+            for start in [None, Some(0.005), Some(0.)] {
+                if let Some(secs) = start {
+                    direct.seek(secs);
+                    buffered.seek(secs);
+                }
+                let mut expected = Vec::new();
+                direct.read(&mut expected, 20000);
+                assert!(!expected.is_empty());
+                let mut actual = Vec::new();
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+                loop {
+                    let n = actual.len();
+                    buffered.read(&mut actual, 127);
+                    if n == actual.len() {
+                        if !buffered.pending() {
+                            break;
+                        }
+                        assert!(std::time::Instant::now() < deadline);
+                        std::thread::yield_now();
+                    }
+                }
+                assert_eq!(
+                    expected.len(),
+                    actual.len(),
+                    "{extension} {ratio:?} {start:?}"
+                );
+                assert!(expected == actual, "{extension} {ratio:?} {start:?}");
+            }
+        }
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+#[test]
+fn dsd_pcm_seek_8x_preserves_odd_frames() {
+    for ext in ["dsf", "dff"] {
+        let path = temp_audio_path("oddseek", ext);
+        if ext == "dsf" {
+            write_test_dsf(&path)
+        } else {
+            write_test_dff(&path)
+        }
+        let mut raw = DsdRawSource::open(&path, DsdPcmRatio::X8).unwrap();
+        let mut full = Vec::new();
+        raw.read(&mut full, 10000);
+        assert_eq!(full.len(), 8192 * 2);
+        raw.seek(0.);
+        let mut split = Vec::new();
+        raw.read(&mut split, 1);
+        raw.read(&mut split, 8191);
+        assert!(full == split);
+        raw.seek(7001.25 / raw.sample_rate() as f64);
+        let mut tail = Vec::new();
+        raw.read(&mut tail, 8192);
+        assert_eq!(tail.len(), (8192 - 7001) * 2);
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+#[test]
+fn gapless_source_boundaries_preserve_single_frame_and_odd_split() {
+    let samples: Vec<_> = (1..=4100).map(|i| [i, -i]).collect();
+    let render = |part: &[[i32; 2]]| {
+        let make = || {
+            SourcePlayer::new(
+                Box::new(ExactIntSource::new(48000, 32, part)),
+                48000,
+                EqSettings::default(),
+                0.,
+            )
+        };
+        let mut player = make();
+        let mut exact = vec![0; part.len() * 2 + 2];
+        assert_eq!(
+            player.fill_exact_i32_into(&mut exact, part.len() + 1),
+            Some((part.len(), true))
+        );
+        exact.truncate(part.len() * 2);
+        let mut dynamic = Vec::new();
+        assert!(make().read_exact_i32(&mut dynamic, part.len() + 1));
+        assert_eq!(dynamic, exact);
+        let (float, done) = collect_frames(&mut make(), part.len() + 1, 1.);
+        assert!(done);
+        assert_eq!(float.len(), part.len());
+        for (frame, ints) in float.iter().zip(part) {
+            assert_eq!(*frame, ints.map(|v| v as f64 / 2147483648.));
+        }
+        exact
+    };
+    let mut joined = render(&samples[..2049]);
+    joined.extend(render(&samples[2049..4099]));
+    joined.extend(render(&samples[4099..]));
+    assert_eq!(joined, render(&samples));
+    assert_eq!(joined, samples.concat());
 }

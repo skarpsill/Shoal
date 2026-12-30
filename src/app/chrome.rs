@@ -25,7 +25,7 @@ impl ShoalApp {
             tracked(
                 painter,
                 Pos2::new(logo_rect.right() + 12.5, logo_rect.top() + 28.0),
-                "HI-RES PLAYER",
+                crate::i18n::t("brand.tagline"),
                 medium(8.2),
                 SHOAL_MINT,
                 1.8,
@@ -33,31 +33,61 @@ impl ShoalApp {
         }
 
         ui.add_space(18.0);
-        section_label(ui, "МЕДИАТЕКА");
+        section_label(ui, crate::i18n::t("sidebar.section_library"));
         ui.add_space(2.0);
 
         let stats = self.stats();
         let fav_count = self.library.tracks.iter().filter(|t| t.favorite).count();
         let folder_count = self.library.folders().len();
         let mut nav: Vec<(View, Icon, &str, Option<usize>)> = vec![
-            (View::NowPlaying, Icon::Wave, "Сейчас играет", None),
-            (View::Library, Icon::Library, "Медиатека", None),
-            (View::Albums, Icon::Album, "Альбомы", Some(stats.albums)),
+            (
+                View::NowPlaying,
+                Icon::Wave,
+                crate::i18n::t("view.now_playing.title"),
+                None,
+            ),
+            (
+                View::Library,
+                Icon::Library,
+                crate::i18n::t("view.library.title"),
+                None,
+            ),
+            (
+                View::Albums,
+                Icon::Album,
+                crate::i18n::t("view.albums.title"),
+                Some(stats.albums),
+            ),
             (
                 View::Artists,
                 Icon::Artist,
-                "Исполнители",
+                crate::i18n::t("view.artists.title"),
                 Some(stats.artists),
             ),
-            (View::Tracks, Icon::Tracks, "Треки", Some(stats.tracks)),
-            (View::Folders, Icon::Folder, "Папки", Some(folder_count)),
+            (
+                View::Tracks,
+                Icon::Tracks,
+                crate::i18n::t("view.tracks.title"),
+                Some(stats.tracks),
+            ),
+            (
+                View::Folders,
+                Icon::Folder,
+                crate::i18n::t("view.folders.title"),
+                Some(folder_count),
+            ),
             (
                 View::Playlists,
                 Icon::Playlist,
-                "Плейлисты",
+                crate::i18n::t("view.playlists.title"),
                 Some(self.library.playlists.len()),
             ),
-            (View::Favorites, Icon::Heart, "Избранное", Some(fav_count)),
+            (
+                View::Favorites,
+                Icon::Heart,
+                crate::i18n::t("view.favorites.title"),
+                Some(fav_count),
+            ),
         ];
         if self.library.tracks.is_empty() {
             nav.retain(|(view, _, _, _)| *view != View::NowPlaying);
@@ -69,14 +99,20 @@ impl ShoalApp {
             }
         }
         ui.add_space(12.0);
-        section_label(ui, "ЗВУК");
+        section_label(ui, crate::i18n::t("sidebar.section_sound"));
         ui.add_space(2.0);
         let eq_marker = if self.audio.dsp_active() {
             Some("DSP")
         } else {
             None
         };
-        if self.nav_item(ui, View::Audio, Icon::Sliders, "Аудиотракт", None) {
+        if self.nav_item(
+            ui,
+            View::Audio,
+            Icon::Sliders,
+            crate::i18n::t("nav.audio_path"),
+            None,
+        ) {
             go_view = Some(View::Audio);
         }
         let _ = eq_marker;
@@ -87,90 +123,107 @@ impl ShoalApp {
             self.view = v;
         }
 
-        // Quality summary card
-        ui.add_space(14.0);
-        let (qrect, _) = ui.allocate_exact_size(Vec2::new(width, 112.0), Sense::hover());
-        {
-            let painter = ui.painter();
-            gradient_round_rect(
-                painter,
-                qrect,
-                15.0,
-                Color32::from_rgb(20, 28, 40),
-                Color32::from_rgb(15, 21, 31),
-                Color32::from_rgb(12, 17, 26),
-                Color32::from_rgb(13, 19, 28),
-            );
-            painter.rect_stroke(
-                qrect,
-                15.0,
-                Stroke::new(1.0, with_alpha(GOLD, 42)),
-                StrokeKind::Inside,
-            );
-            radial_glow(
-                painter,
-                Pos2::new(qrect.right() - 14.0, qrect.top() + 10.0),
-                86.0,
-                with_alpha(GOLD, 70),
-                0.35,
-            );
-            tracked(
-                painter,
-                Pos2::new(qrect.left() + 14.0, qrect.top() + 13.0),
-                "КАЧЕСТВО КОЛЛЕКЦИИ",
-                medium(8.6),
-                TEXT_DIM,
-                1.5,
-            );
-            let big = format!("{} из {}", stats.hires, stats.tracks);
-            painter.text(
-                Pos2::new(qrect.left() + 14.0, qrect.top() + 30.0),
-                Align2::LEFT_TOP,
-                &big,
-                bold(21.0),
-                TEXT,
-            );
-            painter.text(
-                Pos2::new(qrect.left() + 14.0, qrect.top() + 58.0),
-                Align2::LEFT_TOP,
-                "треков в Hi-Res",
-                regular(11.0),
-                TEXT_SOFT,
-            );
-            // quality bar
-            let bar = Rect::from_min_max(
-                Pos2::new(qrect.left() + 14.0, qrect.bottom() - 28.0),
-                Pos2::new(qrect.right() - 14.0, qrect.bottom() - 22.0),
-            );
-            painter.rect_filled(bar, 3.0, Color32::from_rgb(32, 45, 62));
-            if stats.tracks > 0 {
-                let frac = stats.hires as f32 / stats.tracks as f32;
-                let fill = Rect::from_min_max(
-                    bar.min,
-                    Pos2::new(bar.left() + bar.width() * frac, bar.bottom()),
+        if self.show_quality {
+            // Quality summary card
+            ui.add_space(14.0);
+            let (qrect, _) = ui.allocate_exact_size(Vec2::new(width, 112.0), Sense::hover());
+            {
+                let painter = ui.painter();
+                gradient_round_rect(
+                    painter,
+                    qrect,
+                    15.0,
+                    Color32::from_rgb(20, 28, 40),
+                    Color32::from_rgb(15, 21, 31),
+                    Color32::from_rgb(12, 17, 26),
+                    Color32::from_rgb(13, 19, 28),
                 );
-                gradient_h_round_rect(painter, fill, 3.0, GOLD_DEEP, GOLD_BRIGHT);
+                painter.rect_stroke(
+                    qrect,
+                    15.0,
+                    Stroke::new(1.0, with_alpha(GOLD, 42)),
+                    StrokeKind::Inside,
+                );
+                radial_glow(
+                    painter,
+                    Pos2::new(qrect.right() - 14.0, qrect.top() + 10.0),
+                    86.0,
+                    with_alpha(GOLD, 70),
+                    0.35,
+                );
+                tracked(
+                    painter,
+                    Pos2::new(qrect.left() + 14.0, qrect.top() + 13.0),
+                    crate::i18n::t("sidebar.collection_quality"),
+                    medium(8.6),
+                    TEXT_DIM,
+                    1.5,
+                );
+                let big = tr!(
+                    "sidebar.quality_count",
+                    hires = stats.hires,
+                    total = stats.tracks
+                );
+                painter.text(
+                    Pos2::new(qrect.left() + 14.0, qrect.top() + 30.0),
+                    Align2::LEFT_TOP,
+                    &big,
+                    bold(21.0),
+                    TEXT,
+                );
+                painter.text(
+                    Pos2::new(qrect.left() + 14.0, qrect.top() + 58.0),
+                    Align2::LEFT_TOP,
+                    crate::i18n::t("sidebar.tracks_in_hires"),
+                    regular(11.0),
+                    TEXT_SOFT,
+                );
+                // quality bar
+                let bar = Rect::from_min_max(
+                    Pos2::new(qrect.left() + 14.0, qrect.bottom() - 28.0),
+                    Pos2::new(qrect.right() - 14.0, qrect.bottom() - 22.0),
+                );
+                painter.rect_filled(bar, 3.0, Color32::from_rgb(32, 45, 62));
+                if stats.tracks > 0 {
+                    let frac = stats.hires as f32 / stats.tracks as f32;
+                    let fill = Rect::from_min_max(
+                        bar.min,
+                        Pos2::new(bar.left() + bar.width() * frac, bar.bottom()),
+                    );
+                    gradient_h_round_rect(painter, fill, 3.0, GOLD_DEEP, GOLD_BRIGHT);
+                }
+                // legend
+                let ly = qrect.bottom() - 14.0;
+                painter.circle_filled(Pos2::new(qrect.left() + 18.0, ly), 2.6, GOLD);
+                painter.text(
+                    Pos2::new(qrect.left() + 25.0, ly),
+                    Align2::LEFT_CENTER,
+                    tr!("sidebar.hires_legend", count = stats.hires),
+                    regular(10.0),
+                    TEXT_SOFT,
+                );
+                painter.circle_filled(Pos2::new(qrect.left() + 92.0, ly), 2.6, BLUE);
+                painter.text(
+                    Pos2::new(qrect.left() + 99.0, ly),
+                    Align2::LEFT_CENTER,
+                    tr!("sidebar.other_legend", count = stats.non_hires),
+                    regular(10.0),
+                    TEXT_SOFT,
+                );
             }
-            // legend
-            let ly = qrect.bottom() - 14.0;
-            painter.circle_filled(Pos2::new(qrect.left() + 18.0, ly), 2.6, GOLD);
-            painter.text(
-                Pos2::new(qrect.left() + 25.0, ly),
-                Align2::LEFT_CENTER,
-                format!("Hi-Res {}", stats.hires),
-                regular(10.0),
-                TEXT_SOFT,
-            );
-            painter.circle_filled(Pos2::new(qrect.left() + 92.0, ly), 2.6, BLUE);
-            painter.text(
-                Pos2::new(qrect.left() + 99.0, ly),
-                Align2::LEFT_CENTER,
-                format!("CD / прочее {}", stats.non_hires),
-                regular(10.0),
-                TEXT_SOFT,
-            );
         }
-
+        // Keep app preferences reachable even before any music is imported.
+        ui.add_space((ui.available_height() - 117.0).max(4.0));
+        if self.nav_item(
+            ui,
+            View::Settings,
+            Icon::Settings,
+            crate::i18n::t("view.settings.title"),
+            None,
+        ) {
+            self.view = View::Settings;
+            self.clear_detail_selections();
+        }
         // Output card pinned to the bottom
         let card_h = 72.0;
         let avail = ui.available_height();
@@ -213,7 +266,7 @@ impl ShoalApp {
             tracked(
                 painter,
                 Pos2::new(text_x, rect.top() + 12.0),
-                "ВЫВОД ЗВУКА",
+                crate::i18n::t("sidebar.sound_output"),
                 medium(8.2),
                 TEXT_DIM,
                 1.4,
@@ -231,10 +284,11 @@ impl ShoalApp {
                 format!(
                     "{} · {}",
                     fmt_rate_short(sv.out_rate),
-                    sv.format_label.replace("32-bit float", "32-bit")
+                    sv.format_label
+                        .replace(crate::i18n::t("audio.output.bit_float"), "32-bit")
                 )
             } else {
-                "Нет активного выхода".to_owned()
+                crate::i18n::t("common.no_active_output").to_owned()
             };
             painter.circle_filled(
                 Pos2::new(text_x + 4.0, rect.bottom() - 17.0),
@@ -273,6 +327,7 @@ impl ShoalApp {
         let width = ui.available_width();
         let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 37.0), Sense::click());
         let active = self.view == view;
+        let rtl = crate::i18n::current().code == "ar";
         let hovered = resp.hovered();
         if hovered {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
@@ -294,7 +349,14 @@ impl ShoalApp {
             );
             painter.rect_filled(
                 Rect::from_min_size(
-                    Pos2::new(rect.left() + 1.0, rect.center().y - 9.0),
+                    Pos2::new(
+                        if rtl {
+                            rect.right() - 4.0
+                        } else {
+                            rect.left() + 1.0
+                        },
+                        rect.center().y - 9.0,
+                    ),
                     Vec2::new(3.0, 18.0),
                 ),
                 1.5,
@@ -312,16 +374,43 @@ impl ShoalApp {
         };
         paint_icon(
             painter,
-            Pos2::new(rect.left() + 22.0, rect.center().y),
+            Pos2::new(
+                if rtl {
+                    rect.right() - 22.0
+                } else {
+                    rect.left() + 22.0
+                },
+                rect.center().y,
+            ),
             17.0,
             icon,
             fg,
             1.7,
         );
         painter.text(
-            Pos2::new(rect.left() + 40.0, rect.center().y),
-            Align2::LEFT_CENTER,
-            label,
+            Pos2::new(
+                if rtl {
+                    rect.right() - 40.0
+                } else {
+                    rect.left() + 40.0
+                },
+                rect.center().y,
+            ),
+            if rtl {
+                Align2::RIGHT_CENTER
+            } else {
+                Align2::LEFT_CENTER
+            },
+            fit_text(
+                painter,
+                label,
+                &medium(13.0),
+                rect.width()
+                    - 50.0
+                    - badge.map_or(0.0, |n| {
+                        text_width(painter, &n.to_string(), &medium(10.0)) + 16.0
+                    }),
+            ),
             if active { medium(13.0) } else { regular(13.0) },
             fg,
         );
@@ -330,7 +419,14 @@ impl ShoalApp {
             let font = medium(10.0);
             let w = text_width(painter, &txt, &font) + 14.0;
             let badge_rect = Rect::from_center_size(
-                Pos2::new(rect.right() - w * 0.5 - 2.0, rect.center().y),
+                Pos2::new(
+                    if rtl {
+                        rect.left() + w * 0.5 + 2.0
+                    } else {
+                        rect.right() - w * 0.5 - 2.0
+                    },
+                    rect.center().y,
+                ),
                 Vec2::new(w, 19.0),
             );
             painter.rect_filled(
@@ -355,48 +451,63 @@ impl ShoalApp {
 
     pub(super) fn topbar(&mut self, ui: &mut Ui) {
         let rect = ui.max_rect();
+        let gap = 12.0;
+        let add_w = text_width(
+            ui.painter(),
+            crate::i18n::t("topbar.add_music"),
+            &bold(13.5),
+        ) + 58.0;
+        let search_w = (rect.width() * 0.25).clamp(190.0, 262.0);
+        let toolbar_left = rect.right() - search_w - gap - add_w;
+        let y = rect.center().y - 19.0;
         let painter = ui.painter();
+        let heading_w = toolbar_left - rect.left() - gap;
+        let rtl = crate::i18n::current().code == "ar";
+        let title_x = if rtl {
+            rect.left() + heading_w
+        } else {
+            rect.left()
+        };
+        let title_align = if rtl {
+            Align2::RIGHT_TOP
+        } else {
+            Align2::LEFT_TOP
+        };
         let title = self.view.title();
         let subtitle = self.view.subtitle();
         painter.text(
-            Pos2::new(rect.left(), rect.top() + 6.0),
-            Align2::LEFT_TOP,
-            title,
+            Pos2::new(title_x, rect.top() + 6.0),
+            title_align,
+            fit_text(painter, title, &bold(24.0), heading_w),
             bold(24.0),
             TEXT,
         );
         let stats = self.stats();
         let sub = match self.view {
             View::NowPlaying if stats.tracks == 0 => {
-                "Библиотека пуста · выберите папку с музыкой".to_string()
+                crate::i18n::t("topbar.empty_library").to_string()
             }
-            View::NowPlaying => format!(
-                "{} · {} треков · Hi-Res {}",
-                if self.library.tracks.iter().any(|t| t.is_demo) {
-                    "Демо-коллекция"
+            View::NowPlaying => tr!(
+                "topbar.collection_subtitle",
+                collection = if self.library.tracks.iter().any(|t| t.is_demo) {
+                    crate::i18n::raw("topbar.demo_collection")
                 } else {
-                    "Локальная коллекция"
+                    crate::i18n::raw("topbar.local_collection")
                 },
-                stats.tracks,
-                stats.hires
+                tracks = stats.tracks,
+                hires = stats.hires
             ),
             _ => subtitle.to_owned(),
         };
         painter.text(
-            Pos2::new(rect.left(), rect.top() + 39.0),
-            Align2::LEFT_TOP,
-            sub,
+            Pos2::new(title_x, rect.top() + 39.0),
+            title_align,
+            fit_text(painter, &sub, &regular(12.0), heading_w),
             regular(12.0),
             TEXT_DIM,
         );
 
         // right toolbar
-        let add_w = 188.0;
-        let search_w = 262.0;
-        let gap = 12.0;
-        let toolbar_w = search_w + gap + add_w;
-        let toolbar_left = rect.right() - toolbar_w;
-        let y = rect.center().y - 19.0;
         let search_rect =
             Rect::from_min_size(Pos2::new(toolbar_left, y), Vec2::new(search_w, 38.0));
         let mut search_ui = ui.new_child(
@@ -426,7 +537,7 @@ impl ShoalApp {
             add_ui
                 .add(
                     egui::Button::new(
-                        RichText::new("Сканирование…")
+                        RichText::new(crate::i18n::t("topbar.scanning"))
                             .font(medium(12.5))
                             .color(GOLD_BRIGHT),
                     )
@@ -437,7 +548,13 @@ impl ShoalApp {
                 )
                 .clicked()
         } else {
-            gold_button(&mut add_ui, "Добавить музыку", Some(Icon::Plus), 38.0).clicked()
+            gold_button(
+                &mut add_ui,
+                crate::i18n::t("topbar.add_music"),
+                Some(Icon::Plus),
+                38.0,
+            )
+            .clicked()
         };
         if add_clicked && !self.scanning {
             self.add_modal_open = true;
@@ -470,14 +587,14 @@ impl ShoalApp {
             painter.text(
                 Pos2::new(header_rect.left(), header_rect.top() + 3.0),
                 Align2::LEFT_TOP,
-                "Очередь",
+                crate::i18n::t("queue.title"),
                 bold(18.0),
                 TEXT,
             );
             painter.text(
                 Pos2::new(header_rect.left(), header_rect.top() + 24.0),
                 Align2::LEFT_TOP,
-                format!("{active_pos} из {count} · далее по списку"),
+                tr!("queue.position", active = active_pos, total = count),
                 regular(10.5),
                 TEXT_DIM,
             );
@@ -497,7 +614,7 @@ impl ShoalApp {
             Icon::Shuffle,
             30.0,
             self.shuffle,
-            "Перемешать очередь",
+            crate::i18n::t("queue.shuffle_tooltip"),
         )
         .clicked()
         {
@@ -626,7 +743,7 @@ impl ShoalApp {
                         let title_font = medium(if compact_row { 12.0 } else { 12.6 });
                         let title = fit_text(
                             painter,
-                            &track.title,
+                            crate::model::display_tag(&track.title),
                             &title_font,
                             row_rect.width() - 9.0 - thumb - 10.0 - right_w - 8.0,
                         );
@@ -649,7 +766,7 @@ impl ShoalApp {
                         let artist_font = regular(if compact_row { 10.2 } else { 10.8 });
                         let artist = fit_text(
                             painter,
-                            &track.artist,
+                            crate::model::display_tag(&track.artist),
                             &artist_font,
                             row_rect.width() - 9.0 - thumb - 10.0 - right_w - 8.0,
                         );
@@ -737,14 +854,14 @@ impl ShoalApp {
                     painter.text(
                         Pos2::new(r.center().x, r.top() + 40.0),
                         Align2::CENTER_CENTER,
-                        "Очередь пуста",
+                        crate::i18n::t("queue.empty_title"),
                         medium(13.0),
                         TEXT_SOFT,
                     );
                     painter.text(
                         Pos2::new(r.center().x, r.top() + 62.0),
                         Align2::CENTER_CENTER,
-                        "Запустите любой трек из медиатеки",
+                        crate::i18n::t("queue.empty_hint"),
                         regular(11.0),
                         TEXT_DIM,
                     );
@@ -813,7 +930,7 @@ impl ShoalApp {
                 let tx = art.right() + 12.0;
                 let max_w = lrect.width() - 58.0 - 14.0;
                 let tf = medium(13.0);
-                let t = fit_text(painter, &track.title, &tf, max_w);
+                let t = fit_text(painter, crate::model::display_tag(&track.title), &tf, max_w);
                 painter.text(
                     Pos2::new(tx, lrect.center().y - 26.0),
                     Align2::LEFT_TOP,
@@ -822,7 +939,12 @@ impl ShoalApp {
                     TEXT,
                 );
                 let af = regular(11.2);
-                let a = fit_text(painter, &track.artist, &af, max_w);
+                let a = fit_text(
+                    painter,
+                    crate::model::display_tag(&track.artist),
+                    &af,
+                    max_w,
+                );
                 painter.text(
                     Pos2::new(tx, lrect.center().y - 5.0),
                     Align2::LEFT_TOP,
@@ -850,7 +972,7 @@ impl ShoalApp {
                 painter.text(
                     lrect.center(),
                     Align2::CENTER_CENTER,
-                    "Ничего не играет",
+                    crate::i18n::t("transport.nothing_playing"),
                     medium(13.0),
                     TEXT_DIM,
                 );
@@ -882,7 +1004,7 @@ impl ShoalApp {
                 28.0,
                 TEXT_SOFT,
                 GOLD_BRIGHT,
-                "Без звука · M",
+                crate::i18n::t("transport.mute_tooltip"),
             )
             .clicked()
         };
@@ -922,13 +1044,17 @@ impl ShoalApp {
             }
         }
         let vol_label = if self.audio.volume.muted {
-            "выкл".to_owned()
+            crate::i18n::t("units.db_off").to_owned()
         } else if self.audio.volume.mode == crate::audio::VolumeMode::Disabled {
-            "0.0 дБ".to_owned()
+            crate::i18n::t("units.db_zero").to_owned()
         } else if self.audio.volume.level_db <= -59.5 {
-            "−∞ дБ".to_owned()
+            crate::i18n::t("units.db_neg_inf").to_owned()
         } else {
-            format!("{:.1} дБ", self.audio.volume.level_db).replace('.', ",")
+            tr!(
+                "units.db_value",
+                value = format!("{:.1}", self.audio.volume.level_db)
+            )
+            .replace('.', crate::i18n::decimal_point())
         };
         ui.painter().text(
             Pos2::new(rect.right(), vol_y + 12.0),
@@ -1038,7 +1164,7 @@ impl ShoalApp {
                     32.0,
                     if self.shuffle { GOLD_BRIGHT } else { TEXT_DIM },
                     GOLD_BRIGHT,
-                    "Перемешать",
+                    crate::i18n::t("transport.shuffle_tooltip"),
                 )
                 .clicked(),
                 1 => icon_button(
@@ -1047,7 +1173,7 @@ impl ShoalApp {
                     36.0,
                     TEXT,
                     GOLD_BRIGHT,
-                    "Предыдущий трек",
+                    crate::i18n::t("transport.prev_tooltip"),
                 )
                 .clicked(),
                 2 => play_button(&mut bui, self.is_playing, 50.0).clicked(),
@@ -1057,7 +1183,7 @@ impl ShoalApp {
                     36.0,
                     TEXT,
                     GOLD_BRIGHT,
-                    "Следующий трек",
+                    crate::i18n::t("transport.next_tooltip"),
                 )
                 .clicked(),
                 _ => {
@@ -1076,7 +1202,7 @@ impl ShoalApp {
                             TEXT_DIM
                         },
                         GOLD_BRIGHT,
-                        "Повтор",
+                        crate::i18n::t("transport.repeat_tooltip"),
                     )
                     .clicked()
                 }

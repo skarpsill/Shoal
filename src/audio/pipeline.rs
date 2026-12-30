@@ -216,7 +216,14 @@ impl SourcePlayer {
         self.chain.reset();
     }
 
-    fn ensure(&mut self, upto: u64) {
+    pub(super) fn buffer_dsd(mut self) -> Result<Self, String> {
+        self.raw = Box::new(super::prefetch::Prefetch::new(self.raw)?);
+        self.tmp.reserve(DECODE_CHUNK_FRAMES * 2);
+        self.buf.reserve(DECODE_CHUNK_FRAMES * 4);
+        Ok(self)
+    }
+
+    fn ensure(&mut self, upto: u64) -> bool {
         while !self.source_eof {
             match self.last_index() {
                 Some(last) if last >= upto => break,
@@ -227,6 +234,9 @@ impl SourcePlayer {
             let pairs = self.tmp.len() / 2;
             if pairs == 0 {
                 self.tmp.clear();
+                if self.raw.pending() {
+                    return false;
+                }
                 self.source_eof = true;
                 break;
             }
@@ -235,6 +245,7 @@ impl SourcePlayer {
                 self.buf.push([self.tmp[i * 2], self.tmp[i * 2 + 1]]);
             }
         }
+        true
     }
 
     fn ensure_exact(&mut self, upto: u64) {
@@ -316,7 +327,7 @@ impl SourcePlayer {
                     break;
                 }
             };
-            if self.exact_eof && i0 >= last {
+            if self.exact_eof && i0 > last {
                 self.finished = true;
                 break;
             }
@@ -361,7 +372,7 @@ impl SourcePlayer {
                     break;
                 }
             };
-            if self.exact_eof && i0 >= last {
+            if self.exact_eof && i0 > last {
                 self.finished = true;
                 break;
             }
@@ -418,10 +429,10 @@ impl SourcePlayer {
             let i0 = if pos <= 0.0 { 0 } else { pos.floor() as u64 };
             let frac = pos - i0 as f64;
 
-            if unity_rate {
-                self.ensure(i0.saturating_add(1));
-            } else {
-                self.ensure(i0.saturating_add(half as u64));
+            let lookahead = if unity_rate { 1 } else { half as u64 };
+            if !self.ensure(i0.saturating_add(lookahead)) {
+                // Silence the remainder without advancing transport or DSP state.
+                break;
             }
 
             let last = match self.last_index() {
@@ -431,7 +442,7 @@ impl SourcePlayer {
                     break;
                 }
             };
-            if self.source_eof && i0 >= last {
+            if self.source_eof && i0 > last {
                 self.finished = true;
                 break;
             }

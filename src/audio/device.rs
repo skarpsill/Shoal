@@ -17,14 +17,14 @@ const MAX_DEVICE_NAME_CHARS: usize = 28;
 pub fn friendly_device_name(raw: &str) -> String {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
-        return "Системный вывод".to_string();
+        return crate::i18n::t("common.system_output").to_string();
     }
     let lower = trimmed.to_ascii_lowercase();
     if lower == "default" || lower == "sysdefault" {
-        return "Системный вывод".to_string();
+        return crate::i18n::t("common.system_output").to_string();
     }
     if lower.contains("discard") || lower.contains("null") {
-        return "Системный вывод".to_string();
+        return crate::i18n::t("common.system_output").to_string();
     }
     if lower.contains("pipewire") {
         return "PipeWire Audio".to_string();
@@ -82,7 +82,7 @@ fn device_priority(host_id: &str, raw: &str, direct: bool) -> (u8, u8) {
         0
     } else if display == "PulseAudio" {
         1
-    } else if display == "Системный вывод" {
+    } else if display == crate::i18n::t("common.system_output") {
         2
     } else if lower.contains("hdmi") {
         3
@@ -171,6 +171,7 @@ fn enumerate_devices() -> Vec<DeviceEntry> {
             }
             let display_name = host_display_name(path, &raw_name);
             seen_keys.push(key);
+            let can_exclude = path == OutputPath::WasapiShared && !pcm_id.is_empty();
             local.push(DeviceEntry {
                 device,
                 info: OutputDevice {
@@ -182,6 +183,15 @@ fn enumerate_devices() -> Vec<DeviceEntry> {
                     path,
                 },
             });
+            if can_exclude {
+                let shared = local.last().unwrap();
+                if let Some(info) = shared.info.wasapi_variant(OutputPath::WasapiExclusive) {
+                    local.push(DeviceEntry {
+                        device: shared.device.clone(),
+                        info,
+                    });
+                }
+            }
         }
         local.sort_by_key(|entry| {
             device_priority(&host_id, &entry.info.raw_name, entry.info.is_direct())
@@ -240,23 +250,23 @@ pub(crate) fn resolve_device(
             let path = OutputPath::from_host(&host_id, &pcm_id, &raw_name);
             Ok((device, raw_name, path))
         }
-        None => Err("Не найдено устройство вывода звука".to_string()),
+        None => Err(crate::i18n::t("error.no_output_device").to_string()),
     }
 }
 
 pub(crate) fn format_info(format: SampleFormat) -> (String, u8) {
     match format {
-        SampleFormat::F32 => ("32-bit float".to_string(), 32),
+        SampleFormat::F32 => (crate::i18n::t("audio.output.bit_float").to_string(), 32),
         SampleFormat::F64 => ("64-bit float".to_string(), 64),
-        SampleFormat::I24 => ("24 бит".to_string(), 24),
-        SampleFormat::I32 => ("32 бит".to_string(), 32),
-        SampleFormat::I16 => ("16 бит".to_string(), 16),
+        SampleFormat::I24 => (crate::i18n::t("audio.output.bit_24").to_string(), 24),
+        SampleFormat::I32 => (crate::i18n::t("audio.output.bit_32").to_string(), 32),
+        SampleFormat::I16 => (crate::i18n::t("audio.output.bit_16").to_string(), 16),
         SampleFormat::I64 => ("64 бит".to_string(), 64),
         SampleFormat::I8 => ("8 бит".to_string(), 8),
         SampleFormat::U8 => ("8 бит".to_string(), 8),
-        SampleFormat::U16 => ("16 бит".to_string(), 16),
-        SampleFormat::U24 => ("24 бит".to_string(), 24),
-        SampleFormat::U32 => ("32 бит".to_string(), 32),
+        SampleFormat::U16 => (crate::i18n::t("audio.output.bit_16").to_string(), 16),
+        SampleFormat::U24 => (crate::i18n::t("audio.output.bit_24").to_string(), 24),
+        SampleFormat::U32 => (crate::i18n::t("audio.output.bit_32").to_string(), 32),
         SampleFormat::U64 => ("64 бит".to_string(), 64),
         _ => ("неизвестно".to_string(), 0),
     }
@@ -398,7 +408,7 @@ pub(crate) fn choose_output_config(
             return Ok((default_config.config(), format));
         }
     }
-    Err("Не удалось подобрать формат аудиопотока".to_string())
+    Err(crate::i18n::t("error.format_selection_failed").to_string())
 }
 
 pub(crate) fn choose_stream_config(
@@ -447,7 +457,7 @@ pub(crate) fn choose_stream_config(
                 ));
             }
         }
-        return Err("Не удалось подобрать формат аудиопотока".to_string());
+        return Err(crate::i18n::t("error.format_selection_failed").to_string());
     }
 
     // Source-rate mode: prefer 2 channels at the source rate with a hi-res format.
@@ -505,7 +515,7 @@ pub(crate) fn choose_stream_config(
         }
     }
 
-    Err("Не удалось подобрать формат аудиопотока".to_string())
+    Err(crate::i18n::t("error.format_selection_failed").to_string())
 }
 
 /// DoP needs an exact sample rate and a 24-bit PCM container. I24 is preferred;
@@ -555,9 +565,7 @@ pub(crate) fn choose_dop_config(
             return Ok((default_config.config(), format));
         }
     }
-    Err(format!(
-        "Устройство не поддерживает DoP {dop_rate} Гц в 24-битном PCM"
-    ))
+    Err(tr!("error.dop_unsupported_rate", rate = dop_rate))
 }
 
 /// Human-readable audio device/capability report for `--audio-diag`.
@@ -596,6 +604,14 @@ pub fn diagnostics_report() -> String {
             info.is_default
         );
         let _ = writeln!(out, "    raw: {}", info.raw_name);
+        if info.path == OutputPath::WasapiExclusive {
+            let _ = writeln!(
+                out,
+                "    endpoint: {}. Формат и DoP проверяются при открытии в exclusive.",
+                info.interface_id
+            );
+            continue;
+        }
         match entry.device.supported_output_configs() {
             Ok(ranges) => {
                 let mut shown = 0usize;
