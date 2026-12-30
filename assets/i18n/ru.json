@@ -535,5 +535,6 @@
   "scanner.pcm_bits_range": "{min}–{max} бит",
   "scanner.no": "нет",
   "scanner.devices_count": "Устройств: {count}",
-  "scanner.updated_secs": "обновлено {secs} с назад"
+  "scanner.updated_secs": "обновлено {secs} с назад",
+  "scanner.no_path_report": "Нет данных сканирования для этого пути (отчёт есть только для другого пути); нажмите «Сканировать»"
 }

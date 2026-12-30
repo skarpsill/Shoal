@@ -18,7 +18,7 @@ pub use device::{diagnostics_report, friendly_device_name, list_output_devices};
 pub(crate) use dsp::eq::effective_preamp_db;
 pub use engine::AudioEngine;
 pub(crate) use loudness::{analyze_track, leveling_gain_db, LoudnessResult};
-pub(crate) use scan::{confidence_text, report_for_device};
+pub(crate) use scan::{confidence_text, report_for_device, report_has_other_path};
 #[allow(unused_imports)]
 pub(crate) use scan::{
     dsd_summary, format_confidence_code, format_transport_code, pcm_summary, report_key,

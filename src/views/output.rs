@@ -67,6 +67,8 @@ impl ShoalApp {
                         .font(regular(10.2))
                         .color(TEXT_SOFT),
                 );
+            } else if devices.is_empty() {
+                sui.label(RichText::new("—").font(regular(10.2)).color(TEXT_FAINT));
             } else if ghost_button(
                 &mut sui,
                 crate::i18n::t("scanner.scan_button"),
@@ -271,8 +273,15 @@ impl ShoalApp {
                 );
             }
         } else {
+            let has_other = selected_info.is_some_and(|device| {
+                crate::audio::report_has_other_path(device, &self.interface_reports)
+            });
             line(
-                crate::i18n::t("scanner.no_report").to_string(),
+                if has_other {
+                    crate::i18n::t("scanner.no_path_report").to_string()
+                } else {
+                    crate::i18n::t("scanner.no_report").to_string()
+                },
                 TEXT_DIM,
                 regular(10.8),
             );
@@ -282,6 +291,9 @@ impl ShoalApp {
                     TEXT_SOFT,
                     regular(10.4),
                 );
+            }
+            if let Some(err) = &self.interface_scan_error {
+                line(err.clone(), GOLD, regular(9.6));
             }
         }
         if let Some(at) = scan_at {

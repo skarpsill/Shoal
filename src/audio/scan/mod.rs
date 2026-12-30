@@ -4,6 +4,12 @@
 
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(target_os = "macos")]
+mod macos;
+#[allow(dead_code)]
+mod parse;
+#[cfg(target_os = "windows")]
+mod windows;
 
 use std::collections::HashMap;
 use std::time::Instant;
@@ -53,6 +59,7 @@ pub(crate) fn report_for_device<'a>(
     })
 }
 
+#[allow(dead_code)]
 pub(crate) fn report_map_for_devices(
     devices: &[OutputDevice],
     reports: &[AudioInterfaceReport],
@@ -60,13 +67,26 @@ pub(crate) fn report_map_for_devices(
     let mut out = HashMap::new();
     for device in devices {
         if let Some(report) = report_for_device(device, reports) {
-            out.insert(
-                report_key(device.path, &device.interface_id),
-                report.clone(),
-            );
+            out.insert(report_key(report.path, &report.handle), report.clone());
         }
     }
     out
+}
+
+/// True when a report with the same stable handle exists for a different
+/// route (for example ALSA hw vs plugin, or WASAPI shared vs exclusive).
+/// Physical capabilities from that other route must never be substituted.
+pub(crate) fn report_has_other_path(
+    device: &OutputDevice,
+    reports: &[AudioInterfaceReport],
+) -> bool {
+    let matches_handle = |handle: &str| {
+        (!device.interface_id.is_empty() && handle == device.interface_id)
+            || handle == device.raw_name
+    };
+    reports
+        .iter()
+        .any(|r| r.path != device.path && matches_handle(&r.handle))
 }
 
 /// Background-thread entry point. Never touches the audio callback.
@@ -74,7 +94,11 @@ pub(crate) fn scan_output_interfaces() -> ScanReport {
     let scanned_at = Instant::now();
     #[cfg(target_os = "linux")]
     let interfaces = linux::scan_output_interfaces();
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "windows")]
+    let interfaces = windows::scan_output_interfaces();
+    #[cfg(target_os = "macos")]
+    let interfaces = macos::scan_output_interfaces();
+    #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
     let interfaces = fallback_scan_output_interfaces();
     ScanReport {
         interfaces,
@@ -85,7 +109,7 @@ pub(crate) fn scan_output_interfaces() -> ScanReport {
 /// Conservative inventory for platforms whose native property APIs are still
 /// being wired: it only uses cpal's output-device list and never claims physical
 /// capabilities for a mixer/shared path.
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
 pub(crate) fn fallback_scan_output_interfaces() -> Vec<AudioInterfaceReport> {
     use super::list_output_devices;
     let now = Instant::now();
@@ -347,7 +371,7 @@ mod tests {
         let legacy = OutputDevice {
             raw_name: "hw:CARD=X,DEV=0".into(),
             interface_id: String::new(),
-            ..device
+            ..device.clone()
         };
         assert_eq!(
             report_for_device(&legacy, &reports).map(|r| r.name.as_str()),
@@ -355,7 +379,34 @@ mod tests {
         );
         let map = report_map_for_devices(&[legacy], &reports);
         assert_eq!(map.len(), 1);
-        assert!(map.contains_key(&report_key(OutputPath::AlsaHw, "")));
+        assert!(map.contains_key(&report_key(OutputPath::AlsaHw, "hw:CARD=X,DEV=0")));
+
+        // Same handle on another route must not lend its physical caps.
+        let only_hw = vec![report("hw:CARD=X,DEV=0", OutputPath::AlsaHw, "DAC")];
+        assert!(report_for_device(&plugin_device, &only_hw).is_none());
+        assert!(report_has_other_path(&plugin_device, &only_hw));
+        assert!(!report_has_other_path(&device, &only_hw));
+
+        // Selected device survives a rescan/list rebuild through its stable key.
+        let selected_key = device.key();
+        let rebuilt = vec![
+            OutputDevice {
+                raw_name: "different display".into(),
+                display_name: "DAC renamed".into(),
+                ..device.clone()
+            },
+            OutputDevice {
+                raw_name: "Other".into(),
+                interface_id: "hw:CARD=Y,DEV=0".into(),
+                ..device.clone()
+            },
+        ];
+        let preserved = rebuilt
+            .iter()
+            .position(|d| d.key() == selected_key)
+            .expect("selected device key preserved");
+        assert_eq!(preserved, 0);
+        assert_ne!(rebuilt[0].key(), rebuilt[1].key());
     }
 
     #[test]

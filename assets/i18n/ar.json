@@ -535,5 +535,6 @@
   "scanner.pcm_bits_range": "{min}–{max} bit",
   "scanner.no": "none",
   "scanner.devices_count": "Devices: {count}",
-  "scanner.updated_secs": "updated {secs} s ago"
+  "scanner.updated_secs": "updated {secs} s ago",
+  "scanner.no_path_report": "No scan data for this route (a report exists for another route); press “Scan”"
 }
