@@ -4,121 +4,301 @@ impl ShoalApp {
     pub(super) fn audio_tab_output(&mut self, ui: &mut Ui, w: f32, compact: bool) {
         let mut audio = self.audio.clone();
         let mut select_idx: Option<usize> = None;
+        let mut scan_requested = false;
         let devices = self.output_devices.clone();
         let selected_device = self.selected_device;
 
-        // Device card
-        let dev_h = if compact { 252.0 } else { 286.0 };
-        let rect = allocate_audio_card(
-            ui,
-            w,
-            dev_h,
-            Icon::Device,
-            crate::i18n::t("audio.output.title"),
-            crate::i18n::t("audio.output.subtitle"),
-            compact,
+        // Two-column output device inventory
+        let scanning = self.interface_scanning;
+        let scan_at = self.interface_scan_at;
+        let section_h = if compact { 304.0 } else { 322.0 };
+        let (section, _) = ui.allocate_exact_size(Vec2::new(w, section_h), Sense::hover());
+        let gap = 12.0;
+        let left_w = (w * 0.42).clamp(300.0, (w - gap - 260.0).max(300.0));
+        let left = Rect::from_min_size(section.min, Vec2::new(left_w, section_h));
+        let right = Rect::from_min_max(Pos2::new(left.right() + gap, section.top()), section.max);
+        {
+            let p = ui.painter();
+            for card in [left, right] {
+                gradient_round_rect(
+                    p,
+                    card,
+                    18.0,
+                    Color32::from_rgb(17, 25, 38),
+                    Color32::from_rgb(14, 22, 34),
+                    Color32::from_rgb(11, 17, 27),
+                    Color32::from_rgb(12, 19, 30),
+                );
+                p.rect_stroke(card, 18.0, Stroke::new(1.0, BORDER), StrokeKind::Inside);
+            }
+        }
+        let left_title_y = left.top() + if compact { 16.0 } else { 18.0 };
+        {
+            let p = ui.painter();
+            p.text(
+                Pos2::new(left.left() + 18.0, left_title_y),
+                Align2::LEFT_CENTER,
+                crate::i18n::t("audio.output.title"),
+                medium(13.8),
+                TEXT,
+            );
+            p.text(
+                Pos2::new(left.left() + 18.0, left_title_y + 16.0),
+                Align2::LEFT_CENTER,
+                tr!("scanner.devices_count", count = devices.len()),
+                regular(9.8),
+                TEXT_DIM,
+            );
+        }
+        let scan_rect = Rect::from_min_size(
+            Pos2::new(left.right() - 18.0 - 136.0, left.top() + 8.0),
+            Vec2::new(136.0, 30.0),
         );
-        let body_rect = Rect::from_min_max(
-            Pos2::new(
-                rect.left() + 18.0,
-                rect.top() + if compact { 46.0 } else { 58.0 },
-            ),
-            Pos2::new(rect.right() - 18.0, rect.bottom() - 10.0),
+        {
+            let mut sui = ui.new_child(
+                UiBuilder::new()
+                    .max_rect(scan_rect)
+                    .layout(Layout::centered_and_justified(egui::Direction::LeftToRight)),
+            );
+            if scanning {
+                sui.add(egui::Spinner::new().color(GOLD));
+                sui.label(
+                    RichText::new(crate::i18n::t("scanner.scanning"))
+                        .font(regular(10.2))
+                        .color(TEXT_SOFT),
+                );
+            } else if ghost_button(
+                &mut sui,
+                crate::i18n::t("scanner.scan_button"),
+                Some(Icon::Search),
+                false,
+                30.0,
+            )
+            .clicked()
+            {
+                scan_requested = true;
+            }
+        }
+        let list_rect = Rect::from_min_max(
+            Pos2::new(left.left() + 10.0, left.top() + 46.0),
+            Pos2::new(left.right() - 10.0, left.bottom() - 10.0),
         );
-        let mut body = ui.new_child(
-            UiBuilder::new()
-                .max_rect(body_rect)
-                .layout(Layout::top_down(Align::LEFT)),
-        );
-        body.set_width(body_rect.width());
-        body.spacing_mut().item_spacing = Vec2::new(0.0, 3.0);
-        let list_max = if compact { 144.0 } else { 166.0 };
-        ScrollArea::vertical()
-            .id_salt("audio_output_devices")
-            .max_height(list_max)
-            .auto_shrink([false, true])
-            .show(&mut body, |ui| {
-                let row_h = if compact { 27.0 } else { 30.0 };
-                for (i, d) in devices.iter().enumerate() {
-                    let selected = i == selected_device && !d.raw_name.is_empty();
-                    let (row, r) = ui.allocate_exact_size(
-                        Vec2::new(ui.available_width(), row_h),
-                        Sense::click(),
-                    );
-                    let hovered = r.hovered();
-                    if hovered {
-                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                    }
-                    let p = ui.painter();
-                    p.rect(
-                        row,
-                        8.0,
-                        if selected {
-                            with_alpha(GOLD, 20)
-                        } else if hovered {
-                            CARD_HOVER
-                        } else {
-                            Color32::from_rgb(12, 18, 28)
-                        },
-                        Stroke::new(
-                            1.0,
+        {
+            let mut list_ui = ui.new_child(UiBuilder::new().max_rect(list_rect));
+            ScrollArea::vertical()
+                .id_salt("audio_output_devices")
+                .max_height(list_rect.height())
+                .auto_shrink([false, false])
+                .show(&mut list_ui, |ui| {
+                    let row_h = if compact { 28.0 } else { 31.0 };
+                    for (i, d) in devices.iter().enumerate() {
+                        let selected = i == selected_device && !d.raw_name.is_empty();
+                        let (row, r) = ui.allocate_exact_size(
+                            Vec2::new(ui.available_width(), row_h),
+                            Sense::click(),
+                        );
+                        let hovered = r.hovered();
+                        if hovered {
+                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                        }
+                        let p = ui.painter();
+                        p.rect(
+                            row,
+                            8.0,
                             if selected {
-                                with_alpha(GOLD, 100)
+                                with_alpha(GOLD, 20)
                             } else if hovered {
-                                with_alpha(GOLD, 50)
+                                CARD_HOVER
                             } else {
-                                BORDER_SOFT
+                                Color32::from_rgb(12, 18, 28)
                             },
-                        ),
-                        StrokeKind::Inside,
-                    );
-                    let rc = Pos2::new(row.left() + 16.0, row.center().y);
-                    p.circle_stroke(
-                        rc,
-                        6.2,
-                        Stroke::new(1.4, if selected { GOLD_BRIGHT } else { TEXT_DIM }),
-                    );
-                    if selected {
-                        p.circle_filled(rc, 3.2, GOLD_BRIGHT);
-                    }
-                    let nf = medium(if compact { 10.8 } else { 11.4 });
-                    p.text(
-                        Pos2::new(row.left() + 31.0, row.center().y),
-                        Align2::LEFT_CENTER,
-                        fit_text(p, &d.display_name, &nf, row.width() - 110.0),
-                        nf,
-                        if selected { TEXT } else { TEXT_SOFT },
-                    );
-                    if d.is_direct() {
-                        p.text(
-                            Pos2::new(row.right() - 10.0, row.center().y),
-                            Align2::RIGHT_CENTER,
-                            "DIRECT",
-                            medium(7.2),
-                            GOLD_BRIGHT,
+                            Stroke::new(
+                                1.0,
+                                if selected {
+                                    with_alpha(GOLD, 100)
+                                } else if hovered {
+                                    with_alpha(GOLD, 50)
+                                } else {
+                                    BORDER_SOFT
+                                },
+                            ),
+                            StrokeKind::Inside,
                         );
-                    } else if d.is_default {
-                        p.text(
-                            Pos2::new(row.right() - 10.0, row.center().y),
-                            Align2::RIGHT_CENTER,
-                            crate::i18n::t("audio.output.default_badge"),
-                            medium(7.2),
-                            TEXT_DIM,
+                        let rc = Pos2::new(row.left() + 14.0, row.center().y);
+                        p.circle_stroke(
+                            rc,
+                            5.8,
+                            Stroke::new(1.4, if selected { GOLD_BRIGHT } else { TEXT_DIM }),
                         );
+                        if selected {
+                            p.circle_filled(rc, 3.0, GOLD_BRIGHT);
+                        }
+                        let nf = medium(if compact { 10.2 } else { 10.8 });
+                        let badge = if d.is_direct() { "NATIVE" } else { "MIX" };
+                        let badge_w = if d.is_direct() { 42.0 } else { 28.0 };
+                        p.text(
+                            Pos2::new(row.left() + 27.0, row.center().y),
+                            Align2::LEFT_CENTER,
+                            fit_text(p, &d.display_name, &nf, row.width() - 40.0 - badge_w),
+                            nf,
+                            if selected { TEXT } else { TEXT_SOFT },
+                        );
+                        p.text(
+                            Pos2::new(row.right() - 9.0, row.center().y),
+                            Align2::RIGHT_CENTER,
+                            badge,
+                            medium(7.2),
+                            if d.is_direct() { GOLD_BRIGHT } else { TEXT_DIM },
+                        );
+                        if r.hovered() && !self.screenshot_mode {
+                            r.clone()
+                                .on_hover_text(format!("{}\n{}", d.raw_name, d.interface_id));
+                        }
+                        if r.clicked() && !selected {
+                            select_idx = Some(i);
+                        }
                     }
-                    if r.hovered() && !self.screenshot_mode {
-                        r.clone()
-                            .on_hover_text(format!("{}\n{}", d.raw_name, d.interface_id));
-                    }
-                    if r.clicked() && !selected {
-                        select_idx = Some(i);
-                    }
+                });
+        }
+
+        // Right-hand capability panel for the selected device.
+        let selected_info = devices.get(selected_device);
+        let selected_report = selected_info.and_then(|device| {
+            crate::audio::report_for_device(device, &self.interface_reports).cloned()
+        });
+        let report = selected_report;
+        let p = ui.painter();
+        p.text(
+            Pos2::new(
+                right.left() + 18.0,
+                right.top() + if compact { 16.0 } else { 18.0 },
+            ),
+            Align2::LEFT_CENTER,
+            crate::i18n::t("scanner.details_title"),
+            medium(13.8),
+            TEXT,
+        );
+        let mut y = right.top() + if compact { 42.0 } else { 48.0 };
+        let max_w = (right.width() - 36.0).max(120.0);
+        let mut line = |text: String, color: Color32, font: egui::FontId| {
+            if y > right.bottom() - 16.0 {
+                return;
+            }
+            p.text(
+                Pos2::new(right.left() + 18.0, y),
+                Align2::LEFT_TOP,
+                fit_text(p, &text, &font, max_w),
+                font,
+                color,
+            );
+            y += 18.0;
+        };
+        if let Some(report) = report {
+            let route = match report.path {
+                crate::audio::OutputPath::Asio => crate::i18n::t("scanner.route_asio").to_string(),
+                crate::audio::OutputPath::AlsaHw
+                | crate::audio::OutputPath::WasapiExclusive
+                | crate::audio::OutputPath::CoreAudioHog => {
+                    crate::i18n::t("scanner.route_direct").to_string()
                 }
-            });
-        body.add_space(4.0);
+                crate::audio::OutputPath::AlsaPlugin
+                | crate::audio::OutputPath::WasapiShared
+                | crate::audio::OutputPath::CoreAudioShared => {
+                    crate::i18n::t("scanner.route_mixer").to_string()
+                }
+                crate::audio::OutputPath::Unknown => {
+                    crate::i18n::t("scanner.route_unknown").to_string()
+                }
+            };
+            let driver = report
+                .driver
+                .as_deref()
+                .filter(|d| !d.is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(|| "—".to_string());
+            let (native, dop) = crate::audio::dsd_summary(&report.dsd);
+            line(
+                tr!(
+                    "scanner.driver",
+                    value = format!("{driver} · {}", report.path.label())
+                ),
+                TEXT_SOFT,
+                regular(10.8),
+            );
+            line(
+                tr!(
+                    "scanner.bus",
+                    value = crate::audio::transport_text(report.transport)
+                ),
+                TEXT_SOFT,
+                regular(10.8),
+            );
+            line(
+                tr!(
+                    "scanner.pcm",
+                    value = crate::audio::pcm_summary(&report.pcm)
+                ),
+                TEXT_SOFT,
+                regular(10.8),
+            );
+            line(
+                tr!("scanner.native_dsd", value = native),
+                TEXT_SOFT,
+                regular(10.8),
+            );
+            line(tr!("scanner.dop", value = dop), TEXT_SOFT, regular(10.8));
+            line(
+                tr!("scanner.route", value = route),
+                TEXT_SOFT,
+                regular(10.8),
+            );
+            line(
+                tr!(
+                    "scanner.confidence",
+                    value = crate::audio::confidence_text(report.confidence)
+                ),
+                TEXT_DIM,
+                regular(10.2),
+            );
+            if let Some(note) = &report.dsd.note {
+                line(note.clone(), TEXT_DIM, regular(9.4));
+            }
+            if !report.warnings.is_empty() {
+                line(
+                    tr!("scanner.warnings", value = report.warnings.join(" · ")),
+                    GOLD,
+                    regular(9.4),
+                );
+            }
+        } else {
+            line(
+                crate::i18n::t("scanner.no_report").to_string(),
+                TEXT_DIM,
+                regular(10.8),
+            );
+            if let Some(device) = selected_info {
+                line(
+                    format!("{} · {}", device.host_id, device.path.label()),
+                    TEXT_SOFT,
+                    regular(10.4),
+                );
+            }
+        }
+        if let Some(at) = scan_at {
+            let secs = at.elapsed().as_secs();
+            p.text(
+                Pos2::new(right.right() - 16.0, right.bottom() - 14.0),
+                Align2::RIGHT_CENTER,
+                tr!("scanner.updated_secs", secs = secs),
+                regular(9.0),
+                TEXT_FAINT,
+            );
+        }
+
+        ui.add_space(8.0);
         #[cfg(not(target_os = "macos"))]
         audio_row_toggle(
-            &mut body,
+            ui,
             &format!(
                 "{} · {}",
                 crate::i18n::t("audio.output.direct"),
@@ -374,6 +554,9 @@ impl ShoalApp {
             };
         }
 
+        if scan_requested {
+            self.start_interface_scan();
+        }
         if let Some(idx) = select_idx {
             self.select_device(idx);
             return;

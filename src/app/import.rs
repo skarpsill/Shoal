@@ -131,6 +131,41 @@ impl ShoalApp {
         }
     }
 
+    pub(crate) fn start_interface_scan(&mut self) {
+        if self.interface_scanning {
+            return;
+        }
+        self.interface_scanning = true;
+        self.interface_scan_error = None;
+        let (tx, rx) = channel::<crate::audio::InterfaceScanReport>();
+        std::thread::spawn(move || {
+            let report = crate::audio::scan_output_interfaces();
+            let _ = tx.send(report);
+        });
+        self.interface_scan_rx = Some(rx);
+    }
+
+    pub(crate) fn poll_interface_scan(&mut self) {
+        let Some(rx) = &self.interface_scan_rx else {
+            return;
+        };
+        match rx.try_recv() {
+            Ok(report) => {
+                self.interface_scan_rx = None;
+                self.interface_scanning = false;
+                self.interface_scan_at = Some(report.scanned_at);
+                self.interface_reports = report.interfaces;
+                self.interface_scan_error = None;
+            }
+            Err(TryRecvError::Disconnected) => {
+                self.interface_scan_rx = None;
+                self.interface_scanning = false;
+                self.interface_scan_error = Some("interface scan failed".to_string());
+            }
+            Err(TryRecvError::Empty) => {}
+        }
+    }
+
     fn finish_import(&mut self, mut report: ScanReport) {
         let mut notes: Vec<String> = Vec::new();
         if report.dsd_found > 0 {

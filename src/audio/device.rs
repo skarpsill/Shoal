@@ -134,6 +134,13 @@ fn enumerate_devices() -> Vec<DeviceEntry> {
         };
         for device in devices {
             let raw_name = device.to_string();
+            let description = device.description().ok();
+            if description
+                .as_ref()
+                .is_some_and(|d| matches!(d.direction(), cpal::DeviceDirection::Input))
+            {
+                continue; // capture-only endpoints never belong in the output list
+            }
             let pcm_id = device
                 .id()
                 .map(|id| id.id().to_string())
@@ -141,6 +148,15 @@ fn enumerate_devices() -> Vec<DeviceEntry> {
             // plughw does software format conversion, so it is not a native path.
             if host_id == "alsa" && pcm_id.starts_with("plughw:") {
                 continue;
+            }
+            if host_id == "alsa"
+                && !pcm_id.is_empty()
+                && !description
+                    .as_ref()
+                    .is_some_and(|d| matches!(d.direction(), cpal::DeviceDirection::Output))
+                && !super::scan::is_alsa_playback_capable(&pcm_id)
+            {
+                continue; // hints with unknown direction that cannot open playback (USB mic/line-in)
             }
             let key_name = if pcm_id.is_empty() {
                 raw_name.clone()
@@ -576,6 +592,8 @@ pub fn diagnostics_report() -> String {
     let _ = writeln!(out, "Shoal audio diagnostics");
     let devices = enumerate_devices();
     let outputs: Vec<_> = devices.iter().map(|e| e.info.clone()).collect();
+    let interface_scan = super::scan_output_interfaces();
+    let interface_reports = interface_scan.interfaces;
     let state = super::asio::Host::scan(&outputs);
     let built = if matches!(state, super::asio::Host::Unsupported) {
         "unsupported"
@@ -604,6 +622,26 @@ pub fn diagnostics_report() -> String {
             info.is_default
         );
         let _ = writeln!(out, "    raw: {}", info.raw_name);
+        if let Some(report) = super::scan::report_for_device(info, &interface_reports) {
+            let _ = writeln!(
+                out,
+                "    scan: handle={} path={} driver={} transport={} confidence={} pcm=({}) dsd_native=({}) dop=({})",
+                report.handle,
+                report.path.key(),
+                report.driver.as_deref().unwrap_or("-"),
+                super::format_transport_code(report.transport),
+                super::format_confidence_code(report.confidence),
+                super::pcm_summary(&report.pcm),
+                super::dsd_summary(&report.dsd).0,
+                super::dsd_summary(&report.dsd).1
+            );
+            if let Some(note) = &report.dsd.note {
+                let _ = writeln!(out, "    dsd note: {note}");
+            }
+            for warning in &report.warnings {
+                let _ = writeln!(out, "    warning: {warning}");
+            }
+        }
         if info.path == OutputPath::WasapiExclusive {
             let _ = writeln!(
                 out,

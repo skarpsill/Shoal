@@ -1,7 +1,6 @@
 {
   "app.window_title": "Shoal — مشغّل Hi-Fi",
   "brand.tagline": "مشغّل HI-RES",
-
   "view.now_playing.title": "قيد التشغيل",
   "view.now_playing.subtitle": "المشغّل ومسار الصوت",
   "view.library.title": "المكتبة",
@@ -61,7 +60,6 @@
   "audio.unavailable": "غير متاح",
   "audio.shared_fallback": "تم تفعيل WASAPI المشترك على نفس الجهاز.",
   "nav.audio_path": "مسار الصوت",
-
   "common.cancel": "إلغاء",
   "common.close": "إغلاق",
   "common.on": "تشغيل",
@@ -80,7 +78,6 @@
   "common.unknown_genre": "بلا نوع",
   "common.dop_24bit": "DoP 24 بت",
   "search.placeholder": "البحث في المكتبة",
-
   "units.khz": "{value} كيلوهرتز",
   "units.mhz": "{value} ميغاهرتز",
   "units.kbps": "{value} كيلوبت/ث",
@@ -96,7 +93,6 @@
   "units.db_zero_short": "0 ديسيبل",
   "units.db_neg_inf": "−∞ ديسيبل",
   "units.db_off": "إيقاف",
-
   "sidebar.section_library": "المكتبة",
   "sidebar.section_sound": "الصوت",
   "sidebar.collection_quality": "جودة المجموعة",
@@ -105,7 +101,6 @@
   "sidebar.hires_legend": "Hi-Res {count}",
   "sidebar.other_legend": "CD / أخرى {count}",
   "sidebar.sound_output": "إخراج الصوت",
-
   "topbar.add_music": "إضافة موسيقى",
   "topbar.scanning": "جارٍ الفحص…",
   "topbar.scan_progress": "{percent}% · {processed} / {total}",
@@ -116,13 +111,11 @@
   "topbar.collection_subtitle": "{collection} · المقاطع: {tracks} · Hi-Res: {hires}",
   "topbar.demo_collection": "مجموعة تجريبية",
   "topbar.local_collection": "مجموعة محلية",
-
   "queue.title": "قائمة الانتظار",
   "queue.position": "{active} من {total} · التالي في القائمة",
   "queue.shuffle_tooltip": "خلط قائمة الانتظار عشوائيًا",
   "queue.empty_title": "قائمة الانتظار فارغة",
   "queue.empty_hint": "ابدأ تشغيل أي مقطع من مكتبتك",
-
   "transport.nothing_playing": "لا شيء قيد التشغيل",
   "transport.mute_tooltip": "كتم · M",
   "transport.shuffle_tooltip": "خلط عشوائي",
@@ -131,7 +124,6 @@
   "transport.repeat_tooltip": "تكرار",
   "play_button.pause_tooltip": "إيقاف مؤقت · Space",
   "play_button.play_tooltip": "تشغيل · Space",
-
   "modal.title": "إضافة موسيقى",
   "modal.subtitle": "مجلد محلي أو ملف صوتي واحد",
   "modal.library_folders": "مجلدات المكتبة",
@@ -151,7 +143,6 @@
   "dialog.choose_folders_title": "اختر مجلدات للمكتبة",
   "drop.added_files": "الملفات المضافة",
   "drop.objects": "العناصر: {count}",
-
   "toast.library_save_failed": "تعذّر حفظ المكتبة: {error}",
   "toast.settings_save_failed": "تعذّر حفظ الإعدادات: {error}",
   "toast.r128_all_analyzed": "تم تحليل جميع المقاطع التي لها ملفات وفق R128 بالفعل.",
@@ -175,7 +166,6 @@
   "import.demo_replaced": "المقاطع المستوردة: {added}. تم إخفاء المجموعة التجريبية.{suffix}",
   "import.no_new": "لم يُعثر على مقاطع جديدة — هذه الملفات موجودة بالفعل في مكتبتك.",
   "import.added": "المقاطع المضافة: {added}.{suffix}",
-
   "error.save_folder": "تعذّر إنشاء المجلد: {error}",
   "error.invalid_image_size": "حجم صورة غير صالح",
   "error.save_png": "تعذّر حفظ PNG: {error}",
@@ -195,7 +185,6 @@
   "error.start_stream_failed": "تعذّر بدء التدفق الصوتي: {error}",
   "error.no_loudness_data": "لا توجد بيانات صوتية لتحليل الجهارة",
   "error.no_analysis_file": "المقطع لا يحتوي على ملف للتحليل",
-
   "now_playing.overline": "قيد التشغيل الآن",
   "now_playing.playing": "قيد التشغيل",
   "now_playing.paused": "متوقف مؤقتًا",
@@ -218,7 +207,6 @@
   "now_playing.shortcuts_hint": "Space — إيقاف مؤقت   ·   ← → — ±5 ثوانٍ   ·   M — الصوت   ·   F — المفضلة",
   "now_playing.empty_title": "لا شيء قيد التشغيل",
   "now_playing.empty_hint": "أضف مجلد موسيقى عبر منتقي الملفات — وسيظهر في مكتبتك",
-
   "signal.title": "مسار الصوت",
   "signal.badge_dsd_dop": "DSD · DOP",
   "signal.badge_dsd_pcm": "DSD → PCM",
@@ -240,7 +228,6 @@
   "signal.footer_eq": "يعدّل المعادل الإشارة ({source} → {output}). عطّله للإخراج المباشر.",
   "signal.footer_preserved": "تم الحفاظ على معدل العينات: {source} → {output}. يُعدَّل مستوى الصوت بعد التحويل من رقمي إلى تماثلي.",
   "signal.footer_demo_suffix": " وضع تجريبي: جهاز الإخراج غير متاح.",
-
   "library.stat_tracks": "المقاطع",
   "library.stat_albums": "الألبومات",
   "library.stat_artists": "الفنانون",
@@ -249,15 +236,12 @@
   "library.all_albums": "كل الألبومات",
   "library.tracks": "المقاطع",
   "library.all_tracks": "كل المقاطع",
-
   "albums.count": "الألبومات: {albums} · الفنانون: {artists}",
   "albums.empty_title": "لم يُعثر على ألبومات",
   "albums.empty_hint": "غيّر استعلام البحث أو أضف موسيقى إلى مكتبتك",
-
   "artists.empty_title": "لم يُعثر على فنانين",
   "artists.empty_hint": "جرّب استعلامًا مختلفًا",
   "artists.meta": "المقاطع: {tracks} · الألبومات: {albums}",
-
   "tracks.filter_all": "الكل",
   "tracks.filter_hires": "Hi-Res",
   "tracks.filter_lossless": "بلا فقد",
@@ -273,11 +257,9 @@
   "track_table.format": "الصيغة",
   "track_table.quality": "الجودة",
   "track_table.time": "المدة",
-
   "favorites.count": "المقاطع المفضلة: {count}",
   "favorites.empty_title": "لا مفضلة بعد",
   "favorites.empty_hint": "اضغط على القلب في أي مقطع أو في المشغّل — وسيظهر هنا",
-
   "folders.stats": "المجلدات: {folders} · الملفات الصوتية: {files} · شجرة المجلدات والملفات",
   "folders.empty_title": "لا مجلدات موسيقى بعد",
   "folders.empty_hint": "اختر مجلدات في منتقي الملفات — وستُحفظ في مكتبتك وتظهر هنا كشجرة مجلدات وملفات",
@@ -289,7 +271,6 @@
   "folder.note": "بعد آخر مقطع في هذا المجلد، ينتقل المشغّل تلقائيًا إلى المجلد التالي. لا تؤثر البيانات الوصفية التي تحتوي على حروف سيريلية أو CJK على قائمة الانتظار.",
   "folder.empty_title": "لا مقاطع في هذا المجلد",
   "folder.empty_hint": "أضف موسيقى أو اختر مجلدًا آخر",
-
   "playlists.count": "قوائم تشغيل تناسب مزاجك: {count}",
   "playlists.cover_label": "SHOAL · مختارات",
   "playlists.smart_section": "اختيارات ذكية حسب البيانات الوصفية",
@@ -312,7 +293,6 @@
   "smart.artist_description": "اختيار ذكي حسب البيانات الوصفية للفنان",
   "smart.genre_title": "النوع · {key}",
   "smart.genre_description": "اختيار ذكي حسب البيانات الوصفية للنوع",
-
   "audio.tab.output": "الإخراج",
   "audio.tab.equalizer": "المعادل",
   "audio.tab.volume": "مستوى الصوت",
@@ -335,7 +315,6 @@
   "audio.clip_ok": "القصّ سليم",
   "audio.clip_reset": "تصفير القصّ ↺",
   "audio.clip_off": "القصّ متوقف",
-
   "audio.output.title": "جهاز الإخراج",
   "audio.output.subtitle": "قائمة الأجهزة الكاملة · المسار الأصلي",
   "audio.output.native_badge": "أصلي",
@@ -369,7 +348,6 @@
   "audio.output.dop_policy_caption": "سياسة DoP ↔ DSP",
   "audio.output.dop_policy_auto": "تلقائي: DSP → DSD→PCM",
   "audio.output.dop_policy_pure": "وضع DoP الخالص فقط",
-
   "audio.eq.title": "المعادل",
   "audio.eq.subtitle": "معادل رسومي 15 نطاقًا + PEQ بارامتري · محرك مشترك، تراكب",
   "audio.eq.graphic_title": "معادل رسومي · 15 نطاقًا",
@@ -413,7 +391,6 @@
   "audio.peq.channel_both": "L+R",
   "audio.peq.channel_left": "L",
   "audio.peq.channel_right": "R",
-
   "audio.volume.title": "مستوى الصوت",
   "audio.volume.subtitle": "مقياس ديسيبل · حماية · تعويض الجهارة",
   "audio.volume.mode_caption": "وضع مستوى الصوت",
@@ -445,7 +422,6 @@
   "audio.volume.current_measured": "المقطع الحالي: {lufs} LUFS · الذروة {peak} dBFS",
   "audio.volume.current_unmeasured": "لم يُحلَّل المقطع الحالي بعد",
   "audio.volume.gain_suffix": " · الكسب {gain} ديسيبل",
-
   "audio.processing.title": "سلسلة DSP",
   "audio.processing.subtitle": "ترتيب المعالجة وأسباب التجاوز",
   "audio.processing.row_output": "صيغة الإخراج",
@@ -480,7 +456,6 @@
   "audio.processing.clipping_detected": "حدث قصّ",
   "audio.processing.clipping_none": "لم يُكتشف قصّ",
   "audio.processing.state_off": "معطّل",
-
   "audio.channel.title": "القناة والقطبية",
   "audio.channel.subtitle": "التوازن، الدمج الأحادي، عكس طور L/R",
   "audio.channel.balance": "توازن L/R",
@@ -490,7 +465,6 @@
   "audio.channel.invert_l_subtitle": "عكس قطبية القناة اليسرى",
   "audio.channel.invert_r_title": "عكس R",
   "audio.channel.invert_r_subtitle": "عكس قطبية القناة اليمنى",
-
   "audio.crossfeed.title": "التغذية المتقاطعة لسماعات الرأس",
   "audio.crossfeed.subtitle": "تأخير قصير ومرشح تمرير منخفض للقناة المقابلة",
   "audio.crossfeed.enable_title": "تفعيل التغذية المتقاطعة",
@@ -501,13 +475,11 @@
   "audio.crossfeed.preset_standard_plus": "قياسي +",
   "audio.crossfeed.preset_pronounced": "واضح",
   "audio.crossfeed.preset_pronounced_plus": "واضح +",
-
   "audio.room.title": "الالتفاف / تصحيح الغرفة",
   "audio.room.subtitle": "محجوز للاستخدام المستقبلي · الوحدة قادمة لاحقًا",
   "audio.room.body": "سيظهر هنا تحميل استجابة النبضة (WAV/CFG)، وتسوية كسب المرشح، وإعادة أخذ العينات تلقائيًا إلى معدل الإخراج.",
   "audio.room.load": "تحميل استجابة النبضة…",
   "audio.room.note": "الإعدادات محجوزة بالفعل في settings.json (audio.room) — يمكن تفعيل الوحدة في مراحل لاحقة دون ترحيل الملفات.",
-
   "cli.usage_title": "الاستخدام:",
   "cli.usage_open": "shoal                        فتح المشغّل",
   "cli.usage_screenshot": "shoal --screenshot FILE      عرض النافذة، وحفظ لقطة PNG والخروج",
@@ -524,5 +496,44 @@
   "playlists.system_hires_name": "مختارات Hi-Res",
   "playlists.system_hires_description": "المقاطع الأعلى من جودة CD فقط",
   "playlists.system_recent_name": "أُضيفت مؤخرًا",
-  "playlists.system_recent_description": "أحدث الألبومات والمقاطع"
+  "playlists.system_recent_description": "أحدث الألبومات والمقاطع",
+  "audio.output.buffer_title": "مخزن القراءة المسبقة",
+  "audio.output.buffer_subtitle": "ذاكرة للصوت المفكوك مسبقاً (50–500 ميجابايت)",
+  "audio.output.buffer_caption": "حجم المخزن",
+  "audio.output.buffer_mb": "{mb} م.ب",
+  "scanner.scan_button": "Scan",
+  "scanner.scanning": "Scanning…",
+  "scanner.details_title": "Interface capabilities",
+  "scanner.no_report": "Press “Scan” to read hardware capabilities",
+  "scanner.driver": "Driver: {value}",
+  "scanner.bus": "Bus: {value}",
+  "scanner.pcm": "PCM: {value}",
+  "scanner.native_dsd": "Native DSD: {value}",
+  "scanner.dop": "DoP: {value}",
+  "scanner.route": "Route: {value}",
+  "scanner.confidence": "Probe: {value}",
+  "scanner.warnings": "Warnings: {value}",
+  "scanner.route_direct": "direct hardware",
+  "scanner.route_exclusive": "exclusive",
+  "scanner.route_mixer": "via mixer (caps hidden)",
+  "scanner.route_asio": "ASIO bypass WASAPI",
+  "scanner.route_unknown": "unknown",
+  "scanner.confidence_exact": "exact probe",
+  "scanner.confidence_driver": "driver reported",
+  "scanner.confidence_mixer": "via mixer",
+  "scanner.confidence_unavailable": "unavailable",
+  "scanner.bus_usb": "USB",
+  "scanner.bus_pci": "PCI",
+  "scanner.bus_hdmi": "HDMI",
+  "scanner.bus_builtin": "built-in",
+  "scanner.bus_bluetooth": "Bluetooth",
+  "scanner.bus_virtual": "virtual",
+  "scanner.bus_network": "network",
+  "scanner.bus_unknown": "unknown",
+  "scanner.unknown_value": "not determined",
+  "scanner.pcm_bits": "{bits} bit",
+  "scanner.pcm_bits_range": "{min}–{max} bit",
+  "scanner.no": "none",
+  "scanner.devices_count": "Devices: {count}",
+  "scanner.updated_secs": "updated {secs} s ago"
 }

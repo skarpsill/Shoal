@@ -26,8 +26,8 @@ use egui::{
 
 use crate::art::{paint_cover, paint_icon, paint_logo, Icon};
 use crate::audio::{
-    analyze_track, leveling_gain_db, list_output_devices, AudioEngine, AudioSettings, DsdMode,
-    DsdPcmRatio, LoudnessResult, OutputDevice,
+    analyze_track, leveling_gain_db, list_output_devices, AudioEngine, AudioInterfaceReport,
+    AudioSettings, DsdMode, DsdPcmRatio, InterfaceScanReport, LoudnessResult, OutputDevice,
 };
 use crate::model::{
     expand_tilde, Library, LibraryStats, ScanProgress, ScanReport, SmartPlaylist, Track,
@@ -259,6 +259,11 @@ pub struct ShoalApp {
     scan_progress: Arc<ScanProgress>,
     scan_started: Instant,
     pub(crate) scan_label: String,
+    pub(crate) interface_reports: Vec<AudioInterfaceReport>,
+    pub(crate) interface_scanning: bool,
+    interface_scan_rx: Option<Receiver<InterfaceScanReport>>,
+    pub(crate) interface_scan_error: Option<String>,
+    pub(crate) interface_scan_at: Option<Instant>,
     pub(crate) toast: Option<Toast>,
 
     // Screenshot mode
@@ -546,6 +551,11 @@ impl ShoalApp {
             scan_progress: Arc::new(ScanProgress::new()),
             scan_started: Instant::now(),
             scan_label: String::new(),
+            interface_reports: Vec::new(),
+            interface_scanning: false,
+            interface_scan_rx: None,
+            interface_scan_error: None,
+            interface_scan_at: None,
             toast: None,
             screenshot_mode,
             screenshot_path,
@@ -1121,6 +1131,7 @@ impl eframe::App for ShoalApp {
         self.poll_asio(&ctx);
         self.handle_dropped(&ctx);
         self.poll_scan();
+        self.poll_interface_scan();
         self.poll_playback(&ctx);
         if !self.screenshot_mode && self.last_session_save.elapsed() >= Duration::from_secs(5) {
             self.last_session_save = Instant::now();
@@ -1281,7 +1292,12 @@ impl eframe::App for ShoalApp {
         self.draw_drop_overlay(&ctx);
         self.handle_screenshot(&ctx);
 
-        if self.is_playing || self.scanning || self.add_modal_open || self.analysis_running {
+        if self.is_playing
+            || self.scanning
+            || self.interface_scanning
+            || self.add_modal_open
+            || self.analysis_running
+        {
             ctx.request_repaint_after(Duration::from_millis(16));
         }
     }

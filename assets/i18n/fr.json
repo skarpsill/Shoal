@@ -1,7 +1,6 @@
 {
   "app.window_title": "Shoal — Lecteur Hi-Fi",
   "brand.tagline": "LECTEUR HI-RES",
-
   "view.now_playing.title": "Lecture en cours",
   "view.now_playing.subtitle": "Lecteur et chaîne audio",
   "view.library.title": "Bibliothèque",
@@ -61,7 +60,6 @@
   "audio.unavailable": "Indisponible",
   "audio.shared_fallback": "Mode partagé WASAPI activé sur le même appareil.",
   "nav.audio_path": "Chaîne audio",
-
   "common.cancel": "Annuler",
   "common.close": "Fermer",
   "common.on": "Marche",
@@ -80,7 +78,6 @@
   "common.unknown_genre": "Sans genre",
   "common.dop_24bit": "DoP 24 bits",
   "search.placeholder": "Rechercher dans la bibliothèque",
-
   "units.khz": "{value} kHz",
   "units.mhz": "{value} MHz",
   "units.kbps": "{value} kbit/s",
@@ -96,7 +93,6 @@
   "units.db_zero_short": "0 dB",
   "units.db_neg_inf": "−∞ dB",
   "units.db_off": "désactivé",
-
   "sidebar.section_library": "BIBLIOTHÈQUE",
   "sidebar.section_sound": "SON",
   "sidebar.collection_quality": "QUALITÉ DE LA COLLECTION",
@@ -105,7 +101,6 @@
   "sidebar.hires_legend": "Hi-Res {count}",
   "sidebar.other_legend": "CD / autres {count}",
   "sidebar.sound_output": "SORTIE AUDIO",
-
   "topbar.add_music": "Ajouter de la musique",
   "topbar.scanning": "Analyse…",
   "topbar.scan_progress": "{percent}% · {processed} / {total}",
@@ -116,13 +111,11 @@
   "topbar.collection_subtitle": "{collection} · Pistes : {tracks} · Hi-Res : {hires}",
   "topbar.demo_collection": "Collection de démonstration",
   "topbar.local_collection": "Collection locale",
-
   "queue.title": "File d'attente",
   "queue.position": "{active} sur {total} · suivante dans la liste",
   "queue.shuffle_tooltip": "Mélanger la file d'attente",
   "queue.empty_title": "La file d'attente est vide",
   "queue.empty_hint": "Lancez une piste depuis votre bibliothèque",
-
   "transport.nothing_playing": "Aucune lecture",
   "transport.mute_tooltip": "Sourdine · M",
   "transport.shuffle_tooltip": "Lecture aléatoire",
@@ -131,7 +124,6 @@
   "transport.repeat_tooltip": "Répéter",
   "play_button.pause_tooltip": "Pause · Espace",
   "play_button.play_tooltip": "Lecture · Espace",
-
   "modal.title": "Ajouter de la musique",
   "modal.subtitle": "Un dossier local ou un fichier audio",
   "modal.library_folders": "DOSSIERS DE LA BIBLIOTHÈQUE",
@@ -151,7 +143,6 @@
   "dialog.choose_folders_title": "Choisir des dossiers pour la bibliothèque",
   "drop.added_files": "Fichiers ajoutés",
   "drop.objects": "Objets : {count}",
-
   "toast.library_save_failed": "Impossible d'enregistrer la bibliothèque : {error}",
   "toast.settings_save_failed": "Impossible d'enregistrer les paramètres : {error}",
   "toast.r128_all_analyzed": "Toutes les pistes avec fichiers ont déjà été analysées pour R128.",
@@ -175,7 +166,6 @@
   "import.demo_replaced": "Pistes importées : {added}. Collection de démonstration masquée.{suffix}",
   "import.no_new": "Aucune nouvelle piste trouvée — ces fichiers sont déjà dans votre bibliothèque.",
   "import.added": "Pistes ajoutées : {added}.{suffix}",
-
   "error.save_folder": "impossible de créer le dossier : {error}",
   "error.invalid_image_size": "taille d'image non valide",
   "error.save_png": "impossible d'enregistrer le PNG : {error}",
@@ -195,7 +185,6 @@
   "error.start_stream_failed": "Impossible de démarrer le flux audio : {error}",
   "error.no_loudness_data": "aucune donnée audio pour l'analyse de la sonie",
   "error.no_analysis_file": "la piste n'a pas de fichier à analyser",
-
   "now_playing.overline": "LECTURE EN COURS",
   "now_playing.playing": "LECTURE",
   "now_playing.paused": "EN PAUSE",
@@ -218,7 +207,6 @@
   "now_playing.shortcuts_hint": "Espace — pause   ·   ← → — ±5 s   ·   M — son   ·   F — favori",
   "now_playing.empty_title": "Aucune lecture",
   "now_playing.empty_hint": "Ajoutez un dossier de musique via le sélecteur de fichiers — il apparaîtra dans votre bibliothèque",
-
   "signal.title": "CHAÎNE AUDIO",
   "signal.badge_dsd_dop": "DSD · DOP",
   "signal.badge_dsd_pcm": "DSD → PCM",
@@ -240,7 +228,6 @@
   "signal.footer_eq": "L'égaliseur modifie le signal ({source} → {output}). Désactivez-le pour une sortie directe.",
   "signal.footer_preserved": "Fréquence d'échantillonnage préservée : {source} → {output}. Le volume est ajusté après la conversion numérique-analogique.",
   "signal.footer_demo_suffix": " Mode démo : périphérique de sortie indisponible.",
-
   "library.stat_tracks": "PISTES",
   "library.stat_albums": "ALBUMS",
   "library.stat_artists": "ARTISTES",
@@ -249,15 +236,12 @@
   "library.all_albums": "Tous les albums",
   "library.tracks": "Pistes",
   "library.all_tracks": "Toutes les pistes",
-
   "albums.count": "Albums : {albums} · Artistes : {artists}",
   "albums.empty_title": "Aucun album trouvé",
   "albums.empty_hint": "Modifiez votre recherche ou ajoutez de la musique à votre bibliothèque",
-
   "artists.empty_title": "Aucun artiste trouvé",
   "artists.empty_hint": "Essayez une autre recherche",
   "artists.meta": "Pistes : {tracks} · Albums : {albums}",
-
   "tracks.filter_all": "Tout",
   "tracks.filter_hires": "Hi-Res",
   "tracks.filter_lossless": "Sans perte",
@@ -273,11 +257,9 @@
   "track_table.format": "FORMAT",
   "track_table.quality": "QUALITÉ",
   "track_table.time": "DURÉE",
-
   "favorites.count": "Pistes favorites : {count}",
   "favorites.empty_title": "Aucun favori pour l'instant",
   "favorites.empty_hint": "Appuyez sur le cœur d'une piste ou dans le lecteur — elle apparaîtra ici",
-
   "folders.stats": "Dossiers : {folders} · Fichiers audio : {files} · Arborescence des dossiers et fichiers",
   "folders.empty_title": "Aucun dossier de musique pour l'instant",
   "folders.empty_hint": "Choisissez des dossiers dans le sélecteur de fichiers — ils seront enregistrés dans votre bibliothèque et affichés ici sous forme d'arborescence",
@@ -289,7 +271,6 @@
   "folder.note": "Après la dernière piste de ce dossier, le lecteur passe automatiquement au dossier suivant. Les métadonnées avec des caractères cyrilliques ou CJK n'affectent pas la file d'attente.",
   "folder.empty_title": "Aucune piste dans ce dossier",
   "folder.empty_hint": "Ajoutez de la musique ou choisissez un autre dossier",
-
   "playlists.count": "Playlists selon votre humeur : {count}",
   "playlists.cover_label": "SHOAL · sélection",
   "playlists.smart_section": "Sélections intelligentes par métadonnées",
@@ -312,7 +293,6 @@
   "smart.artist_description": "Sélection intelligente par métadonnées d'artiste",
   "smart.genre_title": "Genre · {key}",
   "smart.genre_description": "Sélection intelligente par métadonnées de genre",
-
   "audio.tab.output": "Sortie",
   "audio.tab.equalizer": "Égaliseur",
   "audio.tab.volume": "Volume",
@@ -335,7 +315,6 @@
   "audio.clip_ok": "CLIP OK",
   "audio.clip_reset": "CLIP ↺",
   "audio.clip_off": "CLIP OFF",
-
   "audio.output.title": "Périphérique de sortie",
   "audio.output.subtitle": "Liste complète des périphériques · chemin natif",
   "audio.output.native_badge": "NATIF",
@@ -369,7 +348,6 @@
   "audio.output.dop_policy_caption": "POLITIQUE DoP ↔ DSP",
   "audio.output.dop_policy_auto": "Auto : DSP → DSD→PCM",
   "audio.output.dop_policy_pure": "DoP pur uniquement",
-
   "audio.eq.title": "Égaliseur",
   "audio.eq.subtitle": "Graphique 15 bandes + PEQ paramétrique · moteur partagé, superposition",
   "audio.eq.graphic_title": "Égaliseur graphique · 15 bandes",
@@ -413,7 +391,6 @@
   "audio.peq.channel_both": "L+R",
   "audio.peq.channel_left": "L",
   "audio.peq.channel_right": "R",
-
   "audio.volume.title": "Volume",
   "audio.volume.subtitle": "Échelle en dB · protection · compensation loudness",
   "audio.volume.mode_caption": "MODE DE VOLUME",
@@ -445,7 +422,6 @@
   "audio.volume.current_measured": "Piste actuelle : {lufs} LUFS · crête {peak} dBFS",
   "audio.volume.current_unmeasured": "La piste actuelle n'a pas encore été analysée",
   "audio.volume.gain_suffix": " · gain {gain} dB",
-
   "audio.processing.title": "Chaîne DSP",
   "audio.processing.subtitle": "Ordre de traitement et raisons de contournement",
   "audio.processing.row_output": "Format de sortie",
@@ -480,7 +456,6 @@
   "audio.processing.clipping_detected": "Écrêtage détecté",
   "audio.processing.clipping_none": "Aucun écrêtage détecté",
   "audio.processing.state_off": "Désactivé",
-
   "audio.channel.title": "Canaux et polarité",
   "audio.channel.subtitle": "Balance, somme mono, inversion de phase gauche/droite",
   "audio.channel.balance": "Balance gauche/droite",
@@ -490,7 +465,6 @@
   "audio.channel.invert_l_subtitle": "Inverse la polarité du canal gauche",
   "audio.channel.invert_r_title": "Inverser droite",
   "audio.channel.invert_r_subtitle": "Inverse la polarité du canal droit",
-
   "audio.crossfeed.title": "Crossfeed casque",
   "audio.crossfeed.subtitle": "Court délai et filtre passe-bas pour le canal opposé",
   "audio.crossfeed.enable_title": "Activer le crossfeed",
@@ -501,13 +475,11 @@
   "audio.crossfeed.preset_standard_plus": "Standard +",
   "audio.crossfeed.preset_pronounced": "Marqué",
   "audio.crossfeed.preset_pronounced_plus": "Marqué +",
-
   "audio.room.title": "Convolution / Correction de pièce",
   "audio.room.subtitle": "Réservé pour une utilisation future · module à venir",
   "audio.room.body": "Le chargement des réponses impulsionnelles (WAV/CFG), la normalisation du gain des filtres et le rééchantillonnage automatique vers la fréquence de sortie apparaîtront ici.",
   "audio.room.load": "Charger une réponse impulsionnelle…",
   "audio.room.note": "Les paramètres sont déjà réservés dans settings.json (audio.room) — le module pourra être activé dans les prochaines versions sans migration de fichier.",
-
   "cli.usage_title": "Utilisation :",
   "cli.usage_open": "shoal                        ouvre le lecteur",
   "cli.usage_screenshot": "shoal --screenshot FILE      rend la fenêtre, enregistre une capture PNG et quitte",
@@ -524,5 +496,44 @@
   "playlists.system_hires_name": "Sélection Hi-Res",
   "playlists.system_hires_description": "Uniquement les pistes de qualité supérieure au CD",
   "playlists.system_recent_name": "Ajouts récents",
-  "playlists.system_recent_description": "Albums et pistes les plus récents"
+  "playlists.system_recent_description": "Albums et pistes les plus récents",
+  "audio.output.buffer_title": "Tampon de lecture anticipée",
+  "audio.output.buffer_subtitle": "Mémoire réservée à l’audio décodé en avance (50–500 Mo)",
+  "audio.output.buffer_caption": "TAILLE DU TAMPON",
+  "audio.output.buffer_mb": "{mb} Mo",
+  "scanner.scan_button": "Scan",
+  "scanner.scanning": "Scanning…",
+  "scanner.details_title": "Interface capabilities",
+  "scanner.no_report": "Press “Scan” to read hardware capabilities",
+  "scanner.driver": "Driver: {value}",
+  "scanner.bus": "Bus: {value}",
+  "scanner.pcm": "PCM: {value}",
+  "scanner.native_dsd": "Native DSD: {value}",
+  "scanner.dop": "DoP: {value}",
+  "scanner.route": "Route: {value}",
+  "scanner.confidence": "Probe: {value}",
+  "scanner.warnings": "Warnings: {value}",
+  "scanner.route_direct": "direct hardware",
+  "scanner.route_exclusive": "exclusive",
+  "scanner.route_mixer": "via mixer (caps hidden)",
+  "scanner.route_asio": "ASIO bypass WASAPI",
+  "scanner.route_unknown": "unknown",
+  "scanner.confidence_exact": "exact probe",
+  "scanner.confidence_driver": "driver reported",
+  "scanner.confidence_mixer": "via mixer",
+  "scanner.confidence_unavailable": "unavailable",
+  "scanner.bus_usb": "USB",
+  "scanner.bus_pci": "PCI",
+  "scanner.bus_hdmi": "HDMI",
+  "scanner.bus_builtin": "built-in",
+  "scanner.bus_bluetooth": "Bluetooth",
+  "scanner.bus_virtual": "virtual",
+  "scanner.bus_network": "network",
+  "scanner.bus_unknown": "unknown",
+  "scanner.unknown_value": "not determined",
+  "scanner.pcm_bits": "{bits} bit",
+  "scanner.pcm_bits_range": "{min}–{max} bit",
+  "scanner.no": "none",
+  "scanner.devices_count": "Devices: {count}",
+  "scanner.updated_secs": "updated {secs} s ago"
 }

@@ -129,6 +129,115 @@ impl OutputPath {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DsdRate {
+    Dsd64,
+    Dsd128,
+    Dsd256,
+    Dsd512,
+    Dsd1024,
+}
+
+impl DsdRate {
+    pub fn native_hz(self) -> u32 {
+        match self {
+            Self::Dsd64 => 2_822_400,
+            Self::Dsd128 => 5_644_800,
+            Self::Dsd256 => 11_289_600,
+            Self::Dsd512 => 22_579_200,
+            Self::Dsd1024 => 45_158_400,
+        }
+    }
+    pub fn from_native_hz(hz: u32) -> Option<Self> {
+        match hz {
+            2_822_400 => Some(Self::Dsd64),
+            5_644_800 => Some(Self::Dsd128),
+            11_289_600 => Some(Self::Dsd256),
+            22_579_200 => Some(Self::Dsd512),
+            45_158_400 => Some(Self::Dsd1024),
+            _ => None,
+        }
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Dsd64 => "DSD64",
+            Self::Dsd128 => "DSD128",
+            Self::Dsd256 => "DSD256",
+            Self::Dsd512 => "DSD512",
+            Self::Dsd1024 => "DSD1024",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ProbeConfidence {
+    Exact,
+    DriverReported,
+    ViaMixer,
+    Unavailable,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Transport {
+    Usb,
+    Pci,
+    Hdmi,
+    BuiltIn,
+    Bluetooth,
+    Virtual,
+    Network,
+    Unknown,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PcmFormatInfo {
+    pub bits: u8,
+    pub float: bool,
+    pub packed_24: bool,
+    pub channels: Vec<u16>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PcmCapabilities {
+    pub formats: Vec<PcmFormatInfo>,
+    pub min_bits: u8,
+    pub max_bits: u8,
+    pub min_rate: u32,
+    pub max_rate: u32,
+    pub rates: Vec<u32>,
+    pub channels_min: u8,
+    pub channels_max: u8,
+    pub float_supported: bool,
+}
+
+impl PcmCapabilities {
+    pub fn has_data(&self) -> bool {
+        self.max_bits > 0 || self.max_rate > 0 || !self.formats.is_empty()
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DsdCapabilities {
+    pub native: Vec<DsdRate>,
+    pub dop_rates: Vec<u32>,
+    pub note: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct AudioInterfaceReport {
+    pub handle: String,
+    pub name: String,
+    pub path: OutputPath,
+    pub driver: Option<String>,
+    pub transport: Transport,
+    pub confidence: ProbeConfidence,
+    pub pcm: PcmCapabilities,
+    pub dsd: DsdCapabilities,
+    pub warnings: Vec<String>,
+    pub scanned_at: std::time::Instant,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct OutputDevice {
     pub raw_name: String,

@@ -1,7 +1,6 @@
 {
   "app.window_title": "Shoal — Hi-Fi 播放器",
   "brand.tagline": "HI-RES 播放器",
-
   "view.now_playing.title": "正在播放",
   "view.now_playing.subtitle": "播放器与音频路径",
   "view.library.title": "曲库",
@@ -61,7 +60,6 @@
   "audio.unavailable": "不可用",
   "audio.shared_fallback": "已在同一设备上切换至 WASAPI 共享模式。",
   "nav.audio_path": "音频路径",
-
   "common.cancel": "取消",
   "common.close": "关闭",
   "common.on": "开",
@@ -80,7 +78,6 @@
   "common.unknown_genre": "无流派",
   "common.dop_24bit": "DoP 24 位",
   "search.placeholder": "搜索曲库",
-
   "units.khz": "{value} kHz",
   "units.mhz": "{value} MHz",
   "units.kbps": "{value} kbps",
@@ -96,7 +93,6 @@
   "units.db_zero_short": "0 dB",
   "units.db_neg_inf": "−∞ dB",
   "units.db_off": "关闭",
-
   "sidebar.section_library": "曲库",
   "sidebar.section_sound": "声音",
   "sidebar.collection_quality": "曲库品质",
@@ -105,7 +101,6 @@
   "sidebar.hires_legend": "Hi-Res {count}",
   "sidebar.other_legend": "CD / 其他 {count}",
   "sidebar.sound_output": "声音输出",
-
   "topbar.add_music": "添加音乐",
   "topbar.scanning": "正在扫描…",
   "topbar.scan_progress": "{percent}% · {processed} / {total}",
@@ -116,13 +111,11 @@
   "topbar.collection_subtitle": "{collection} · 曲目：{tracks} · Hi-Res：{hires}",
   "topbar.demo_collection": "演示曲库",
   "topbar.local_collection": "本地曲库",
-
   "queue.title": "队列",
   "queue.position": "第 {active} 首 / 共 {total} 首 · 下一首按列表",
   "queue.shuffle_tooltip": "随机播放队列",
   "queue.empty_title": "队列为空",
   "queue.empty_hint": "从曲库中开始播放任意曲目",
-
   "transport.nothing_playing": "没有正在播放的曲目",
   "transport.mute_tooltip": "静音 · M",
   "transport.shuffle_tooltip": "随机播放",
@@ -131,7 +124,6 @@
   "transport.repeat_tooltip": "循环播放",
   "play_button.pause_tooltip": "暂停 · 空格",
   "play_button.play_tooltip": "播放 · 空格",
-
   "modal.title": "添加音乐",
   "modal.subtitle": "本地文件夹或单个音频文件",
   "modal.library_folders": "曲库文件夹",
@@ -151,7 +143,6 @@
   "dialog.choose_folders_title": "为曲库选择文件夹",
   "drop.added_files": "已添加文件",
   "drop.objects": "对象：{count}",
-
   "toast.library_save_failed": "无法保存曲库：{error}",
   "toast.settings_save_failed": "无法保存设置：{error}",
   "toast.r128_all_analyzed": "所有包含文件的曲目均已完成 R128 分析。",
@@ -175,7 +166,6 @@
   "import.demo_replaced": "已导入曲目：{added}。演示曲库已隐藏。{suffix}",
   "import.no_new": "未找到新曲目——这些文件已在曲库中。",
   "import.added": "已添加曲目：{added}。{suffix}",
-
   "error.save_folder": "无法创建文件夹：{error}",
   "error.invalid_image_size": "图像尺寸无效",
   "error.save_png": "无法保存 PNG：{error}",
@@ -195,7 +185,6 @@
   "error.start_stream_failed": "无法启动音频流：{error}",
   "error.no_loudness_data": "没有可用于响度分析的音频数据",
   "error.no_analysis_file": "曲目没有可供分析的文件",
-
   "now_playing.overline": "正在播放",
   "now_playing.playing": "播放中",
   "now_playing.paused": "已暂停",
@@ -218,7 +207,6 @@
   "now_playing.shortcuts_hint": "空格 — 暂停   ·   ← → — ±5 秒   ·   M — 声音   ·   F — 收藏",
   "now_playing.empty_title": "没有正在播放的曲目",
   "now_playing.empty_hint": "通过文件选择器添加音乐文件夹——它会出现在曲库中",
-
   "signal.title": "音频路径",
   "signal.badge_dsd_dop": "DSD · DOP",
   "signal.badge_dsd_pcm": "DSD → PCM",
@@ -240,7 +228,6 @@
   "signal.footer_eq": "均衡器会改变信号（{source} → {output}）。如需直通输出，请将其关闭。",
   "signal.footer_preserved": "采样率已保持：{source} → {output}。音量在数模转换之后调节。",
   "signal.footer_demo_suffix": " 演示模式：输出设备不可用。",
-
   "library.stat_tracks": "曲目",
   "library.stat_albums": "专辑",
   "library.stat_artists": "艺术家",
@@ -249,15 +236,12 @@
   "library.all_albums": "全部专辑",
   "library.tracks": "曲目",
   "library.all_tracks": "全部曲目",
-
   "albums.count": "专辑：{albums} · 艺术家：{artists}",
   "albums.empty_title": "未找到专辑",
   "albums.empty_hint": "更改查询条件或向曲库添加音乐",
-
   "artists.empty_title": "未找到艺术家",
   "artists.empty_hint": "请尝试其他查询",
   "artists.meta": "曲目：{tracks} · 专辑：{albums}",
-
   "tracks.filter_all": "全部",
   "tracks.filter_hires": "Hi-Res",
   "tracks.filter_lossless": "无损",
@@ -273,11 +257,9 @@
   "track_table.format": "格式",
   "track_table.quality": "品质",
   "track_table.time": "时长",
-
   "favorites.count": "收藏曲目：{count}",
   "favorites.empty_title": "还没有收藏",
   "favorites.empty_hint": "点击曲目或播放器中的爱心——它会出现在这里",
-
   "folders.stats": "文件夹：{folders} · 音频文件：{files} · 文件夹与文件树",
   "folders.empty_title": "还没有音乐文件夹",
   "folders.empty_hint": "在文件选择器中选择文件夹——它们将保存到曲库，并在此显示为文件夹与文件树",
@@ -289,7 +271,6 @@
   "folder.note": "播放完此文件夹中的最后一首曲目后，播放器会自动继续到下一个文件夹。含西里尔字母或 CJK 字符的元数据不会影响队列。",
   "folder.empty_title": "此文件夹中没有曲目",
   "folder.empty_hint": "添加音乐或选择其他文件夹",
-
   "playlists.count": "为心情定制的播放列表：{count}",
   "playlists.cover_label": "SHOAL · 精选",
   "playlists.smart_section": "基于元数据的智能选集",
@@ -312,7 +293,6 @@
   "smart.artist_description": "基于艺术家元数据的智能选集",
   "smart.genre_title": "流派 · {key}",
   "smart.genre_description": "基于流派元数据的智能选集",
-
   "audio.tab.output": "输出",
   "audio.tab.equalizer": "均衡器",
   "audio.tab.volume": "音量",
@@ -335,7 +315,6 @@
   "audio.clip_ok": "未削波",
   "audio.clip_reset": "削波 ↺",
   "audio.clip_off": "削波保护关",
-
   "audio.output.title": "输出设备",
   "audio.output.subtitle": "完整设备列表 · 原生路径",
   "audio.output.native_badge": "原生",
@@ -369,7 +348,6 @@
   "audio.output.dop_policy_caption": "DoP ↔ DSP 策略",
   "audio.output.dop_policy_auto": "自动：DSP → DSD→PCM",
   "audio.output.dop_policy_pure": "仅纯 DoP",
-
   "audio.eq.title": "均衡器",
   "audio.eq.subtitle": "图形 15 段 + 参量 PEQ · 共享引擎，叠加生效",
   "audio.eq.graphic_title": "图形 EQ · 15 段",
@@ -413,7 +391,6 @@
   "audio.peq.channel_both": "L+R",
   "audio.peq.channel_left": "L",
   "audio.peq.channel_right": "R",
-
   "audio.volume.title": "音量",
   "audio.volume.subtitle": "dB 刻度 · 保护 · 响度补偿",
   "audio.volume.mode_caption": "音量模式",
@@ -445,7 +422,6 @@
   "audio.volume.current_measured": "当前曲目：{lufs} LUFS · 峰值 {peak} dBFS",
   "audio.volume.current_unmeasured": "当前曲目尚未分析",
   "audio.volume.gain_suffix": " · 增益 {gain} dB",
-
   "audio.processing.title": "DSP 链",
   "audio.processing.subtitle": "处理顺序与旁路原因",
   "audio.processing.row_output": "输出格式",
@@ -480,7 +456,6 @@
   "audio.processing.clipping_detected": "检测到削波",
   "audio.processing.clipping_none": "未检测到削波",
   "audio.processing.state_off": "已禁用",
-
   "audio.channel.title": "声道与极性",
   "audio.channel.subtitle": "平衡、单声道混合、L/R 相位反转",
   "audio.channel.balance": "L/R 平衡",
@@ -490,7 +465,6 @@
   "audio.channel.invert_l_subtitle": "反转左声道极性",
   "audio.channel.invert_r_title": "反转 R",
   "audio.channel.invert_r_subtitle": "反转右声道极性",
-
   "audio.crossfeed.title": "耳机交叉馈送",
   "audio.crossfeed.subtitle": "对侧声道短延迟与低通滤波",
   "audio.crossfeed.enable_title": "启用交叉馈送",
@@ -501,13 +475,11 @@
   "audio.crossfeed.preset_standard_plus": "标准 +",
   "audio.crossfeed.preset_pronounced": "明显",
   "audio.crossfeed.preset_pronounced_plus": "明显 +",
-
   "audio.room.title": "卷积 / 房间校正",
   "audio.room.subtitle": "预留给未来使用 · 模块稍后推出",
   "audio.room.body": "脉冲响应加载（WAV/CFG）、滤波器增益归一化及自动重采样到输出采样率将在此提供。",
   "audio.room.load": "加载脉冲响应…",
   "audio.room.note": "相关设置已在 settings.json（audio.room）中预留——后续阶段可直接启用该模块，无需迁移文件。",
-
   "cli.usage_title": "用法：",
   "cli.usage_open": "shoal                        打开播放器",
   "cli.usage_screenshot": "shoal --screenshot FILE      渲染窗口、保存 PNG 快照并退出",
@@ -524,5 +496,44 @@
   "playlists.system_hires_name": "Hi-Res 精选",
   "playlists.system_hires_description": "仅高于 CD 音质的曲目",
   "playlists.system_recent_name": "最近添加",
-  "playlists.system_recent_description": "最新添加的专辑和曲目"
+  "playlists.system_recent_description": "最新添加的专辑和曲目",
+  "audio.output.buffer_title": "预读缓冲区",
+  "audio.output.buffer_subtitle": "用于提前解码音频的内存（50–500 MB）",
+  "audio.output.buffer_caption": "缓冲区大小",
+  "audio.output.buffer_mb": "{mb} MB",
+  "scanner.scan_button": "Scan",
+  "scanner.scanning": "Scanning…",
+  "scanner.details_title": "Interface capabilities",
+  "scanner.no_report": "Press “Scan” to read hardware capabilities",
+  "scanner.driver": "Driver: {value}",
+  "scanner.bus": "Bus: {value}",
+  "scanner.pcm": "PCM: {value}",
+  "scanner.native_dsd": "Native DSD: {value}",
+  "scanner.dop": "DoP: {value}",
+  "scanner.route": "Route: {value}",
+  "scanner.confidence": "Probe: {value}",
+  "scanner.warnings": "Warnings: {value}",
+  "scanner.route_direct": "direct hardware",
+  "scanner.route_exclusive": "exclusive",
+  "scanner.route_mixer": "via mixer (caps hidden)",
+  "scanner.route_asio": "ASIO bypass WASAPI",
+  "scanner.route_unknown": "unknown",
+  "scanner.confidence_exact": "exact probe",
+  "scanner.confidence_driver": "driver reported",
+  "scanner.confidence_mixer": "via mixer",
+  "scanner.confidence_unavailable": "unavailable",
+  "scanner.bus_usb": "USB",
+  "scanner.bus_pci": "PCI",
+  "scanner.bus_hdmi": "HDMI",
+  "scanner.bus_builtin": "built-in",
+  "scanner.bus_bluetooth": "Bluetooth",
+  "scanner.bus_virtual": "virtual",
+  "scanner.bus_network": "network",
+  "scanner.bus_unknown": "unknown",
+  "scanner.unknown_value": "not determined",
+  "scanner.pcm_bits": "{bits} bit",
+  "scanner.pcm_bits_range": "{min}–{max} bit",
+  "scanner.no": "none",
+  "scanner.devices_count": "Devices: {count}",
+  "scanner.updated_secs": "updated {secs} s ago"
 }
