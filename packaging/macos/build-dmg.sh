@@ -22,8 +22,8 @@ for arch in aarch64 x86_64; do
     cargo build --release --locked --target "$arch-apple-darwin"
 done
 lipo -create target/{aarch64,x86_64}-apple-darwin/release/shoal -output "$exe"
-lipo -verify_arch arm64 x86_64 "$exe"
-lipo -archs "$exe"
+lipo "$exe" -verify_arch arm64 x86_64
+lipo "$exe" -archs
 sed "s/@VERSION@/$version/g" packaging/macos/Info.plist >"$app/Contents/Info.plist"
 plutil -lint "$app/Contents/Info.plist"
 for size in 16 32 128 256 512; do

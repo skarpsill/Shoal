@@ -8,6 +8,9 @@ trap 'rm -rf "$work"' EXIT
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml)
 arch=$(dpkg --print-architecture)
 packaging/linux/install.sh "$work/pkg/usr" "${1:-target/release/shoal}"
+# dpkg-shlibdeps can understate the glibc requirement of a foreign build.
+# Reject executables that cannot run against the packaging host's libraries.
+"$work/pkg/usr/bin/shoal" --help >/dev/null
 mkdir -p "$work"/{debian,pkg/DEBIAN}
 touch "$work/debian/control"
 deps=$(cd "$work" && dpkg-shlibdeps -O -e"pkg/usr/bin/shoal" | sed -n 's/^shlibs:Depends=//p')
