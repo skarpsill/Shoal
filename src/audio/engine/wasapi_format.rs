@@ -107,4 +107,23 @@ mod tests {
         Packed24.pack(&frames, &mut packed);
         assert_eq!(packed, [0x34, 0x12, 0x05, 0xCD, 0xAB, 0xFA]);
     }
+    #[test]
+    fn wasapi_dop_word_0005abcd_exact_bytes() {
+        let frame = 0x05AB_CD00i32; // left-justified 24-bit DoP word 0x0005ABCD
+        let mut valid = [0xEE; 4];
+        Valid24.pack(&[frame], &mut valid);
+        assert_eq!(valid, [0x00, 0xCD, 0xAB, 0x05]);
+        let mut packed = [0xEE; 3];
+        Packed24.pack(&[frame], &mut packed);
+        assert_eq!(packed, [0xCD, 0xAB, 0x05]);
+        // Pcm32 is never a DoP candidate even though it is 24-bit-capable.
+        for depth in [
+            OutputBitDepth::Auto,
+            OutputBitDepth::Bits24,
+            OutputBitDepth::Bits32,
+            OutputBitDepth::Float32,
+        ] {
+            assert!(!Format::candidates(depth, true).contains(&Pcm32));
+        }
+    }
 }

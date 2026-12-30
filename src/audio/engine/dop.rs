@@ -1010,4 +1010,52 @@ mod tests {
         assert!(large * frame <= 500 * 1024 * 1024 + frame);
         assert!(large * frame > 499 * 1024 * 1024);
     }
+    #[test]
+    fn variable_block_renderer_matches_single_block_and_wasapi_packing() {
+        let frames: Vec<[[u8; 2]; 2]> = (0..11u8)
+            .map(|i| [[0x10 + i, 0x20 + i], [0x30 + i, 0x40 + i]])
+            .collect();
+        let render_blocks = |blocks: &[usize]| -> Vec<i32> {
+            let (shared, mut producer) = make_shared(176_400);
+            for payload in &frames {
+                let _ = producer.push(DopFrame {
+                    generation: 0,
+                    track_seq: 0,
+                    payload: *payload,
+                });
+            }
+            let mut render = renderer::<i32>(shared.clone());
+            shared.playing.store(true, Ordering::Relaxed);
+            let mut out = Vec::new();
+            for &frames_in_block in blocks {
+                let mut buf = vec![0i32; frames_in_block * 2];
+                render(&mut buf);
+                out.extend_from_slice(&buf);
+            }
+            out
+        };
+        let single = render_blocks(&[11]);
+        let variable = render_blocks(&[1, 3, 2, 5]);
+        assert_eq!(
+            variable, single,
+            "DoP output must not depend on block splits"
+        );
+        // 11 stereo frames = 22 left/right DoP words; markers alternate per frame.
+        for frame in 0..11usize {
+            let expected = payload_word(frame % 2 == 1, frames[frame][0]);
+            assert_eq!(single[frame * 2], expected, "left frame {frame}");
+            assert_eq!(
+                single[frame * 2 + 1],
+                payload_word(frame % 2 == 1, frames[frame][1])
+            );
+        }
+        // Pack the rendered i32 words through the WASAPI Valid24/Packed24 paths.
+        use super::super::wasapi_format::Format;
+        let mut valid = [0u8; 8];
+        Format::Valid24.pack(&single[..2], &mut valid);
+        assert_eq!(valid, [0x00, 0x20, 0x10, 0x05, 0x00, 0x40, 0x30, 0x05]);
+        let mut packed = [0u8; 6];
+        Format::Packed24.pack(&single[..2], &mut packed);
+        assert_eq!(packed, [0x20, 0x10, 0x05, 0x40, 0x30, 0x05]);
+    }
 }

@@ -11,6 +11,7 @@ use super::dsp::resample::SincResampler;
 use super::formats::aiff::{probe_aiff, AiffRawSource};
 use super::formats::alac::{parse_itunsmpb_context, probe_codec, AlacRawSource};
 use super::formats::dsd::{DsdDopSource, DsdFileReader, DsdRawSource, MAX_DSD_CHANNELS};
+use super::formats::dsd_fir::DsdDecimator;
 use super::formats::flac::{FlacRawSource, Md5Status};
 use super::formats::symphonia::SymphoniaRawSource;
 use super::formats::synth::SynthRawSource;
@@ -6347,18 +6348,253 @@ fn source_player_cancel_before_eof_drops_queued_next() {
         assert!((next[i * 2] - 0.75).abs() < 1e-9);
     }
     assert_eq!(player.take_output_boundaries(), vec![0]);
-    #[test]
-    fn readahead_buffer_setting_clamps_to_50_500_mb() {
-        let mut settings = AudioSettings::default();
-        assert_eq!(settings.readahead_mb_clamped(), 100);
-        assert_eq!(settings.readahead_bytes(), 100 * 1024 * 1024);
-        settings.readahead_mb = 1;
-        assert_eq!(settings.readahead_mb_clamped(), 50);
-        assert_eq!(settings.readahead_bytes(), 50 * 1024 * 1024);
-        settings.readahead_mb = 10_000;
-        assert_eq!(settings.readahead_mb_clamped(), 500);
-        assert_eq!(settings.readahead_bytes(), 500 * 1024 * 1024);
-        settings.readahead_mb = 250;
-        assert_eq!(settings.readahead_mb_clamped(), 250);
+}
+
+#[test]
+fn readahead_buffer_setting_clamps_to_50_500_mb() {
+    let mut settings = AudioSettings::default();
+    assert_eq!(settings.readahead_mb_clamped(), 100);
+    assert_eq!(settings.readahead_bytes(), 100 * 1024 * 1024);
+    settings.readahead_mb = 1;
+    assert_eq!(settings.readahead_mb_clamped(), 50);
+    assert_eq!(settings.readahead_bytes(), 50 * 1024 * 1024);
+    settings.readahead_mb = 10_000;
+    assert_eq!(settings.readahead_mb_clamped(), 500);
+    assert_eq!(settings.readahead_bytes(), 500 * 1024 * 1024);
+    settings.readahead_mb = 250;
+    assert_eq!(settings.readahead_mb_clamped(), 250);
+}
+struct LinearSweepSource {
+    sr: u32,
+    frames: u64,
+    f0: f64,
+    f1: f64,
+    amp: f64,
+    pos: u64,
+}
+
+impl RawSource for LinearSweepSource {
+    fn sample_rate(&self) -> u32 {
+        self.sr
     }
+    fn duration(&self) -> f64 {
+        self.frames as f64 / self.sr as f64
+    }
+    fn read(&mut self, out: &mut Vec<f64>, wanted_frames: usize) {
+        let dur = self.frames as f64 / self.sr as f64;
+        let mut n = 0;
+        while n < wanted_frames && self.pos < self.frames {
+            let t = self.pos as f64 / self.sr as f64;
+            let phase =
+                std::f64::consts::TAU * (self.f0 * t + 0.5 * (self.f1 - self.f0) * t * t / dur);
+            let v = phase.sin() * self.amp;
+            out.push(v);
+            out.push(v);
+            self.pos += 1;
+            n += 1;
+        }
+    }
+    fn seek(&mut self, secs: f64) {
+        self.pos = ((secs.max(0.0) * self.sr as f64).floor() as u64).min(self.frames);
+    }
+}
+
+struct ImpulseSource {
+    sr: u32,
+    frames: u64,
+    at: u64,
+    pos: u64,
+}
+
+impl RawSource for ImpulseSource {
+    fn sample_rate(&self) -> u32 {
+        self.sr
+    }
+    fn duration(&self) -> f64 {
+        self.frames as f64 / self.sr as f64
+    }
+    fn read(&mut self, out: &mut Vec<f64>, wanted_frames: usize) {
+        let mut n = 0;
+        while n < wanted_frames && self.pos < self.frames {
+            let v = if self.pos == self.at { 1.0 } else { 0.0 };
+            out.push(v);
+            out.push(v);
+            self.pos += 1;
+            n += 1;
+        }
+    }
+    fn seek(&mut self, secs: f64) {
+        self.pos = ((secs.max(0.0) * self.sr as f64).floor() as u64).min(self.frames);
+    }
+}
+
+fn measure_thdn_db(samples: &[f64], rate: u32, freq: f64) -> (f64, f64) {
+    let len = samples.len();
+    let f = freq / rate as f64;
+    let (mut re, mut im) = (0.0f64, 0.0f64);
+    let mut total_sq = 0.0f64;
+    for (k, &y) in samples.iter().enumerate() {
+        let (s, c) = (-std::f64::consts::TAU * f * k as f64).sin_cos();
+        re += y * c;
+        im += y * s;
+        total_sq += y * y;
+    }
+    let amp = 2.0 * (re * re + im * im).sqrt() / len as f64;
+    let fundamental_power = amp * amp / 2.0;
+    let total_power = total_sq / len as f64;
+    let residual = (total_power - fundamental_power).max(1e-30);
+    (
+        amp,
+        10.0 * (residual / fundamental_power.max(1e-30)).log10(),
+    )
+}
+
+#[test]
+fn dsp_sine_sweep_silence_impulse_and_dsd_quality_metrics() {
+    // 1 kHz sine through the 44.1 -> 48 kHz resampler: FFT-equivalent DFT
+    // projection over an exact integer number of cycles (window 0.9 s after 0.1 s settle).
+    let mut sine = SourcePlayer::new(
+        Box::new(ToneSource {
+            sr: 44_100,
+            frames: 52_920,
+            pos: 0,
+            freq: 1000.0,
+            amp: 0.5,
+        }),
+        48_000,
+        EqSettings::default(),
+        0.0,
+    );
+    let mut out = vec![0.0f64; 48_000 * 2];
+    let (written, _) = sine.fill_stereo(&mut out, 1.0);
+    assert!(written >= 48_000);
+    let left: Vec<f64> = (4800..48_000).step_by(2).map(|i| out[i]).collect();
+    let (sine_amp, sine_thdn_db) = measure_thdn_db(&left, 48_000, 1000.0);
+    eprintln!("AUDIO_METRIC sine amp={sine_amp:.6} thdn_db={sine_thdn_db:.2}");
+    assert!(
+        (20.0 * (sine_amp / 0.5).log10()).abs() < 0.05,
+        "sine gain error: amp {sine_amp}"
+    );
+    assert!(
+        sine_thdn_db < -70.0,
+        "sine THD+N too high: {sine_thdn_db} dB"
+    );
+
+    // Silence stays exact zero through the DSP/resampler path.
+    let mut silence = SourcePlayer::new(
+        Box::new(FakeRawSource::constant(44_100, 0.2, 0.0)),
+        48_000,
+        EqSettings::default(),
+        0.0,
+    );
+    let mut silent = vec![1.0f64; 4096 * 2];
+    let (sw, _) = silence.fill_stereo(&mut silent, 0.7);
+    assert!(sw > 0);
+    assert_eq!(
+        silent[..sw * 2].iter().map(|v| v.abs()).fold(0.0, f64::max),
+        0.0
+    );
+
+    // Impulse: located at ~100 * 48000/44100 and localized in time.
+    let mut impulse = SourcePlayer::new(
+        Box::new(ImpulseSource {
+            sr: 44_100,
+            frames: 44_100,
+            at: 100,
+            pos: 0,
+        }),
+        48_000,
+        EqSettings::default(),
+        0.0,
+    );
+    let mut ir = vec![0.0f64; 4096 * 2];
+    let (iw, _) = impulse.fill_stereo(&mut ir, 1.0);
+    assert!(iw > 2000);
+    let peak_idx = (0..iw)
+        .max_by(|a, b| ir[a * 2].abs().partial_cmp(&ir[b * 2].abs()).unwrap())
+        .unwrap();
+    let expected_peak = ((100.0f64 * 48_000.0 / 44_100.0).round()) as usize;
+    assert!(
+        peak_idx.abs_diff(expected_peak) <= 2,
+        "impulse peak at {peak_idx}, expected ~{expected_peak}"
+    );
+    assert!(ir[peak_idx * 2].abs() > 0.5);
+    let tail_peak = (peak_idx + 1500..iw)
+        .map(|i| ir[i * 2].abs())
+        .fold(0.0f64, f64::max);
+    assert!(tail_peak < 1e-6, "impulse tail did not decay: {tail_peak}");
+
+    // Linear sweep 20 Hz -> 20 kHz through 48 -> 44.1 kHz remains finite/bounded.
+    let mut sweep = SourcePlayer::new(
+        Box::new(LinearSweepSource {
+            sr: 48_000,
+            frames: 12_000,
+            f0: 20.0,
+            f1: 20_000.0,
+            amp: 0.5,
+            pos: 0,
+        }),
+        44_100,
+        EqSettings::default(),
+        0.0,
+    );
+    let mut sw_out = vec![0.0f64; 10_000 * 2];
+    let (ww, _) = sweep.fill_stereo(&mut sw_out, 1.0);
+    assert!(ww > 8000);
+    assert!(sw_out[..ww * 2].iter().all(|v| v.is_finite()));
+    let max_abs = sw_out[..ww * 2]
+        .iter()
+        .map(|v| v.abs())
+        .fold(0.0f64, f64::max);
+    let rms = (sw_out[..ww * 2].iter().map(|v| v * v).sum::<f64>() / (ww * 2) as f64).sqrt();
+    assert!(
+        max_abs <= 0.75 && rms > 0.1,
+        "sweep max {max_abs}, rms {rms}"
+    );
+
+    // DSD -> PCM FIR: first-order sigma-delta 1 kHz tone, X16, 0.04 s window
+    // after settling (40 exact cycles), measure THD+N and DC noise floor.
+    let decimator = DsdDecimator::for_ratio(DsdPcmRatio::X16);
+    let mut state = decimator.new_state();
+    let dsd_rate = 2_822_400usize;
+    let out_rate = dsd_rate / 16;
+    let skip_frames = 2000usize;
+    let measure_frames = 7056usize; // 0.04 s at 176400 Hz = 40 cycles at 1 kHz
+    let total_out = skip_frames + measure_frames;
+    let total_bits = total_out * 16;
+    let mut bytes = Vec::with_capacity(total_bits / 8);
+    let mut acc = 0.0f64;
+    let amp = 0.5f64;
+    let mut current = 0u8;
+    for bit_idx in 0..total_bits {
+        let t = bit_idx as f64 / dsd_rate as f64;
+        let x = (std::f64::consts::TAU * 1000.0 * t).sin() * amp;
+        let bit = acc >= 0.0;
+        let y = if bit { 1.0 } else { -1.0 };
+        acc += x - y;
+        current = (current << 1) | u8::from(bit);
+        if bit_idx % 8 == 7 {
+            bytes.push(current);
+            current = 0;
+        }
+    }
+    let mut dsd_pcm = Vec::with_capacity(total_out);
+    for pair in bytes.chunks_exact(2) {
+        decimator.push_byte_only(&mut state, pair[0]);
+        dsd_pcm.push(decimator.push_byte(&mut state, pair[1]) as f64);
+    }
+    assert_eq!(dsd_pcm.len(), total_out);
+    let window = &dsd_pcm[skip_frames..skip_frames + measure_frames];
+    let (dsd_amp, dsd_thdn_db) = measure_thdn_db(window, out_rate as u32, 1000.0);
+    let dsd_dc: f64 = window.iter().sum::<f64>() / window.len() as f64;
+    eprintln!("AUDIO_METRIC dsd_pcm amp={dsd_amp:.6} thdn_db={dsd_thdn_db:.2} dc={dsd_dc:.6}");
+    assert!(
+        dsd_amp > 0.3 && dsd_amp < 0.7,
+        "DSD tone amplitude {dsd_amp}"
+    );
+    assert!(
+        dsd_thdn_db < -20.0,
+        "DSD->PCM THD+N too high: {dsd_thdn_db} dB"
+    );
+    assert!(dsd_dc.abs() < 0.01, "DSD->PCM DC offset {dsd_dc}");
 }
