@@ -1,0 +1,103 @@
+name: Shoal CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      asio:
+        description: Run the additional Windows ASIO build with the approved SDK
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  baseline:
+    name: ${{ matrix.os }} / ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+          - os: macos-latest
+            target: aarch64-apple-darwin
+          - os: macos-latest
+            target: x86_64-apple-darwin
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config libasound2-dev libx11-dev libxkbcommon-dev libwayland-dev libgl1-mesa-dev
+      - name: Select pinned Rust and install target
+        shell: bash
+        run: |
+          cp .github/rust-toolchain.toml rust-toolchain.toml
+          rustc -Vv
+          rustup target add "${{ matrix.target }}"
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git/db
+            target
+          key: cargo-${{ runner.os }}-${{ runner.arch }}-${{ matrix.target }}-${{ hashFiles('.github/rust-toolchain.toml', 'Cargo.toml', 'Cargo.lock') }}
+      # Test once on the native macOS host, compile releases for both architectures.
+      - name: Run native tests
+        if: runner.os != 'macOS' || startsWith(matrix.target, 'aarch64-')
+        run: cargo test --locked
+      - name: Build release
+        run: cargo build --release --locked --target ${{ matrix.target }}
+
+  asio:
+    if: github.event_name == 'workflow_dispatch' && inputs.asio
+    runs-on: windows-latest
+    environment: asio
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Select pinned Rust
+        run: |
+          Copy-Item .github/rust-toolchain.toml rust-toolchain.toml
+          rustc -Vv
+      - name: Prepare Clang and verify ASIO SDK
+        env:
+          SDK_URL: ${{ secrets.ASIO_SDK_URL }}
+          SDK_SHA256: ${{ vars.ASIO_SDK_SHA256 }}
+        run: |
+          if ($env:SDK_URL -notmatch '^https://' -or $env:SDK_SHA256 -notmatch '^[0-9a-f]{64}$') {
+            throw 'Configure ASIO_SDK_URL and ASIO_SDK_SHA256 in the asio environment.'
+          }
+          $llvm = Join-Path $env:ProgramFiles 'LLVM\bin'
+          if (!(Test-Path "$llvm\libclang.dll")) {
+            choco install llvm -y --no-progress
+          }
+          if (!(Test-Path "$llvm\libclang.dll")) { throw 'libclang.dll missing' }
+          $zip = Join-Path $env:RUNNER_TEMP 'sdk.zip'
+          $sdk = Join-Path $env:RUNNER_TEMP 'asio-sdk'
+          Invoke-WebRequest -Uri $env:SDK_URL -OutFile $zip
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne $env:SDK_SHA256) {
+            throw 'ASIO SDK checksum mismatch'
+          }
+          Expand-Archive -Path $zip -DestinationPath $sdk
+          $roots = @(Get-ChildItem $sdk -Recurse -File -Filter asio.h |
+            Where-Object { $_.Directory.Name -eq 'common' } |
+            ForEach-Object { $_.Directory.Parent.FullName } |
+            Where-Object { Test-Path (Join-Path $_ 'host/pc') -PathType Container })
+          if ($roots.Count -ne 1) { throw 'Expected one SDK with common/asio.h and host/pc' }
+          $sdk = $roots[0]
+          "LIBCLANG_PATH=$llvm" >> $env:GITHUB_ENV
+          "CPAL_ASIO_DIR=$sdk" >> $env:GITHUB_ENV
+      # Keep SDK-derived build outputs out of shared caches.
+      - run: cargo test --locked --features asio
+      - run: cargo build --release --locked --features asio

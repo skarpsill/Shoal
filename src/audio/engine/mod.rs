@@ -1,0 +1,625 @@
+mod dop;
+mod pcm;
+
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+
+use cpal::{SampleFormat, Stream};
+
+use crate::model::Track;
+
+use super::device::{
+    choose_dop_config, choose_output_config, format_info, host_display_name, resolve_device,
+};
+use super::formats::aiff::AiffRawSource;
+use super::formats::alac::AlacRawSource;
+use super::formats::dsd::{DsdDopSource, DsdRawSource};
+use super::formats::flac::FlacRawSource;
+use super::formats::symphonia::SymphoniaRawSource;
+use super::formats::synth::SynthRawSource;
+use super::formats::wav::WavRawSource;
+use super::formats::wavpack::WavPackRawSource;
+use super::formats::{Md5Status, RawSource};
+use super::pipeline::SourcePlayer;
+use super::types::{
+    AudioSettings, DopDspPolicy, DsdMode, DsdPcmRatio, EqSettings, OutputFormatSettings,
+    OutputInfo, OutputRatePolicy, VolumeSettings,
+};
+
+use self::dop::{build_dop_stream, DopShared};
+use self::pcm::{build_stream, EngineShared};
+
+enum EngineBackend {
+    Pcm(Arc<EngineShared>),
+    Dop(Arc<DopShared>),
+}
+
+pub struct AudioEngine {
+    backend: EngineBackend,
+    _stream: Stream,
+    info: OutputInfo,
+    duration: f64,
+    /// Why DoP was skipped and playback fell back to PCM (when DoP was requested).
+    dop_fallback: Option<String>,
+    settings: AudioSettings,
+    leveling_gain_db: f64,
+    source_exact_bits: Option<u8>,
+}
+
+impl AudioEngine {
+    /// Starts (or repositions) playback for `track`.
+    ///
+    /// `device_index` is an index into `list_output_devices()`; `None` selects the system default.
+    /// When `prefer_source_rate` is true the output stream tries to match the source sample rate
+    /// (preferring 2 channels and a hi-res format); when false the device's default output
+    /// format/rate is preferred.
+    ///
+    /// For DSD files and `DsdMode::Dop`, the engine first tries a native DoP stream
+    /// (24-bit PCM frames at DSD rate / 16 with 0x05/0xFA markers). If the DAC cannot
+    /// do that, it falls back to FIR-decoded PCM. A DSD file never fails merely because
+    /// DoP was requested but unsupported.
+    #[allow(clippy::too_many_arguments)]
+    pub fn start(
+        track: &Track,
+        device_index: Option<usize>,
+        start_secs: f64,
+        volume: f32,
+        eq: EqSettings,
+        prefer_source_rate: bool,
+        playing: bool,
+        dsd_mode: DsdMode,
+        dsd_pcm_ratio: DsdPcmRatio,
+    ) -> Result<Self, String> {
+        // Compatibility wrapper for the old API/tests: map the linear volume
+        // to dB and keep the default settings otherwise.
+        let mut settings = AudioSettings::default();
+        settings.eq = eq;
+        settings.dsd_mode = dsd_mode;
+        settings.dsd_pcm_ratio = dsd_pcm_ratio;
+        settings.output_format.rate_policy = if prefer_source_rate {
+            OutputRatePolicy::SourceRate
+        } else {
+            OutputRatePolicy::DeviceDefault
+        };
+        let vol = if volume.is_finite() {
+            volume.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        settings.volume.muted = vol <= 0.0001;
+        settings.volume.level_db = if vol > 1e-6 {
+            (20.0 * vol.log10()).clamp(-60.0, 0.0)
+        } else {
+            -60.0
+        };
+        settings.volume.startup_db = settings.volume.level_db;
+        settings.volume.protection = false;
+        let selected = device_index
+            .map(|i| {
+                super::list_output_devices()
+                    .into_iter()
+                    .nth(i)
+                    .ok_or_else(|| "Устройство недоступно".to_string())
+            })
+            .transpose()?;
+        Self::start_with_settings(
+            track,
+            selected.as_ref(),
+            start_secs,
+            &settings,
+            playing,
+            0.0,
+        )
+    }
+
+    /// Starts playback with the full persistent audio settings and an optional
+    /// R128 leveling gain computed for the current track/album.
+    pub fn start_with_settings(
+        track: &Track,
+        selected: Option<&super::OutputDevice>,
+        start_secs: f64,
+        settings: &AudioSettings,
+        playing: bool,
+        leveling_gain_db: f64,
+    ) -> Result<Self, String> {
+        let leveling_gain_db = if leveling_gain_db.is_finite() {
+            leveling_gain_db.clamp(-36.0, 24.0)
+        } else {
+            0.0
+        };
+        let (device, raw_name, output_path) = resolve_device(selected)?;
+        let device_name = host_display_name(output_path, &raw_name);
+
+        let processing_requested =
+            settings.dsp_active() || leveling_gain_db.abs() > 0.01 || settings.volume_active();
+
+        // DoP is a bit-exact DSD carrier. With active DSP/volume we either
+        // fall back to DSD→PCM (AutoPcm policy) or keep DoP and bypass DSP.
+        let mut dop_fallback: Option<String> = None;
+        let dop_allowed = settings.dsd_mode == DsdMode::Dop
+            && track.is_dsd()
+            && !(processing_requested && settings.dop_dsp_policy == DopDspPolicy::AutoPcm);
+        if !dop_allowed
+            && settings.dsd_mode == DsdMode::Dop
+            && track.is_dsd()
+            && processing_requested
+            && settings.dop_dsp_policy == DopDspPolicy::AutoPcm
+        {
+            dop_fallback =
+                Some("DoP: активна DSP-обработка или громкость — выбран DSD→PCM".to_string());
+        }
+        if dop_allowed {
+            match (track.path.as_deref(), output_path.dop_error()) {
+                (None, _) => {
+                    dop_fallback = Some("у трека нет DSD-файла".to_string());
+                }
+                (Some(_), Some(reason)) => dop_fallback = Some(reason.to_owned()),
+                (Some(path), None) => match DsdDopSource::open(path) {
+                    Err(err) => dop_fallback = Some(err),
+                    Ok(mut source) => {
+                        let dsd_rate = source.dsd_rate;
+                        let dop_rate = source.sample_rate;
+                        match choose_dop_config(&device, dop_rate) {
+                            Err(err) => dop_fallback = Some(err),
+                            Ok((dop_config, dop_format)) => {
+                                let raw_duration = source.duration;
+                                let duration = if raw_duration.is_finite() && raw_duration > 0.0 {
+                                    raw_duration
+                                } else if track.duration.is_finite() && track.duration > 0.0 {
+                                    track.duration
+                                } else {
+                                    0.0
+                                };
+                                let start = clamp_start_secs(start_secs, duration);
+                                source.seek(start);
+                                let start_frame = (start * dop_rate as f64).floor() as u64;
+                                let doped_volume = settings.volume.muted
+                                    || (settings.volume.mode == super::types::VolumeMode::Internal
+                                        && settings.volume.level_db <= -59.9);
+                                let shared = Arc::new(DopShared {
+                                    source: Mutex::new(source),
+                                    playing: AtomicBool::new(false),
+                                    finished: AtomicBool::new(false),
+                                    muted: AtomicBool::new(doped_volume),
+                                    frames: AtomicU64::new(start_frame),
+                                });
+                                match build_dop_stream(
+                                    &device,
+                                    &dop_config,
+                                    dop_format,
+                                    shared.clone(),
+                                ) {
+                                    Ok(stream) => {
+                                        shared.playing.store(playing, Ordering::Relaxed);
+                                        let info = OutputInfo {
+                                            device_name: device_name.clone(),
+                                            sample_rate: dop_rate,
+                                            channels: 2,
+                                            format_label: "DoP 24 бит".to_string(),
+                                            format_bits: 24,
+                                            source_rate: dsd_rate,
+                                            source_bit_depth: 1,
+                                            resampled: false,
+                                            bit_perfect: !processing_requested
+                                                || settings.dop_dsp_policy
+                                                    == DopDspPolicy::BlockDsp,
+                                            dop_active: true,
+                                            path: output_path,
+                                            integer_format: true,
+                                        };
+                                        return Ok(Self {
+                                            backend: EngineBackend::Dop(shared),
+                                            _stream: stream,
+                                            info,
+                                            duration,
+                                            dop_fallback: None,
+                                            settings: settings.clone(),
+                                            leveling_gain_db,
+                                            source_exact_bits: None,
+                                        });
+                                    }
+                                    Err(err) => dop_fallback = Some(err),
+                                }
+                            }
+                        }
+                    }
+                },
+            }
+        }
+
+        let is_dsd_path = track
+            .path
+            .as_deref()
+            .and_then(|p| p.extension())
+            .and_then(|e| e.to_str())
+            .map(|e| e.eq_ignore_ascii_case("dsf") || e.eq_ignore_ascii_case("dff"))
+            .unwrap_or(false);
+
+        let is_wavpack_path = track
+            .path
+            .as_deref()
+            .and_then(|p| p.extension())
+            .and_then(|e| e.to_str())
+            .map(|e| e.eq_ignore_ascii_case("wv"))
+            .unwrap_or(false);
+        let is_alac_container_path = track
+            .path
+            .as_deref()
+            .and_then(|p| p.extension())
+            .and_then(|e| e.to_str())
+            .map(|e| {
+                matches!(
+                    e.to_ascii_lowercase().as_str(),
+                    "m4a" | "mp4" | "m4b" | "caf" | "alac"
+                )
+            })
+            .unwrap_or(false);
+        let is_aiff_path = track
+            .path
+            .as_deref()
+            .and_then(|p| p.extension())
+            .and_then(|e| e.to_str())
+            .map(|e| matches!(e.to_ascii_lowercase().as_str(), "aiff" | "aif" | "aifc"))
+            .unwrap_or(false);
+        let is_flac_path = track
+            .path
+            .as_deref()
+            .and_then(|p| p.extension())
+            .and_then(|e| e.to_str())
+            .map(|e| e.eq_ignore_ascii_case("flac"))
+            .unwrap_or(false);
+        let is_wav_path = track
+            .path
+            .as_deref()
+            .and_then(|p| p.extension())
+            .and_then(|e| e.to_str())
+            .map(|e| {
+                matches!(
+                    e.to_ascii_lowercase().as_str(),
+                    "wav" | "wave" | "rf64" | "bwf" | "bw64" | "w64"
+                )
+            })
+            .unwrap_or(false);
+        let raw: Box<dyn RawSource> = match track.path.as_ref() {
+            None => Box::new(SynthRawSource::new(track)),
+            Some(_) if track.is_demo => Box::new(SynthRawSource::new(track)),
+            Some(path) if is_dsd_path => {
+                Box::new(DsdRawSource::open(path, settings.dsd_pcm_ratio)?)
+            }
+            Some(path) if is_wavpack_path => Box::new(WavPackRawSource::open_with_ratio(
+                path,
+                settings.dsd_pcm_ratio,
+            )?),
+            Some(path) if is_flac_path => Box::new(FlacRawSource::open(path)?),
+            Some(path) if is_aiff_path => Box::new(AiffRawSource::open(path)?),
+            Some(path) if is_alac_container_path => match AlacRawSource::open(path) {
+                Ok(source) => Box::new(source),
+                Err(_) => Box::new(SymphoniaRawSource::open(
+                    path,
+                    track.duration,
+                    track.sample_rate,
+                )?),
+            },
+            Some(path) if is_wav_path => match WavRawSource::open(path) {
+                Ok(source) => Box::new(source),
+                Err(_) => Box::new(SymphoniaRawSource::open(
+                    path,
+                    track.duration,
+                    track.sample_rate,
+                )?),
+            },
+            Some(path) => Box::new(SymphoniaRawSource::open(
+                path,
+                track.duration,
+                track.sample_rate,
+            )?),
+        };
+
+        let source_rate = raw.sample_rate().max(1);
+        let source_exact_bits = raw.exact_bits();
+        let raw_duration = raw.duration();
+        let duration = if raw_duration.is_finite() && raw_duration > 0.0 {
+            raw_duration
+        } else if track.duration.is_finite() && track.duration > 0.0 {
+            track.duration
+        } else {
+            0.0
+        };
+
+        let (stream_config, sample_format) =
+            choose_output_config(&device, source_rate, &settings.output_format)?;
+        let out_rate = stream_config.sample_rate.max(1);
+        let out_channels = stream_config.channels;
+        let (format_label, format_bits) = format_info(sample_format);
+
+        let start = clamp_start_secs(start_secs, duration);
+        let mut player = SourcePlayer::with_audio(raw, out_rate, settings, start);
+        player.set_volume_now(settings.volume_linear() as f64);
+        player.set_leveling_gain_db(leveling_gain_db);
+
+        let source_bit_depth = track.bit_depth;
+        let resampled = out_rate != source_rate;
+        let integer_format = is_integer_format(sample_format);
+        let info = OutputInfo {
+            device_name,
+            sample_rate: out_rate,
+            channels: out_channels,
+            format_label,
+            format_bits,
+            source_rate,
+            source_bit_depth,
+            resampled,
+            bit_perfect: bit_perfect_flag(
+                resampled,
+                settings,
+                leveling_gain_db,
+                format_bits,
+                source_exact_bits,
+                output_path.is_direct(),
+                integer_format,
+            ),
+            dop_active: false,
+            path: output_path,
+            integer_format,
+        };
+
+        let shared = Arc::new(EngineShared {
+            player: Mutex::new(player),
+            playing: AtomicBool::new(false),
+            finished: AtomicBool::new(false),
+            volume_bits: AtomicU32::new(settings.volume_linear().to_bits()),
+            peak_l_bits: AtomicU32::new(0),
+            peak_r_bits: AtomicU32::new(0),
+            clip_flag: AtomicBool::new(false),
+        });
+
+        let stream = build_stream(
+            &device,
+            &stream_config,
+            sample_format,
+            shared.clone(),
+            settings.output_format.dither,
+        )?;
+        shared.playing.store(playing, Ordering::Relaxed);
+
+        Ok(Self {
+            backend: EngineBackend::Pcm(shared),
+            _stream: stream,
+            info,
+            duration,
+            dop_fallback,
+            settings: settings.clone(),
+            leveling_gain_db,
+            source_exact_bits,
+        })
+    }
+
+    pub fn position_secs(&self) -> f64 {
+        match &self.backend {
+            EngineBackend::Pcm(shared) => match shared.player.lock() {
+                Ok(player) => player.position(),
+                Err(_) => 0.0,
+            },
+            EngineBackend::Dop(shared) => {
+                let frames = shared.frames.load(Ordering::Relaxed) as f64;
+                let rate = self.info.sample_rate.max(1) as f64;
+                let pos = frames / rate;
+                if pos.is_finite() {
+                    if self.duration > 0.0 {
+                        pos.min(self.duration)
+                    } else {
+                        pos.max(0.0)
+                    }
+                } else {
+                    0.0
+                }
+            }
+        }
+    }
+
+    pub fn is_finished(&self) -> bool {
+        match &self.backend {
+            EngineBackend::Pcm(shared) => shared.finished.load(Ordering::Relaxed),
+            EngineBackend::Dop(shared) => shared.finished.load(Ordering::Relaxed),
+        }
+    }
+
+    pub fn set_playing(&self, playing: bool) {
+        match &self.backend {
+            EngineBackend::Pcm(shared) => {
+                shared.playing.store(playing, Ordering::Relaxed);
+            }
+            EngineBackend::Dop(shared) => {
+                shared.playing.store(playing, Ordering::Relaxed);
+            }
+        }
+    }
+
+    pub fn set_volume(&self, volume: f32) {
+        // DoP is a bit-exact DSD carrier: level must be controlled by the DAC.
+        // Only full mute is handled here (by pausing the DSD source and sending
+        // the idle DoP pattern).
+        let clamped = if volume.is_finite() {
+            volume.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        match &self.backend {
+            EngineBackend::Pcm(shared) => {
+                shared
+                    .volume_bits
+                    .store(clamped.to_bits(), Ordering::Relaxed);
+            }
+            EngineBackend::Dop(shared) => {
+                shared.muted.store(clamped <= 0.0001, Ordering::Relaxed);
+            }
+        }
+    }
+
+    pub fn seek(&self, secs: f64) {
+        let target = if secs.is_finite() {
+            if self.duration > 0.0 {
+                secs.clamp(0.0, self.duration)
+            } else {
+                secs.max(0.0)
+            }
+        } else {
+            0.0
+        };
+        match &self.backend {
+            EngineBackend::Pcm(shared) => {
+                if let Ok(mut player) = shared.player.lock() {
+                    player.seek(target);
+                }
+                shared.finished.store(false, Ordering::Relaxed);
+            }
+            EngineBackend::Dop(shared) => {
+                if let Ok(mut source) = shared.source.lock() {
+                    source.seek(target);
+                }
+                let frame = (target * self.info.sample_rate.max(1) as f64).floor() as u64;
+                shared.frames.store(frame, Ordering::Relaxed);
+                shared.finished.store(false, Ordering::Relaxed);
+            }
+        }
+    }
+
+    pub fn set_eq(&mut self, eq: EqSettings) {
+        self.settings.eq = eq;
+        if let EngineBackend::Pcm(shared) = &self.backend {
+            if let Ok(mut player) = shared.player.lock() {
+                player.set_eq(eq, self.info.sample_rate);
+            }
+            self.refresh_bit_perfect();
+        }
+    }
+
+    pub(crate) fn set_audio_settings(&mut self, settings: &AudioSettings) {
+        self.settings = settings.clone();
+        match &self.backend {
+            EngineBackend::Pcm(shared) => {
+                if let Ok(mut player) = shared.player.lock() {
+                    player.set_audio_settings(settings, self.info.sample_rate);
+                }
+                shared
+                    .volume_bits
+                    .store(settings.volume_linear().to_bits(), Ordering::Relaxed);
+                self.refresh_bit_perfect();
+            }
+            EngineBackend::Dop(shared) => {
+                let mute = settings.volume.muted
+                    || (settings.volume.mode == super::types::VolumeMode::Internal
+                        && settings.volume.level_db <= -59.9);
+                shared.muted.store(mute, Ordering::Relaxed);
+            }
+        }
+    }
+
+    pub(crate) fn set_leveling_gain_db(&mut self, gain_db: f64) {
+        self.leveling_gain_db = if gain_db.is_finite() {
+            gain_db.clamp(-36.0, 24.0)
+        } else {
+            0.0
+        };
+        if let EngineBackend::Pcm(shared) = &self.backend {
+            if let Ok(mut player) = shared.player.lock() {
+                player.set_leveling_gain_db(self.leveling_gain_db);
+            }
+            self.refresh_bit_perfect();
+        }
+    }
+
+    pub(crate) fn peak_levels(&self) -> (f32, f32, bool) {
+        match &self.backend {
+            EngineBackend::Pcm(shared) => (
+                f32::from_bits(shared.peak_l_bits.load(Ordering::Relaxed)),
+                f32::from_bits(shared.peak_r_bits.load(Ordering::Relaxed)),
+                shared.clip_flag.load(Ordering::Relaxed),
+            ),
+            EngineBackend::Dop(_) => (0.0, 0.0, false),
+        }
+    }
+
+    pub(crate) fn md5_status(&self) -> Md5Status {
+        match &self.backend {
+            EngineBackend::Pcm(shared) => shared
+                .player
+                .try_lock()
+                .map(|player| player.md5_status())
+                .unwrap_or(Md5Status::NotVerified),
+            EngineBackend::Dop(_) => Md5Status::NotVerified,
+        }
+    }
+
+    pub(crate) fn clear_clip(&self) {
+        if let EngineBackend::Pcm(shared) = &self.backend {
+            shared.clip_flag.store(false, Ordering::Relaxed);
+            if let Ok(mut player) = shared.player.try_lock() {
+                player.clear_clip();
+            }
+        }
+    }
+
+    fn refresh_bit_perfect(&mut self) {
+        self.info.bit_perfect = bit_perfect_flag(
+            self.info.resampled,
+            &self.settings,
+            self.leveling_gain_db,
+            self.info.format_bits,
+            self.source_exact_bits,
+            self.info.path.is_direct(),
+            self.info.integer_format,
+        );
+    }
+
+    pub fn info(&self) -> &OutputInfo {
+        &self.info
+    }
+
+    /// When DoP was requested for a DSD track but playback fell back to PCM,
+    /// returns the concrete reason (unsupported device, rate, format, etc.).
+    pub fn dop_fallback(&self) -> Option<&str> {
+        self.dop_fallback.as_deref()
+    }
+}
+
+fn clamp_start_secs(start_secs: f64, duration: f64) -> f64 {
+    let dur = if duration.is_finite() && duration > 0.0 {
+        duration
+    } else {
+        0.0
+    };
+    let max_start = (dur - 0.05).max(0.0);
+    if start_secs.is_finite() {
+        start_secs.clamp(0.0, max_start)
+    } else {
+        0.0
+    }
+}
+
+fn is_integer_format(format: SampleFormat) -> bool {
+    !matches!(format, SampleFormat::F32 | SampleFormat::F64)
+}
+
+fn bit_perfect_flag(
+    resampled: bool,
+    settings: &AudioSettings,
+    leveling_gain_db: f64,
+    format_bits: u8,
+    source_exact_bits: Option<u8>,
+    direct: bool,
+    integer_format: bool,
+) -> bool {
+    !resampled
+        && !settings.dsp_active()
+        && !settings.volume_active()
+        && leveling_gain_db.abs() < 0.01
+        && source_exact_bits.is_some_and(|bits| bits > 0 && bits <= format_bits)
+        && direct
+        && integer_format
+}
+
+// Silence unused import warning when compiling without the legacy start()
+// wrapper in downstream refactors.
+#[allow(dead_code)]
+fn _legacy_settings_marker(_: OutputFormatSettings, _: VolumeSettings) {}

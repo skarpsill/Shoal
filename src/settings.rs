@@ -1,0 +1,185 @@
+//! Persistent application settings stored in `<Documents>/Shoal/settings.json`,
+//! next to the library and cover cache so a reinstall picks them up immediately.
+//!
+//! Audio settings are kept separate from `session.json` (window/queue/position).
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::audio::AudioSettings;
+use crate::storage::data_dir;
+
+pub(crate) const SETTINGS_VERSION: u32 = 1;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct AppSettings {
+    pub version: u32,
+    pub audio: AudioSettings,
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        Self {
+            version: SETTINGS_VERSION,
+            audio: AudioSettings::default(),
+        }
+    }
+}
+
+fn settings_path(dir: &Path) -> PathBuf {
+    dir.join("settings.json")
+}
+
+fn backup_path(dir: &Path) -> PathBuf {
+    dir.join("settings.json.bak")
+}
+
+fn read_settings_file(path: &Path) -> Option<AppSettings> {
+    let bytes = fs::read(path).ok()?;
+    let parsed: AppSettings = serde_json::from_slice(&bytes).ok()?;
+    if parsed.version != SETTINGS_VERSION {
+        return None;
+    }
+    Some(parsed)
+}
+
+/// Legacy migration: when settings.json does not exist yet, pick up the old
+/// audio fields from session.json (volume/muted/dsd_pcm) before they are
+/// dropped from the session format.
+fn migrate_from_session(dir: &Path) -> Option<AppSettings> {
+    let bytes = fs::read(dir.join("session.json")).ok()?;
+    let value: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    let mut settings = AppSettings::default();
+    if let Some(v) = value.get("volume").and_then(|v| v.as_f64()) {
+        // Old quadratic 0..1 slider -> approximate dB.
+        let linear = v.clamp(0.0, 1.0).powi(2).max(1e-6);
+        settings.audio.volume.level_db = (20.0 * linear.log10() as f64).clamp(-60.0, 0.0) as f32;
+    }
+    if let Some(m) = value.get("muted").and_then(|v| v.as_bool()) {
+        settings.audio.volume.muted = m;
+    }
+    if let Some(key) = value.get("dsd_pcm").and_then(|v| v.as_str()) {
+        settings.audio.dsd_pcm_ratio = crate::audio::DsdPcmRatio::from_key(key);
+    }
+    Some(settings)
+}
+
+pub(crate) fn load_settings() -> AppSettings {
+    load_settings_from(&data_dir())
+}
+
+pub(crate) fn load_settings_from(dir: &Path) -> AppSettings {
+    if let Some(settings) = read_settings_file(&settings_path(dir)) {
+        return settings;
+    }
+    if let Some(settings) = read_settings_file(&backup_path(dir)) {
+        eprintln!("settings.json is unreadable; restored from settings.json.bak");
+        return settings;
+    }
+    if let Some(migrated) = migrate_from_session(dir) {
+        let _ = fs::create_dir_all(dir);
+        let _ = save_settings_to(dir, &migrated);
+        return migrated;
+    }
+    let settings = AppSettings::default();
+    let _ = fs::create_dir_all(dir);
+    let _ = save_settings_to(dir, &settings);
+    settings
+}
+
+pub(crate) fn save_settings(settings: &AppSettings) -> Result<(), String> {
+    save_settings_to(&data_dir(), settings)
+}
+
+pub(crate) fn save_settings_to(dir: &Path, settings: &AppSettings) -> Result<(), String> {
+    fs::create_dir_all(dir).map_err(|e| format!("не удалось создать каталог данных: {e}"))?;
+    let json = serde_json::to_vec_pretty(settings)
+        .map_err(|e| format!("ошибка сериализации настроек: {e}"))?;
+    let path = settings_path(dir);
+    let tmp = dir.join("settings.json.tmp");
+    fs::write(&tmp, &json).map_err(|e| format!("не удалось записать settings.json: {e}"))?;
+    if path.exists() {
+        let _ = fs::copy(&path, backup_path(dir));
+    }
+    #[cfg(target_os = "windows")]
+    if path.exists() {
+        let _ = fs::remove_file(&path);
+    }
+    fs::rename(&tmp, &path).map_err(|e| format!("не удалось заменить settings.json: {e}"))?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::audio::{DsdMode, PeqFilterKind};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    struct TempDir(PathBuf);
+    impl TempDir {
+        fn new(tag: &str) -> Self {
+            let nanos = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0);
+            let dir = std::env::temp_dir().join(format!(
+                "shoal-settings-{tag}-{}-{nanos}",
+                std::process::id()
+            ));
+            fs::create_dir_all(&dir).expect("create temp dir");
+            Self(dir)
+        }
+    }
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn settings_roundtrip_and_backup() {
+        let dir = TempDir::new("roundtrip");
+        let mut settings = AppSettings::default();
+        assert_eq!(load_settings_from(&dir.0).audio.volume.level_db, -6.0);
+        settings.audio.dsd_mode = DsdMode::Dop;
+        settings.audio.eq.enabled = true;
+        settings.audio.eq.gains_db[3] = 4.5;
+        settings.audio.peq.enabled = true;
+        settings.audio.peq.bands.push(crate::audio::PeqBand {
+            kind: PeqFilterKind::HighPass,
+            freq_hz: 40.0,
+            ..Default::default()
+        });
+        settings.audio.channel.mono = true;
+        settings.audio.crossfeed.enabled = true;
+        settings.audio.leveling.mode = crate::audio::LevelingMode::Album;
+        save_settings_to(&dir.0, &settings).expect("save");
+        let loaded = load_settings_from(&dir.0);
+        assert_eq!(loaded.audio, settings.audio);
+        assert!(dir.0.join("settings.json").is_file());
+        // A second save keeps the previous file in .bak.
+        settings.audio.preamp_db = -3.0;
+        save_settings_to(&dir.0, &settings).expect("save 2");
+        assert!(dir.0.join("settings.json.bak").is_file());
+        fs::write(dir.0.join("settings.json"), b"garbage").expect("corrupt");
+        let restored = load_settings_from(&dir.0);
+        assert_eq!(restored.audio.preamp_db, 0.0);
+    }
+
+    #[test]
+    fn legacy_session_audio_is_migrated_once() {
+        let dir = TempDir::new("migrate");
+        fs::write(
+            dir.0.join("session.json"),
+            br#"{"volume":0.7,"muted":true,"dsd_pcm":"x8"}"#,
+        )
+        .expect("write session");
+        let loaded = load_settings_from(&dir.0);
+        assert!(loaded.audio.volume.muted);
+        assert_eq!(loaded.audio.dsd_pcm_ratio, crate::audio::DsdPcmRatio::X8);
+        assert!(dir.0.join("settings.json").is_file());
+    }
+}

@@ -1,0 +1,29 @@
+# Rust build output
+/target/
+**/*.rs.bk
+
+# Local tools and screenshots
+/.slim/
+/.agents/
+/.codex/
+/.aws/
+/shots/
+/.idea/
+/.vscode/
+.DS_Store
+Thumbs.db
+*.log
+
+# Local configuration and signing material
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+*.p12
+*.pfx
+
+# Internal plans, research and agent notes
+/docs/
+/AGENTS.md
+codemap.md
