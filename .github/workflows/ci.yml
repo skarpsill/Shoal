@@ -126,7 +126,7 @@ jobs:
         run: |
           mkdir -p target/packages
           docker run --rm -v "$PWD:/checkout:ro" -v "$PWD/target/packages:/out" archlinux:base-devel bash -eu -c '
-            pacman -Syu --noconfirm --needed rust pkgconf alsa-lib libx11 libxkbcommon wayland libglvnd namcap
+            pacman -Syu --noconfirm --needed rust pkgconf alsa-lib libx11 libxkbcommon wayland libglvnd hicolor-icon-theme namcap
             useradd -m builder
             cd /home/builder
             cp -r /checkout/{Cargo.toml,Cargo.lock,build.rs,LICENSE,THIRD_PARTY_NOTICES.md,src,assets,packaging} .
@@ -134,7 +134,8 @@ jobs:
             runuser -u builder -- packaging/arch/build-arch.sh
             pacman -U --noconfirm target/packages/*.pkg.tar.zst
             shoal --help
-            namcap target/packages/*.pkg.tar.zst
+            namcap target/packages/*.pkg.tar.zst | tee namcap.log
+            if grep -q " E: " namcap.log; then exit 1; fi
             cp target/packages/*.pkg.tar.zst /out/'
       - uses: actions/upload-artifact@v4
         with:
