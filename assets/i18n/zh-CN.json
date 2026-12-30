@@ -108,6 +108,10 @@
 
   "topbar.add_music": "添加音乐",
   "topbar.scanning": "正在扫描…",
+  "topbar.scan_progress": "{percent}% · {processed} / {total}",
+  "topbar.scan_preparing": "正在统计文件… {found}",
+  "topbar.scan_eta": "剩余约 {time}",
+  "topbar.scan_cancel_hint": "点击取消",
   "topbar.empty_library": "曲库为空 · 请选择音乐文件夹",
   "topbar.collection_subtitle": "{collection} · 曲目：{tracks} · Hi-Res：{hires}",
   "topbar.demo_collection": "演示曲库",

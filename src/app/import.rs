@@ -1,6 +1,42 @@
 use super::*;
 
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ScanProgressView {
+    pub preparing: bool,
+    pub discovered: usize,
+    pub total: usize,
+    pub processed: usize,
+    pub percent: usize,
+    pub eta_secs: Option<f64>,
+}
+
 impl ShoalApp {
+    pub(crate) fn scan_progress_view(&self) -> Option<ScanProgressView> {
+        if !self.scanning {
+            return None;
+        }
+        let snap = self.scan_progress.snapshot();
+        let percent = if snap.total > 0 {
+            snap.processed.min(snap.total) * 100 / snap.total
+        } else {
+            0
+        };
+        let elapsed = self.scan_started.elapsed().as_secs_f64();
+        let eta_secs = if !snap.preparing && snap.total > 0 && snap.processed > 0 {
+            let remaining = snap.total.saturating_sub(snap.processed);
+            (remaining > 0).then(|| elapsed * remaining as f64 / snap.processed as f64)
+        } else {
+            None
+        };
+        Some(ScanProgressView {
+            preparing: snap.preparing,
+            discovered: snap.discovered,
+            total: snap.total,
+            processed: snap.processed,
+            percent,
+            eta_secs,
+        })
+    }
     // ── Scanning / importing ──────────────────────────────────────────
     pub(super) fn start_scan(&mut self, paths: Vec<PathBuf>, label: String) {
         let mut existing: Vec<PathBuf> = Vec::new();
@@ -39,6 +75,9 @@ impl ShoalApp {
         self.scan_cancel.store(true, Ordering::Relaxed);
         let cancel = Arc::new(AtomicBool::new(false));
         self.scan_cancel = cancel.clone();
+        let progress = Arc::new(ScanProgress::new());
+        self.scan_progress = progress.clone();
+        self.scan_started = Instant::now();
         let known: std::collections::HashMap<PathBuf, crate::model::FileStamp> = self
             .library
             .tracks
@@ -47,21 +86,13 @@ impl ShoalApp {
             .collect();
         let (tx, rx) = channel::<ScanReport>();
         std::thread::spawn(move || {
-            let mut merged = ScanReport::default();
-            for path in existing {
-                if cancel.load(Ordering::Relaxed) {
-                    merged.cancelled = true;
-                    break;
-                }
-                let r = crate::model::scan_path_incremental(&path, &known, Some(&cancel));
-                let cancelled = r.cancelled;
-                merged.merge(r);
-                if cancelled || cancel.load(Ordering::Relaxed) {
-                    merged.cancelled = true;
-                    break;
-                }
-            }
-            let _ = tx.send(merged);
+            let report = crate::model::scan_paths_incremental(
+                &existing,
+                &known,
+                Some(&cancel),
+                Some(&progress),
+            );
+            let _ = tx.send(report);
         });
         self.scan_rx = Some(rx);
     }

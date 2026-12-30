@@ -108,6 +108,10 @@
 
   "topbar.add_music": "Добавить музыку",
   "topbar.scanning": "Сканирование…",
+  "topbar.scan_progress": "{percent}% · {processed} / {total}",
+  "topbar.scan_preparing": "Подсчёт файлов… {found}",
+  "topbar.scan_eta": "осталось ~{time}",
+  "topbar.scan_cancel_hint": "Нажмите, чтобы отменить",
   "topbar.empty_library": "Библиотека пуста · выберите папку с музыкой",
   "topbar.collection_subtitle": "{collection} · треков: {tracks} · Hi-Res: {hires}",
   "topbar.demo_collection": "Демо-коллекция",

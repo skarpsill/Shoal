@@ -7,10 +7,11 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering as AtomicOrdering};
 use std::sync::{Arc, OnceLock};
 use std::time::UNIX_EPOCH;
 
+use lofty::config::ParseOptions;
 use lofty::picture::PictureType;
 use lofty::prelude::{Accessor, AudioFile, TaggedFileExt};
 use lofty::probe::Probe;
@@ -872,9 +873,18 @@ impl Library {
             }
         }
 
+        if let Some(max_id) = self.tracks.iter().map(|t| t.id).max() {
+            if self.next_id <= max_id {
+                self.next_id = max_id.saturating_add(1);
+            }
+        }
+        if self.next_id == 0 {
+            self.next_id = 1;
+        }
         for mut track in unmatched_fresh {
             if track.id == 0 {
-                track.id = self.assign_id();
+                track.id = self.next_id;
+                self.next_id = self.next_id.saturating_add(1);
                 update.added_ids.push(track.id);
             }
             self.tracks.push(track);
@@ -972,6 +982,14 @@ impl Library {
 
         let mut added_ids: Vec<u64> = Vec::new();
         let mut added_hires_ids: Vec<u64> = Vec::new();
+        if let Some(max_id) = self.tracks.iter().map(|t| t.id).max() {
+            if self.next_id <= max_id {
+                self.next_id = max_id.saturating_add(1);
+            }
+        }
+        if self.next_id == 0 {
+            self.next_id = 1;
+        }
 
         for mut track in tracks {
             if let Some(path) = track.path.as_deref() {
@@ -980,7 +998,10 @@ impl Library {
                 }
             }
             if track.id == 0 {
-                track.id = self.assign_id();
+                track.id = self.next_id;
+                self.next_id = self.next_id.saturating_add(1);
+            } else if track.id >= self.next_id {
+                self.next_id = track.id.saturating_add(1);
             }
             let id = track.id;
             if track.is_hires() {
@@ -1513,6 +1534,43 @@ impl ScanReport {
     }
 }
 
+#[derive(Default)]
+struct WorkerResult {
+    tracks: Vec<Track>,
+    scanned_files: usize,
+    unchanged_files: usize,
+    skipped_files: usize,
+    dsd_found: usize,
+}
+
+impl WorkerResult {
+    fn merge(&mut self, other: WorkerResult) {
+        self.tracks.extend(other.tracks);
+        self.scanned_files += other.scanned_files;
+        self.unchanged_files += other.unchanged_files;
+        self.skipped_files += other.skipped_files;
+        self.dsd_found += other.dsd_found;
+    }
+}
+
+fn scan_worker_count(file_count: usize) -> usize {
+    if file_count == 0 {
+        return 0;
+    }
+    let cpus = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1)
+        .clamp(1, 64);
+    // Two workers per core hide file-open/tag-read I/O latency while keeping
+    // the CPU-bound metadata parsing busy on every core.
+    let cpus = std::env::var("SHOAL_SCAN_THREADS")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+        .filter(|v| *v > 0)
+        .unwrap_or(cpus.saturating_mul(2));
+    cpus.min(64).min(file_count).max(1)
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct ScanUpdate {
     pub added_ids: Vec<u64>,
@@ -1520,6 +1578,60 @@ pub struct ScanUpdate {
     pub moved_ids: Vec<u64>,
     pub removed_ids: Vec<u64>,
     pub had_demo: bool,
+}
+
+/// Shared live progress for a background scan (collected atomics, no locks).
+#[derive(Debug, Default)]
+pub struct ScanProgress {
+    preparing: AtomicBool,
+    discovered: AtomicUsize,
+    total: AtomicUsize,
+    processed: AtomicUsize,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ScanProgressSnapshot {
+    pub preparing: bool,
+    pub discovered: usize,
+    pub total: usize,
+    pub processed: usize,
+}
+
+impl ScanProgress {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn snapshot(&self) -> ScanProgressSnapshot {
+        ScanProgressSnapshot {
+            preparing: self.preparing.load(AtomicOrdering::Relaxed),
+            discovered: self.discovered.load(AtomicOrdering::Relaxed),
+            total: self.total.load(AtomicOrdering::Relaxed),
+            processed: self.processed.load(AtomicOrdering::Relaxed),
+        }
+    }
+
+    fn begin_collection(&self) {
+        self.preparing.store(true, AtomicOrdering::Relaxed);
+        self.discovered.store(0, AtomicOrdering::Relaxed);
+        self.total.store(0, AtomicOrdering::Relaxed);
+        self.processed.store(0, AtomicOrdering::Relaxed);
+    }
+
+    fn note_discovered(&self) {
+        self.discovered.fetch_add(1, AtomicOrdering::Relaxed);
+    }
+
+    fn begin_processing(&self, total: usize) {
+        self.total.store(total, AtomicOrdering::Relaxed);
+        self.preparing.store(false, AtomicOrdering::Relaxed);
+    }
+
+    fn add_processed(&self, count: usize) {
+        if count > 0 {
+            self.processed.fetch_add(count, AtomicOrdering::Relaxed);
+        }
+    }
 }
 
 /// Scan a single audio file or a directory recursively for audio metadata.
@@ -1535,40 +1647,211 @@ pub fn scan_path_incremental(
     known: &HashMap<PathBuf, FileStamp>,
     cancel: Option<&AtomicBool>,
 ) -> ScanReport {
+    scan_paths_incremental(&[path.to_path_buf()], known, cancel, None)
+}
+
+/// Incremental scan for several roots with one shared progress counter.
+pub fn scan_paths_incremental(
+    paths: &[PathBuf],
+    known: &HashMap<PathBuf, FileStamp>,
+    cancel: Option<&AtomicBool>,
+    progress: Option<&ScanProgress>,
+) -> ScanReport {
     let mut report = ScanReport::default();
-    if cancel.is_some_and(|flag| flag.load(AtomicOrdering::Relaxed)) {
+    if let Some(progress) = progress {
+        progress.begin_collection();
+    }
+    let cancelled = || cancel.is_some_and(|flag| flag.load(AtomicOrdering::Relaxed));
+    if cancelled() {
         report.cancelled = true;
+        if let Some(progress) = progress {
+            progress.begin_processing(0);
+        }
         return report;
     }
-    let metadata = match fs::metadata(path) {
-        Ok(meta) => meta,
-        Err(_) => {
-            report.incomplete_roots.push(path.to_path_buf());
-            return report;
-        }
-    };
 
-    if metadata.is_file() {
-        scan_single_file(path, &mut report, known, cancel);
+    struct RootPlan {
+        root: PathBuf,
+        is_dir: bool,
+        complete: bool,
+        files: Vec<PathBuf>,
+    }
+    let mut plans: Vec<RootPlan> = Vec::new();
+    let mut files_seen = 0usize;
+    for path in paths {
+        if cancelled() {
+            report.cancelled = true;
+            break;
+        }
+        let metadata = match fs::metadata(path) {
+            Ok(meta) => meta,
+            Err(_) => {
+                report.incomplete_roots.push(path.clone());
+                continue;
+            }
+        };
+        if metadata.is_file() {
+            let mut files = Vec::new();
+            if let Some(ext) = extension_lower(path) {
+                if is_supported_extension(&ext) {
+                    if let Some(progress) = progress {
+                        progress.note_discovered();
+                    }
+                    report.seen_paths.insert(path.clone());
+                    files.push(path.clone());
+                }
+            }
+            plans.push(RootPlan {
+                root: path.clone(),
+                is_dir: false,
+                complete: true,
+                files,
+            });
+        } else if metadata.is_dir() {
+            let mut files = Vec::new();
+            let complete = collect_files(
+                path,
+                0,
+                &mut files,
+                &mut files_seen,
+                &mut report,
+                cancel,
+                progress,
+            );
+            plans.push(RootPlan {
+                root: path_key(path),
+                is_dir: true,
+                complete,
+                files,
+            });
+        }
+    }
+
+    let total: usize = plans.iter().map(|plan| plan.files.len()).sum();
+    if let Some(progress) = progress {
+        progress.begin_processing(total);
+    }
+    // Collect all supported files up front so one worker pool can use every
+    // available core across roots; keep plan boundaries for folder pruning.
+    let mut had_dir = false;
+    for plan in &plans {
+        if plan.is_dir {
+            had_dir = true;
+        }
+    }
+    for plan in plans {
         if report.cancelled {
-            report.incomplete_roots.push(path.to_path_buf());
-        } else {
-            report.complete_roots.push(path.to_path_buf());
+            break;
         }
-    } else if metadata.is_dir() {
-        let mut files_seen = 0usize;
-        let complete = scan_dir(path, 0, &mut report, &mut files_seen, known, cancel);
-        if report.scanned_files > 0 {
-            report.from_dirs = 1;
+        let root_has_files = !plan.files.is_empty();
+        if plan.is_dir && root_has_files {
+            report.from_dirs += 1;
+        } else if !plan.is_dir && plan.complete && !report.cancelled {
+            report.complete_roots.push(plan.root.clone());
         }
-        if !report.cancelled {
-            report.tracks.sort_by(|a, b| compare_scanned_tracks(a, b));
+        let mut worker_merged = WorkerResult::default();
+        let worker_count = scan_worker_count(plan.files.len());
+        if worker_count > 0 {
+            let files = &plan.files;
+            let next_index = AtomicUsize::new(0);
+            let mut merged_workers: Vec<WorkerResult> = Vec::with_capacity(worker_count);
+            std::thread::scope(|scope| {
+                let mut handles = Vec::with_capacity(worker_count);
+                for _ in 0..worker_count {
+                    let files_ref: &[PathBuf] = files.as_slice();
+                    let known_ref = known;
+                    let cancel_ref = cancel;
+                    let progress_ref = progress;
+                    let next_ref = &next_index;
+                    handles.push(scope.spawn(move || {
+                        let mut local = WorkerResult::default();
+                        // Batch work-list and progress atomics to avoid per-file
+                        // cache-line contention across workers; the UI still updates
+                        // every few files.
+                        const CHUNK: usize = 8;
+                        loop {
+                            if cancel_ref.is_some_and(|flag| flag.load(AtomicOrdering::Relaxed)) {
+                                break;
+                            }
+                            let start = next_ref.fetch_add(CHUNK, AtomicOrdering::Relaxed);
+                            if start >= files_ref.len() {
+                                break;
+                            }
+                            let end = (start + CHUNK).min(files_ref.len());
+                            let mut processed = 0usize;
+                            for path in &files_ref[start..end] {
+                                if cancel_ref.is_some_and(|flag| flag.load(AtomicOrdering::Relaxed))
+                                {
+                                    break;
+                                }
+                                let outcome =
+                                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                                        scan_file(path, known_ref)
+                                    }));
+                                match outcome {
+                                    Ok(file_scan) => {
+                                        local.scanned_files += 1;
+                                        if file_scan.dsd {
+                                            local.dsd_found += 1;
+                                        }
+                                        if file_scan.unchanged {
+                                            local.unchanged_files += 1;
+                                        } else if file_scan.skipped {
+                                            local.skipped_files += 1;
+                                        }
+                                        if let Some(track) = file_scan.track {
+                                            local.tracks.push(track);
+                                        }
+                                    }
+                                    Err(_) => {
+                                        local.scanned_files += 1;
+                                        local.skipped_files += 1;
+                                        eprintln!("Shoal: tag reader panic on {}", path.display());
+                                    }
+                                }
+                                processed += 1;
+                            }
+                            if let Some(progress) = progress_ref {
+                                progress.add_processed(processed);
+                            }
+                        }
+                        local
+                    }));
+                }
+                for handle in handles {
+                    if let Ok(local) = handle.join() {
+                        merged_workers.push(local);
+                    }
+                }
+            });
+            for local in merged_workers {
+                worker_merged.merge(local);
+            }
         }
-        if complete && !report.cancelled {
-            report.complete_roots.push(path_key(path));
-        } else {
-            report.incomplete_roots.push(path_key(path));
+        report.tracks.extend(worker_merged.tracks);
+        report.scanned_files += worker_merged.scanned_files;
+        report.unchanged_files += worker_merged.unchanged_files;
+        report.skipped_files += worker_merged.skipped_files;
+        report.dsd_found += worker_merged.dsd_found;
+        if cancelled() {
+            report.cancelled = true;
         }
+        if plan.is_dir {
+            if plan.complete && !report.cancelled {
+                report.complete_roots.push(plan.root);
+            } else {
+                report.incomplete_roots.push(plan.root);
+            }
+        }
+        if report.cancelled {
+            break;
+        }
+    }
+    if cancelled() {
+        report.cancelled = true;
+    }
+    if had_dir && !report.cancelled {
+        report.tracks.sort_by(|a, b| compare_scanned_tracks(a, b));
     }
     report
 }
@@ -1877,26 +2160,27 @@ fn extension_lower(path: &Path) -> Option<String> {
         .map(|ext| ext.trim().to_ascii_lowercase())
 }
 
-fn scan_dir(
+#[allow(clippy::too_many_arguments)]
+fn collect_files(
     dir: &Path,
     depth: u8,
-    report: &mut ScanReport,
+    out: &mut Vec<PathBuf>,
     files_seen: &mut usize,
-    known: &HashMap<PathBuf, FileStamp>,
+    report: &mut ScanReport,
     cancel: Option<&AtomicBool>,
+    progress: Option<&ScanProgress>,
 ) -> bool {
     if cancel.is_some_and(|flag| flag.load(AtomicOrdering::Relaxed)) {
         report.cancelled = true;
         return false;
     }
     if *files_seen >= MAX_SCAN_FILES {
-        return true;
+        return false;
     }
     let read_dir = match fs::read_dir(dir) {
         Ok(rd) => rd,
         Err(_) => return false,
     };
-
     let mut entries: Vec<fs::DirEntry> = Vec::new();
     for entry in read_dir {
         match entry {
@@ -1914,7 +2198,7 @@ fn scan_dir(
             return false;
         }
         if *files_seen >= MAX_SCAN_FILES {
-            break;
+            return false;
         }
         let name = entry.file_name();
         if name.to_string_lossy().starts_with('.') {
@@ -1935,9 +2219,15 @@ fn scan_dir(
             }
         } else if file_type.is_file() {
             *files_seen += 1;
-            scan_single_file(&entry.path(), report, known, cancel);
-            if report.cancelled {
-                return false;
+            let path = entry.path();
+            if let Some(ext) = extension_lower(&path) {
+                if is_supported_extension(&ext) {
+                    if let Some(progress) = progress {
+                        progress.note_discovered();
+                    }
+                    report.seen_paths.insert(path.clone());
+                    out.push(path);
+                }
             }
         }
     }
@@ -1948,9 +2238,17 @@ fn scan_dir(
             return false;
         }
         if *files_seen >= MAX_SCAN_FILES {
-            break;
+            return false;
         }
-        if !scan_dir(&subdir, depth + 1, report, files_seen, known, cancel) {
+        if !collect_files(
+            &subdir,
+            depth + 1,
+            out,
+            files_seen,
+            report,
+            cancel,
+            progress,
+        ) {
             complete = false;
             if report.cancelled {
                 return false;
@@ -1960,44 +2258,43 @@ fn scan_dir(
     complete
 }
 
-fn scan_single_file(
-    path: &Path,
-    report: &mut ScanReport,
-    known: &HashMap<PathBuf, FileStamp>,
-    cancel: Option<&AtomicBool>,
-) {
-    if cancel.is_some_and(|flag| flag.load(AtomicOrdering::Relaxed)) {
-        report.cancelled = true;
-        return;
-    }
+#[derive(Default)]
+struct FileScan {
+    track: Option<Track>,
+    dsd: bool,
+    unchanged: bool,
+    skipped: bool,
+}
+
+fn scan_file(path: &Path, known: &HashMap<PathBuf, FileStamp>) -> FileScan {
+    let mut result = FileScan::default();
     let Some(ext) = extension_lower(path) else {
-        return;
+        return result;
     };
     if !is_supported_extension(&ext) {
-        return;
+        return result;
     }
     if ext == "dsf" || ext == "dff" {
-        report.dsd_found += 1;
+        result.dsd = true;
     }
-    report.scanned_files += 1;
-    report.seen_paths.insert(path.to_path_buf());
     let stamp = match fs::metadata(path) {
         Ok(meta) => metadata_stamp(&meta),
         Err(_) => {
-            report.skipped_files += 1;
-            return;
+            result.skipped = true;
+            return result;
         }
     };
     if let Some(known_stamp) = known.get(path) {
         if *known_stamp == stamp {
-            report.unchanged_files += 1;
-            return;
+            result.unchanged = true;
+            return result;
         }
     }
     match read_track_with_stamp(path, &ext, stamp) {
-        Some(track) => report.tracks.push(track),
-        None => report.skipped_files += 1,
+        Some(track) => result.track = Some(track),
+        None => result.skipped = true,
     }
+    result
 }
 
 fn clean_tag(value: Option<std::borrow::Cow<'_, str>>) -> Option<String> {
@@ -2007,10 +2304,14 @@ fn clean_tag(value: Option<std::borrow::Cow<'_, str>>) -> Option<String> {
 }
 
 fn read_track_with_stamp(path: &Path, ext: &str, stamp: FileStamp) -> Option<Track> {
+    // Cover art is decoded lazily only for visible rows. Skipping picture
+    // payloads here avoids reading megabytes of embedded art per file while
+    // scanning large hi-res collections.
+    let parse_options = ParseOptions::new().read_cover_art(false);
     let tagged = Probe::open(path)
         .ok()
         .and_then(|probe| probe.guess_file_type().ok())
-        .and_then(|probe| probe.read().ok());
+        .and_then(|probe| probe.options(parse_options).read().ok());
 
     let mut sample_rate = 0u32;
     let mut bit_depth = 0u8;
@@ -3101,5 +3402,119 @@ mod tests {
         let update = library.apply_scan(&mut unavailable);
         assert!(update.added_ids.is_empty() && update.removed_ids.is_empty());
         assert_eq!(library.tracks.len(), 2);
+    }
+    #[test]
+    fn scan_progress_reports_discovery_total_and_processed() {
+        let temp = TempDirGuard::new("progress");
+        let dir = temp.path();
+        for name in ["a.wav", "b.wav", "c.wav"] {
+            write_silent_wav(&dir.join(name), 44_100, 2, 16, 441);
+        }
+        fs::write(dir.join("notes.txt"), b"x").unwrap();
+        let progress = ScanProgress::new();
+        let report =
+            scan_paths_incremental(&[dir.to_path_buf()], &HashMap::new(), None, Some(&progress));
+        assert_eq!(report.tracks.len(), 3);
+        let snap = progress.snapshot();
+        assert!(!snap.preparing);
+        assert_eq!(snap.discovered, 3);
+        assert_eq!(snap.total, 3);
+        assert_eq!(snap.processed, 3);
+
+        let known: HashMap<PathBuf, FileStamp> = report
+            .tracks
+            .iter()
+            .map(|t| (t.path.clone().unwrap(), t.file_stamp()))
+            .collect();
+        let repeat_progress = ScanProgress::new();
+        let repeat =
+            scan_paths_incremental(&[dir.to_path_buf()], &known, None, Some(&repeat_progress));
+        assert!(repeat.tracks.is_empty());
+        let snap = repeat_progress.snapshot();
+        assert_eq!(snap.total, 3);
+        assert_eq!(snap.processed, 3);
+        assert_eq!(snap.discovered, 3);
+
+        let cancel = AtomicBool::new(true);
+        let cancelled_progress = ScanProgress::new();
+        let cancelled = scan_paths_incremental(
+            &[dir.to_path_buf()],
+            &known,
+            Some(&cancel),
+            Some(&cancelled_progress),
+        );
+        assert!(cancelled.cancelled);
+        let snap = cancelled_progress.snapshot();
+        assert!(!snap.preparing);
+        assert_eq!(snap.processed, 0);
+    }
+    fn cpu_ticks() -> Option<u64> {
+        let stat = fs::read_to_string("/proc/self/stat").ok()?;
+        let close = stat.rfind(')')?;
+        let fields: Vec<&str> = stat[close + 2..].split_whitespace().collect();
+        let utime: u64 = fields.get(11)?.parse().ok()?;
+        let stime: u64 = fields.get(12)?.parse().ok()?;
+        Some(utime + stime)
+    }
+
+    #[test]
+    #[ignore = "CPU/parallel scan benchmark; run in release with --ignored --nocapture"]
+    fn bench_parallel_scan_cpu() {
+        let count: usize = std::env::var("SHOAL_SCAN_BENCH_FILES")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(15_000);
+        let temp = TempDirGuard::new("scan_bench");
+        let dir = temp.path();
+        let mut current_album = PathBuf::new();
+        for i in 0..count {
+            if i % 20 == 0 {
+                current_album = dir.join(format!("album-{:04}", i / 20));
+                fs::create_dir_all(&current_album).unwrap();
+            }
+            write_silent_wav(
+                &current_album.join(format!("{i:06}.wav")),
+                44_100,
+                2,
+                16,
+                441,
+            );
+        }
+        let progress = ScanProgress::new();
+        let before = cpu_ticks();
+        let started = std::time::Instant::now();
+        let report =
+            scan_paths_incremental(&[dir.to_path_buf()], &HashMap::new(), None, Some(&progress));
+        let elapsed = started.elapsed().as_secs_f64();
+        let after = cpu_ticks();
+        let snap = progress.snapshot();
+        let cpu_percent = match (before, after) {
+            (Some(a), Some(b)) if elapsed > 0.0 => {
+                ((b.saturating_sub(a)) as f64 / 100.0 / elapsed) * 100.0
+            }
+            _ => 0.0,
+        };
+        let apply_started = std::time::Instant::now();
+        let mut library = Library::default();
+        let mut report = report;
+        let update = library.apply_scan(&mut report);
+        let apply_ms = apply_started.elapsed().as_secs_f64() * 1000.0;
+        let tree_started = std::time::Instant::now();
+        library.rebuild_folder_tree();
+        let tree_ms = tree_started.elapsed().as_secs_f64() * 1000.0;
+        println!(
+            "SCAN_BENCH files={count} elapsed_ms={:.1} cpu_percent={cpu_percent:.0} workers={} tracks={} processed={} total={} added={} apply_ms={apply_ms:.1} tree_ms={tree_ms:.1}",
+            elapsed * 1000.0,
+            scan_worker_count(count),
+            report.tracks.len(),
+            snap.processed,
+            snap.total,
+            update.added_ids.len()
+        );
+        assert_eq!(report.tracks.len(), 0);
+        assert_eq!(update.added_ids.len(), count);
+        assert_eq!(library.tracks.len(), count);
+        assert_eq!(snap.processed, count);
+        assert_eq!(snap.total, count);
     }
 }

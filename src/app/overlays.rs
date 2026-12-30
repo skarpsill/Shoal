@@ -230,12 +230,23 @@ impl ShoalApp {
                                         .color(TEXT_FAINT),
                                 );
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    if self.scanning {
+                                    if let Some(progress) = self.scan_progress_view() {
                                         ui.add(egui::Spinner::new().color(GOLD));
+                                        let text = if progress.preparing {
+                                            tr!(
+                                                "topbar.scan_preparing",
+                                                found = progress.discovered
+                                            )
+                                        } else {
+                                            tr!(
+                                                "topbar.scan_progress",
+                                                percent = progress.percent,
+                                                processed = progress.processed.min(progress.total),
+                                                total = progress.total
+                                            )
+                                        };
                                         ui.label(
-                                            RichText::new(crate::i18n::t("topbar.scanning"))
-                                                .font(medium(12.0))
-                                                .color(TEXT_SOFT),
+                                            RichText::new(text).font(medium(12.0)).color(TEXT_SOFT),
                                         );
                                     } else if gold_button(
                                         ui,

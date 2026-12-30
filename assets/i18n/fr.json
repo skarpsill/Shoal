@@ -108,6 +108,10 @@
 
   "topbar.add_music": "Ajouter de la musique",
   "topbar.scanning": "Analyse…",
+  "topbar.scan_progress": "{percent}% · {processed} / {total}",
+  "topbar.scan_preparing": "Comptage des fichiers… {found}",
+  "topbar.scan_eta": "reste ~{time}",
+  "topbar.scan_cancel_hint": "Cliquez pour annuler",
   "topbar.empty_library": "Bibliothèque vide · choisissez un dossier de musique",
   "topbar.collection_subtitle": "{collection} · Pistes : {tracks} · Hi-Res : {hires}",
   "topbar.demo_collection": "Collection de démonstration",

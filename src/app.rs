@@ -29,7 +29,9 @@ use crate::audio::{
     analyze_track, leveling_gain_db, list_output_devices, AudioEngine, AudioSettings, DsdMode,
     DsdPcmRatio, LoudnessResult, OutputDevice,
 };
-use crate::model::{expand_tilde, Library, LibraryStats, ScanReport, SmartPlaylist, Track};
+use crate::model::{
+    expand_tilde, Library, LibraryStats, ScanProgress, ScanReport, SmartPlaylist, Track,
+};
 use crate::settings::{self, AppSettings};
 use crate::storage;
 use crate::theme::*;
@@ -254,6 +256,8 @@ pub struct ShoalApp {
     pub(crate) scanning: bool,
     scan_rx: Option<Receiver<ScanReport>>,
     scan_cancel: Arc<AtomicBool>,
+    scan_progress: Arc<ScanProgress>,
+    scan_started: Instant,
     pub(crate) scan_label: String,
     pub(crate) toast: Option<Toast>,
 
@@ -539,6 +543,8 @@ impl ShoalApp {
             scanning: false,
             scan_rx: None,
             scan_cancel: Arc::new(AtomicBool::new(false)),
+            scan_progress: Arc::new(ScanProgress::new()),
+            scan_started: Instant::now(),
             scan_label: String::new(),
             toast: None,
             screenshot_mode,

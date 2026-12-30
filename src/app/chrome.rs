@@ -452,11 +452,16 @@ impl ShoalApp {
     pub(super) fn topbar(&mut self, ui: &mut Ui) {
         let rect = ui.max_rect();
         let gap = 12.0;
-        let add_w = text_width(
-            ui.painter(),
-            crate::i18n::t("topbar.add_music"),
-            &bold(13.5),
-        ) + 58.0;
+        let scan_view = self.scan_progress_view();
+        let add_w = if scan_view.is_some() {
+            286.0
+        } else {
+            text_width(
+                ui.painter(),
+                crate::i18n::t("topbar.add_music"),
+                &bold(13.5),
+            ) + 58.0
+        };
         let search_w = (rect.width() * 0.25).clamp(190.0, 262.0);
         let toolbar_left = rect.right() - search_w - gap - add_w;
         let y = rect.center().y - 19.0;
@@ -533,20 +538,100 @@ impl ShoalApp {
                 .max_rect(add_rect)
                 .layout(Layout::left_to_right(Align::Center)),
         );
-        let add_clicked = if self.scanning {
-            add_ui
-                .add(
-                    egui::Button::new(
-                        RichText::new(crate::i18n::t("topbar.scanning"))
-                            .font(medium(12.5))
-                            .color(GOLD_BRIGHT),
-                    )
-                    .fill(with_alpha(GOLD, 18))
-                    .stroke(Stroke::new(1.0, with_alpha(GOLD, 90)))
-                    .corner_radius(11)
-                    .min_size(Vec2::new(add_w, 38.0)),
-                )
-                .clicked()
+        let add_clicked = if let Some(progress) = scan_view {
+            let (rect, resp) = add_ui.allocate_exact_size(Vec2::new(add_w, 38.0), Sense::click());
+            if resp.hovered() {
+                add_ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            }
+            let clicked = resp.clicked();
+            let time = add_ui.ctx().input(|i| i.time) as f32;
+            {
+                let p = add_ui.painter();
+                p.rect(
+                    rect,
+                    11.0,
+                    with_alpha(GOLD, 18),
+                    Stroke::new(1.0, with_alpha(GOLD, 90)),
+                    StrokeKind::Inside,
+                );
+                let bar = Rect::from_min_size(
+                    Pos2::new(rect.left() + 12.0, rect.bottom() - 11.0),
+                    Vec2::new(rect.width() - 24.0, 5.0),
+                );
+                p.rect_filled(bar, 2.5, Color32::from_rgb(26, 36, 50));
+                let text_y = rect.center().y - 5.0;
+                if progress.preparing {
+                    let text = tr!("topbar.scan_preparing", found = progress.discovered);
+                    let f = medium(10.6);
+                    p.text(
+                        Pos2::new(rect.left() + 12.0, text_y),
+                        Align2::LEFT_CENTER,
+                        fit_text(p, &text, &f, rect.width() - 24.0),
+                        f,
+                        GOLD_BRIGHT,
+                    );
+                    let seg_w = bar.width() * 0.28;
+                    let pos = (time * 0.7).rem_euclid(1.0);
+                    let seg = Rect::from_min_size(
+                        Pos2::new(bar.left() + pos * (bar.width() - seg_w), bar.top()),
+                        Vec2::new(seg_w, bar.height()),
+                    );
+                    p.rect_filled(seg, 2.5, GOLD_BRIGHT);
+                } else {
+                    let processed = progress.processed.min(progress.total);
+                    let left = tr!(
+                        "topbar.scan_progress",
+                        percent = progress.percent,
+                        processed = processed,
+                        total = progress.total
+                    );
+                    let eta = progress
+                        .eta_secs
+                        .map(|secs| tr!("topbar.scan_eta", time = fmt_time(secs)));
+                    let eta_f = regular(9.4);
+                    let eta_w = eta
+                        .as_ref()
+                        .map(|s| text_width(p, s, &eta_f))
+                        .unwrap_or(0.0);
+                    let left_f = medium(10.4);
+                    let max_left =
+                        (rect.width() - 24.0 - if eta.is_some() { eta_w + 8.0 } else { 0.0 })
+                            .max(40.0);
+                    p.text(
+                        Pos2::new(rect.left() + 12.0, text_y),
+                        Align2::LEFT_CENTER,
+                        fit_text(p, &left, &left_f, max_left),
+                        left_f,
+                        GOLD_BRIGHT,
+                    );
+                    if let Some(eta) = eta {
+                        p.text(
+                            Pos2::new(rect.right() - 12.0, text_y),
+                            Align2::RIGHT_CENTER,
+                            eta,
+                            eta_f,
+                            TEXT_DIM,
+                        );
+                    }
+                    let frac = if progress.total > 0 {
+                        processed as f32 / progress.total as f32
+                    } else {
+                        0.0
+                    };
+                    let fill_w = bar.width() * frac.clamp(0.0, 1.0);
+                    if fill_w > 0.0 {
+                        p.rect_filled(
+                            Rect::from_min_size(bar.min, Vec2::new(fill_w, bar.height())),
+                            2.5,
+                            GOLD_BRIGHT,
+                        );
+                    }
+                }
+            }
+            if resp.hovered() {
+                let _ = resp.on_hover_text(crate::i18n::t("topbar.scan_cancel_hint"));
+            }
+            clicked
         } else {
             gold_button(
                 &mut add_ui,

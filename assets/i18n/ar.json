@@ -108,6 +108,10 @@
 
   "topbar.add_music": "إضافة موسيقى",
   "topbar.scanning": "جارٍ الفحص…",
+  "topbar.scan_progress": "{percent}% · {processed} / {total}",
+  "topbar.scan_preparing": "جارٍ عدّ الملفات… {found}",
+  "topbar.scan_eta": "متبقٍ ~{time}",
+  "topbar.scan_cancel_hint": "انقر للإلغاء",
   "topbar.empty_library": "المكتبة فارغة · اختر مجلدًا للموسيقى",
   "topbar.collection_subtitle": "{collection} · المقاطع: {tracks} · Hi-Res: {hires}",
   "topbar.demo_collection": "مجموعة تجريبية",
