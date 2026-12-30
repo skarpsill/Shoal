@@ -1,91 +1,57 @@
-# Shoal
+<p align="center">
+  <img src="assets/icons/shoal-256.png" width="136" height="136" alt="Shoal">
+</p>
+<h1 align="center">Shoal</h1>
+<p align="center">
+  <strong>Hi-Fi плеер для вашей музыкальной коллекции</strong><br>
+  Windows &nbsp; · &nbsp; Linux &nbsp; · &nbsp; macOS
+</p>
+<p align="center"><strong>Русский</strong> · <a href="README.en.md">English</a></p>
+<p align="center">
+  <a href="https://github.com/skarpsill/Shoal/releases/tag/v0.2.0-rc.1"><strong>Скачать 0.2.0 RC1</strong></a> &nbsp; · &nbsp;
+  <a href="https://github.com/skarpsill/Shoal/releases">Все релизы</a> &nbsp; · &nbsp;
+  <a href="GUIDE.md">Техническое руководство</a>
+</p>
 
-Лёгкий hi-fi аудиоплеер для Windows, Linux и macOS на Rust + egui/eframe.
+Перетащите папку с музыкой в Shoal и включите первый трек. Плеер пройдёт по файлам в порядке их имён и сам перейдёт к следующей папке. Это удобно для концертных записей и сборников, даже если в них нет тегов.
 
-## Что умеет
+## Как слушать
 
-- **Настройки:** сохраняются в `<Документы>/Shoal/settings.json` рядом с `library.json`/`session.json` (атомарно, с `.bak`), поэтому подхватываются после переустановки; `session.json` хранит только окно, очередь и позицию. Данные из прежнего каталога `<Документы>/PlayCraft` переносятся автоматически.
-- **Библиотека:** импорт файлов и папок перетаскиванием или по пути, поиск, фильтры качества, избранное, удаление треков, обложки и теги.
-- **Плейлисты:** обычные подборки и умные подборки по метаданным (исполнитель, жанр), которые пересобираются вместе с медиатекой.
-- **Папки:** отдельный раздел, группировка по реальным каталогам и проигрывание по именам файлов. После последнего трека папки плеер автоматически переходит к следующей папке. Порядок не зависит от тегов, поэтому кириллица, японский и китайский текст в метаданных не ломают очередь. Для CJK-текста подключается системный шрифт.
-- **AIFF / AIFF-C:** собственный streaming-парсер (`src/audio/formats/aiff.rs`): AIFF PCM big-endian 8–32 бит, AIFF-C `NONE`/`twos`/`sowt` (little-endian), `in24`/`in32`/`23ni`/`42ni`, `fl32`/`fl64`, 80-bit extended sample rate, `SSND.offset`/padding, seek; integer PCM отдаёт точный left-justified i32 для bypass, float64 без f32-потери, многоканальные 5.1/7.1 сводятся по BS.775; сжатые IMA4/A-law/μ-law помечаются lossy.
-- **ALAC (M4A/MP4/CAF):** кодек определяется по контейнеру, а не по расширению (`src/audio/formats/alac.rs`): ALAC в `.m4a/.mp4/.m4b/.caf` отображается как lossless ALAC (AAC в M4A остаётся lossy); 16/20/24/32 бит, mono/stereo exact left-justified i32 для bit-exact bypass, 5.1/7.1 сводятся по BS.775; gapless-обрезка по `iTunSMPB`, MP4 `elst` и CAF `pakt` (priming/remainder/valid frames), файлы без метаданных не обрезаются; sample-accurate seek.
-- **FLAC:** собственный pure-Rust декодер (RFC 9639, `src/audio/formats/flac.rs`): 4–32 бит, 1–8 каналов, частоты до 1 048 575 Гц (включая 352,8/384/768 кГц), независимые/L-S/R-S/M-S стерео-режимы с 33-битным side-каналом, fixed/LPC-предикторы, Rice/Rice2/escape, variable block size, seek по SEEKTABLE/покадрово; точный i32 master-путь, CRC8/CRC16 и инкрементальный MD5 с предупреждением при несовпадении; MQA-файлы играются как обычный FLAC и помечаются «FLAC · MQA (без unfold)».
-- **WAV / RF64 / BW64 / BWF / Wave64:** собственный streaming-парсер (`src/audio/formats/wav.rs`): PCM 8/16/24/32 бит, `WAVE_FORMAT_EXTENSIBLE` (valid bits и channel mask, включая 24-in-32), IEEE float 32/64, RF64/BW64 `ds64` (>4 ГБ), BWF `bext`, Wave64; integer PCM отдаёт точный left-justified i32 для bit-exact bypass, многоканальные 5.1/7.1 сводятся по BS.775; сжатые ADPCM/μ-law/A-law индексируются как lossy.
-- **WavPack (`.wv`):** собственный декодер на Rust (BSD-3, `src/audio/formats/wavpack/`): lossless PCM 8/16/20/24/32-бит (моно/стерео/многоканальный, channel mask 4.0/5.0/5.1/7.1 и BS.775 downmix), exact left-justified i32 для bypass, float, hybrid lossy и **hybrid lossless с sidecar `.wvc`** (shaping weights, cross decorrelation, WVX для 32-bit/float), sample-accurate seek, проверка CRC/блок-чексуммы и встроенного MD5 (Verified/Mismatch/NotVerified, включая ALT-MD5 для big-endian/qmode); hybrid без валидного `.wvc` честно помечается lossy. WavPack DSD (mode 0/1/3, DSD64–DSD512) идёт через общий DSD-конвейер (DoP или FIR 16×/8×). Уведомления — в `THIRD_PARTY_NOTICES.md`.
-- **DSD:** DSF, DFF и WavPack DSD (несжатый DSF/DFF и WavPack) читаются как поток. По умолчанию включён **DoP** (DSD over PCM, маркеры `0x05/0xFA`, 24 бит, частота DSD/16): DSD64 → 176,4 кГц, DSD128 → 352,8 кГц и т. д. Громкость и эквалайзер в DoP обходятся (регулируйте на ЦАП). Если ЦАП не поддерживает DoP, плеер автоматически декодирует DSD в PCM с FIR-фильтром (176,4 кГц для DSD64). DFF со сжатием DST не поддерживается.
-- **Вывод звука.** На Linux доступны прямой ALSA `hw:` и плагины ALSA. На Windows используется WASAPI shared, а сборка с функцией `asio` добавляет прямой ASIO. WASAPI exclusive и CoreAudio hog пока не реализованы.
-- **Выбор устройства.** Shoal запоминает путь и идентификатор интерфейса. При отсутствии ID используется имя. Старый ключ из хоста и имени обновляется при успешном сопоставлении. Наведите курсор на устройство, чтобы увидеть имя и ID.
-- **Диагностика.** Команда `shoal --audio-diag` показывает путь и признак прямого вывода. Для DoP нужны прямой путь, подходящий формат и совместимый ЦАП. Диагностика проверяет доступные форматы, но не подтверждает декодирование DoP самим ЦАПом.
-- **Аудиотракт и DSP-студия (вкладки):** «Вывод» (устройства, Output Format, частота/разрядность/ресемплер 384/512 тапов, TPDF dither только при понижении, DSD/DoP), «Эквалайзер» (15-полосный графический EQ + параметрический PEQ на общем движке с суперпозицией, preamp/auto-headroom), «Громкость» (дБ-шкала, Volume Protection, clip protection, Loudness и EBU R128 Volume Leveling по трекам/альбомам с фоновым анализом), «Обработка» (DSP-цепочка и причины обхода, пиковый метр L/R, clip-индикатор, баланс/Mono/полярность, crossfeed для наушников), «Комната» (задел под Convolution/Room Correction). Целочисленные PCM-источники (WAV/RF64/BWF/Wave64, AIFF/AIFF-C, WavPack, FLAC, ALAC через Symphonia) поддерживают точный bit-exact bypass на целочисленном выводе; многоканальные 5.1/7.1 сводятся в стерео по ITU-R BS.775 (LFE игнорируется).
+- **По альбомам и исполнителям.** Найдите запись по тегам, добавьте треки в избранное или создайте умный плейлист. Когда в коллекции появятся новые треки нужного жанра или исполнителя, Shoal добавит их в подборку.
+- **С того же места.** При следующем запуске Shoal восстановит очередь и позицию в треке. Воспроизведение останется на паузе, пока вы не нажмёте ▶.
+- **В наушниках или через ЦАП.** Выберите устройство и проверьте, какая обработка активна. Для настройки звука есть 15-полосный и параметрический эквалайзеры, выравнивание громкости по трекам или альбомам и кроссфид для наушников.
 
-## Сборка
+## Скачать и установить
 
-Установите Rust через rustup. В CI используется Rust 1.100.1, указанный в [файле версии](.github/rust-toolchain.toml). Для локального повторения можно выполнить `rustup toolchain install 1.100.1 --profile minimal` и `cargo +1.100.1 test --locked`. Обычный запуск Cargo использует ваш локальный компилятор.
+**0.2.0 RC1** — предварительная версия для тестирования. Выберите пакет для своей системы.
 
-### Linux
+| Система | Скачать | Что учесть |
+|---|---|---|
+| Windows x64 | [EXE](https://github.com/skarpsill/Shoal/releases/download/v0.2.0-rc.1/Shoal-0.2.0-windows-x64-wasapi-unsigned.exe) | WASAPI Shared. Установщик без цифровой подписи. |
+| macOS 12+ | [DMG](https://github.com/skarpsill/Shoal/releases/download/v0.2.0-rc.1/Shoal-0.2.0-universal-adhoc.dmg) | Apple Silicon и Intel. Подпись ad hoc, без нотариального заверения Apple. |
+| Arch Linux | [pkg.tar.zst](https://github.com/skarpsill/Shoal/releases/download/v0.2.0-rc.1/shoal-0.2.0-1-x86_64.pkg.tar.zst) | Установите через `sudo pacman -U ./shoal-0.2.0-1-x86_64.pkg.tar.zst` |
+| Debian / Ubuntu | [DEB](https://github.com/skarpsill/Shoal/releases/download/v0.2.0-rc.1/shoal_0.2.0_amd64.deb) | glibc 2.43+ |
+| Fedora | [RPM](https://github.com/skarpsill/Shoal/releases/download/v0.2.0-rc.1/shoal-0.2.0-1.x86_64.rpm) | glibc 2.43+ |
+| Linux | [AppImage](https://github.com/skarpsill/Shoal/releases/download/v0.2.0-rc.1/Shoal-0.2.0-x86_64.AppImage) | glibc 2.43+. Разрешите запуск файла в его свойствах. |
+| Linux | [Flatpak](https://github.com/skarpsill/Shoal/releases/download/v0.2.0-rc.1/Shoal-x86_64.flatpak) | Freedesktop 25.08. Звук через системный аудиосервер. |
 
-```bash
-sudo apt install build-essential pkg-config libasound2-dev libx11-dev libxkbcommon-dev \
-  libwayland-dev libgl1-mesa-dev
+Все пакеты Linux рассчитаны на x86_64. [Контрольные суммы SHA-256](https://github.com/skarpsill/Shoal/releases/download/v0.2.0-rc.1/SHA256SUMS) доступны для всех семи пакетов.
+
+## Форматы и вывод звука
+
+| Записи | Поддержка |
+|---|---|
+| Без потерь | FLAC, ALAC, WAV, AIFF, WavPack с файлом коррекции для гибридных записей |
+| С потерями | MP3, AAC, Ogg Vorbis |
+| DSD | DSF, DFF без сжатия DST, WavPack DSD |
+
+Для передачи DSD через **DoP** нужен совместимый ЦАП и прямой вывод. В этом режиме регулируйте громкость на ЦАП — Shoal обходит программную громкость и эквалайзер. Если DoP недоступен, плеер преобразует DSD в PCM.
+
+## Сборка из исходников
+
+Установите Rust и [зависимости для вашей системы](GUIDE.md#сборка), затем выполните команды из корня проекта.
+
+```sh
 cargo build --release --locked
-./target/release/shoal
+cargo test --locked
 ```
-
-Для запуска готового бинарника нужны ALSA (`libasound2` или `libasound2t64` в зависимости от дистрибутива), X11 или Wayland с xkbcommon и драйвер OpenGL. Для вывода через PipeWire или PulseAudio может понадобиться `pipewire-alsa` или `libasound2-plugins`.
-
-Для японских/китайских/корейских тегов желательно установить шрифт Noto CJK (например, `fonts-noto-cjk`); Shoal также ищет `NotoSansCJK-Regular.ttc`, `wqy-*` и `DroidSansFallback`.
-
-### Windows
-
-Используйте Rust x64 MSVC, Visual Studio Build Tools с компонентами C++ и Windows SDK. Для запуска на другом компьютере может понадобиться Microsoft Visual C++ Redistributable x64.
-
-```powershell
-cargo build --release --locked
-.\target\release\shoal.exe
-```
-
-#### ASIO (Windows, необязательно)
-
-Функция `asio` добавляет в исполняемый файл ASIO-хост. Для сборки нужны LLVM/Clang с `libclang.dll` и Steinberg ASIO SDK. Укажите корень SDK с каталогами `common` и `host/pc`. Если путь не задан, `asio-sys` может попытаться скачать SDK.
-
-```powershell
-$env:LIBCLANG_PATH = "C:\Program Files\LLVM\bin"
-$env:CPAL_ASIO_DIR = "C:\SDK\ASIO"
-cargo build --release --locked --features asio
-```
-
-Драйвер ЦАПа устанавливается в Windows отдельно. После установки совместимого драйвера в сборке с ASIO появятся устройства «ASIO · …». Обычная сборка использует WASAPI shared.
-
-### macOS
-
-Установите Xcode Command Line Tools (`xcode-select --install`). Для текущего процессора выполните `cargo build --release --locked`. Для двух отдельных бинарников Apple Silicon и Intel выполните команды на Mac.
-
-```bash
-rustup target add aarch64-apple-darwin x86_64-apple-darwin
-cargo build --release --locked --target aarch64-apple-darwin
-cargo build --release --locked --target x86_64-apple-darwin
-```
-
-Бинарники находятся в `target/<архитектура>-apple-darwin/release/shoal`. Вывод через CoreAudio shared проходит через системный микшер.
-
-### GitHub Actions
-
-[CI](.github/workflows/ci.yml) запускает тесты на Linux, Windows MSVC и macOS при push, pull request и ручном запуске. Для macOS тесты выполняются на архитектуре раннера один раз, сборка проверяется для обеих архитектур.
-
-Дополнительная проверка ASIO запускается вручную с параметром `asio`. В окружении GitHub `asio` задайте секрет `ASIO_SDK_URL` с HTTPS-ссылкой на разрешённый ZIP и переменную `ASIO_SDK_SHA256` с ожидаемым SHA-256. Задание проверяет архив до распаковки. Драйверы не устанавливаются, SDK и результаты ASIO-сборки не публикуются.
-
-## Проверка
-
-```bash
-cargo test
-cargo run -- --screenshot /tmp/shoal.png
-```
-
-Проверка на реальной медиатеке (папка или отдельный файл):
-
-```bash
-SHOAL_TEST_MEDIA="$HOME/Музыка" cargo test real_media_library_scan_decode_and_play_smoke -- --ignored --nocapture
-```
-
-Полезные переменные для снимков интерфейса: `SHOAL_VIEW=folders|playlists|audio|...`, `SHOAL_DETAIL=1`, `SHOAL_NATIVE=1`, `SHOAL_MODAL=1`. Старые имена `PLAYCRAFT_*` поддерживаются как запасные.
