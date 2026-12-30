@@ -1,3 +1,4 @@
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
@@ -36,6 +37,7 @@ impl DopSample for i32 {
 pub(super) trait DopPayloadSource: Send {
     fn read_frame(&mut self, out: &mut [[u8; 2]; 2]) -> bool;
     fn seek(&mut self, secs: f64);
+    fn sample_rate(&self) -> u32;
     fn decode_error(&self) -> Option<String> {
         None
     }
@@ -50,6 +52,10 @@ impl DopPayloadSource for DsdDopSource {
         DsdDopSource::seek(self, secs)
     }
 
+    fn sample_rate(&self) -> u32 {
+        self.sample_rate
+    }
+
     fn decode_error(&self) -> Option<String> {
         DsdDopSource::decode_error(self)
     }
@@ -58,12 +64,15 @@ impl DopPayloadSource for DsdDopSource {
 #[derive(Clone, Copy)]
 pub(super) struct DopFrame {
     generation: u64,
+    track_seq: u64,
     payload: [[u8; 2]; 2],
 }
 
 #[derive(Default)]
 pub(super) struct DopCommands {
     seek: Option<f64>,
+    prepare_next: Option<crate::model::Track>,
+    cancel_next: bool,
     stop: bool,
 }
 
@@ -112,6 +121,8 @@ pub(crate) struct DopShared {
     pub(crate) device_errors: AtomicU64,
     pub(crate) device_error: Mutex<Option<String>>,
     decoder_error: Mutex<Option<String>>,
+    prepare_error: Mutex<Option<String>>,
+    track_transitions: AtomicU64,
     consumer: Mutex<Option<Consumer<DopFrame>>>,
     commands: Arc<Mutex<DopCommands>>,
     generation: AtomicU64,
@@ -133,6 +144,8 @@ impl DopShared {
             device_errors: AtomicU64::new(0),
             device_error: Mutex::new(None),
             decoder_error: Mutex::new(None),
+            prepare_error: Mutex::new(None),
+            track_transitions: AtomicU64::new(0),
             consumer: Mutex::new(Some(consumer)),
             commands,
             generation: AtomicU64::new(0),
@@ -156,8 +169,49 @@ impl DopShared {
         self.frames.store(frame, Ordering::Relaxed);
         self.finished.store(false, Ordering::Relaxed);
         self.producer_eof.store(false, Ordering::Relaxed);
-        self.generation.fetch_add(1, Ordering::AcqRel);
+        self.track_transitions.store(0, Ordering::Release);
+        commands.prepare_next = None;
+        commands.cancel_next = true;
         commands.seek = Some(target);
+        self.generation.fetch_add(1, Ordering::AcqRel);
+    }
+
+    pub(super) fn prepare_next(&self, track: &crate::model::Track) {
+        let mut commands = self
+            .commands
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        commands.prepare_next = Some(track.clone());
+    }
+
+    pub(super) fn cancel_prepared_next(&self) {
+        let mut commands = self
+            .commands
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        commands.prepare_next = None;
+        commands.cancel_next = true;
+    }
+
+    pub(super) fn record_prepare_error(&self, message: String) {
+        let mut slot = self
+            .prepare_error
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if slot.is_none() {
+            *slot = Some(message);
+        }
+    }
+
+    pub(super) fn take_prepare_error(&self) -> Option<String> {
+        self.prepare_error
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take()
+    }
+
+    pub(super) fn take_track_transitions(&self) -> u64 {
+        self.track_transitions.swap(0, Ordering::AcqRel)
     }
 
     pub(crate) fn record_device_error(&self, message: String) {
@@ -201,6 +255,7 @@ pub(super) fn spawn_dop_worker(
     mut producer: Producer<DopFrame>,
     shared: Arc<DopShared>,
     commands: Arc<Mutex<DopCommands>>,
+    sample_rate: u32,
 ) -> Result<DopWorker, String> {
     let worker_commands = commands.clone();
     let panic_shared = shared.clone();
@@ -209,6 +264,8 @@ pub(super) fn spawn_dop_worker(
         .spawn(move || {
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 let mut payload = [[0u8; 2]; 2];
+                let mut next_sources: VecDeque<Box<dyn DopPayloadSource>> = VecDeque::new();
+                let mut worker_track_seq = 0u64;
                 loop {
                     let (pending, generation) = {
                         let mut guard = worker_commands
@@ -220,9 +277,43 @@ pub(super) fn spawn_dop_worker(
                     if pending.stop {
                         break;
                     }
-                    if let Some(target) = pending.seek {
+                    let seeked = if let Some(target) = pending.seek {
                         source.seek(target);
                         shared.producer_eof.store(false, Ordering::Relaxed);
+                        next_sources.clear();
+                        worker_track_seq = 0;
+                        true
+                    } else {
+                        false
+                    };
+                    if pending.cancel_next {
+                        next_sources.clear();
+                    }
+                    if !seeked {
+                        if let Some(track) = pending.prepare_next {
+                            if shared.finished.load(Ordering::Relaxed) {
+                                shared.record_prepare_error("gapless: DoP current track already finished".into());
+                            } else if !next_sources.is_empty() {
+                                shared.record_prepare_error("gapless: DoP next source already queued".into());
+                            } else if !track.is_dsd() {
+                                shared.record_prepare_error("gapless: DoP next track is not DSD".into());
+                            } else if let Some(path) = track.path.as_ref() {
+                                match DsdDopSource::open(path) {
+                                    Ok(next) if next.sample_rate == sample_rate => {
+                                        next_sources.push_back(Box::new(next));
+                                        // A might already be at EOF while its final
+                                        // payload frames are still in the ring.
+                                        shared.producer_eof.store(false, Ordering::Relaxed);
+                                    }
+                                    Ok(_) => shared.record_prepare_error(
+                                        "gapless: DoP source rate differs".into(),
+                                    ),
+                                    Err(err) => shared.record_prepare_error(err),
+                                }
+                            } else {
+                                shared.record_prepare_error("gapless: DoP next track has no path".into());
+                            }
+                        }
                     }
                     if shared.producer_eof.load(Ordering::Relaxed) {
                         thread::park_timeout(DOP_POLL);
@@ -234,20 +325,31 @@ pub(super) fn spawn_dop_worker(
                     }
                     let mut read = 0usize;
                     let mut eof = false;
-                    for _ in 0..DOP_CHUNK_FRAMES {
+                    let mut fatal = false;
+                    while read < DOP_CHUNK_FRAMES {
                         if source.read_frame(&mut payload) {
                             let _ = producer.push(DopFrame {
                                 generation,
+                                track_seq: worker_track_seq,
                                 payload,
                             });
                             read += 1;
-                        } else {
-                            eof = true;
+                            continue;
+                        }
+                        if let Some(err) = source.decode_error() {
+                            shared.record_decoder_error(err);
+                            fatal = true;
                             break;
                         }
+                        if let Some(next) = next_sources.pop_front() {
+                            source = next;
+                            worker_track_seq = worker_track_seq.saturating_add(1);
+                            continue;
+                        }
+                        eof = true;
+                        break;
                     }
-                    if let Some(err) = source.decode_error() {
-                        shared.record_decoder_error(err);
+                    if fatal {
                         break;
                     }
                     if eof {
@@ -319,6 +421,8 @@ pub(super) fn renderer<T: DopSample>(shared: Arc<DopShared>) -> impl FnMut(&mut 
         .expect("DoP renderer consumer already taken");
     let mut marker_fa = false;
     let mut generation = shared.generation.load(Ordering::Acquire);
+    let mut played_frames = shared.frames.load(Ordering::Relaxed);
+    let mut current_track_seq: Option<u64> = None;
 
     move |data: &mut [T]| {
         let frames_total = data.len() / 2;
@@ -328,6 +432,8 @@ pub(super) fn renderer<T: DopSample>(shared: Arc<DopShared>) -> impl FnMut(&mut 
         let current_generation = shared.generation.load(Ordering::Acquire);
         if current_generation != generation {
             generation = current_generation;
+            played_frames = shared.frames.load(Ordering::Relaxed);
+            current_track_seq = None;
         }
         loop {
             match consumer.peek() {
@@ -347,16 +453,24 @@ pub(super) fn renderer<T: DopSample>(shared: Arc<DopShared>) -> impl FnMut(&mut 
             let payload = if active {
                 match consumer.peek() {
                     Ok(frame) if frame.generation == generation => {
-                        consumer.pop().ok().map(|frame| frame.payload)
+                        consumer.pop().ok()
                     }
                     _ => None,
                 }
             } else {
                 None
             };
-            if let Some(payload) = payload {
-                frame[0] = T::from_dop_word(dop_word_i32(marker_fa, payload[0]));
-                frame[1] = T::from_dop_word(dop_word_i32(marker_fa, payload[1]));
+            if let Some(rendered) = payload {
+                if current_track_seq.is_some_and(|seq| seq != rendered.track_seq) {
+                    shared.track_transitions.fetch_add(1, Ordering::Relaxed);
+                    played_frames = 0;
+                }
+                current_track_seq = Some(rendered.track_seq);
+                played_frames += 1;
+                frame[0] =
+                    T::from_dop_word(dop_word_i32(marker_fa, rendered.payload[0]));
+                frame[1] =
+                    T::from_dop_word(dop_word_i32(marker_fa, rendered.payload[1]));
                 written += 1;
             } else {
                 // Keep DoP markers running during pause/end-of-file with the
@@ -375,7 +489,7 @@ pub(super) fn renderer<T: DopSample>(shared: Arc<DopShared>) -> impl FnMut(&mut 
                 shared.playing.store(false, Ordering::Relaxed);
             }
             if written > 0 {
-                shared.frames.fetch_add(written as u64, Ordering::Relaxed);
+                shared.frames.store(played_frames, Ordering::Relaxed);
             }
         }
     }
@@ -408,6 +522,35 @@ mod tests {
     }
 
     #[test]
+    fn renderer_gapless_transition_resets_position_and_keeps_marker_phase() {
+        let (shared, mut producer) = make_shared(176_400);
+        for (seq, payload) in [
+            (0u64, [[0x11, 0x22], [0x33, 0x44]]),
+            (1u64, [[0x55, 0x66], [0x77, 0x88]]),
+        ] {
+            let _ = producer.push(DopFrame {
+                generation: 0,
+                track_seq: seq,
+                payload,
+            });
+        }
+        let mut render = renderer::<i32>(shared.clone());
+        shared.playing.store(true, Ordering::Relaxed);
+        let mut out = [0i32; 4];
+        render(&mut out);
+        // The marker bit alternates strictly frame by frame across the track
+        // boundary: 0, 1, 0, 1, never resetting the DSD carrier phase.
+        assert_eq!(out[0], payload_word(false, [0x11, 0x22]));
+        assert_eq!(out[1], payload_word(false, [0x33, 0x44]));
+        assert_eq!(out[2], payload_word(true, [0x55, 0x66]));
+        assert_eq!(out[3], payload_word(true, [0x77, 0x88]));
+        assert_eq!(shared.take_track_transitions(), 1);
+        assert_eq!(shared.take_track_transitions(), 0);
+        // Track B position restarts at its first frame, not at A+B length.
+        assert_eq!(shared.frames.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
     fn renderer_marks_odd_blocks_and_idle_frames() {
         let (shared, mut producer) = make_shared(176_400);
         for payload in [
@@ -417,6 +560,7 @@ mod tests {
         ] {
             let _ = producer.push(DopFrame {
                 generation: 0,
+                track_seq: 0,
                 payload,
             });
         }
@@ -464,6 +608,7 @@ mod tests {
         for payload in [[[0x01, 0x02], [0x03, 0x04]], [[0x05, 0x06], [0x07, 0x08]]] {
             let _ = producer.push(DopFrame {
                 generation: 0,
+                track_seq: 0,
                 payload,
             });
         }
@@ -510,6 +655,7 @@ mod tests {
         let (shared, mut producer) = make_shared(176_400);
         let _ = producer.push(DopFrame {
             generation: 0,
+            track_seq: 0,
             payload: [[0x01, 0x01], [0x02, 0x02]],
         });
         let mut render = renderer::<i32>(shared.clone());
@@ -519,6 +665,7 @@ mod tests {
         let generation = shared.generation.load(Ordering::Acquire);
         let _ = producer.push(DopFrame {
             generation,
+            track_seq: 0,
             payload: [[0xA1, 0xA2], [0xB1, 0xB2]],
         });
         let mut out = [0i32; 2];
@@ -538,6 +685,7 @@ mod tests {
         let (shared, mut producer) = make_shared(176_400);
         let _ = producer.push(DopFrame {
             generation: 0,
+            track_seq: 0,
             payload: [[0x10, 0x20], [0x30, 0x40]],
         });
         shared.producer_eof.store(true, Ordering::Relaxed);
@@ -578,6 +726,9 @@ mod tests {
         fn seek(&mut self, secs: f64) {
             self.pos = ((secs * self.rate as f64).floor() as usize).min(self.total);
         }
+        fn sample_rate(&self) -> u32 {
+            self.rate
+        }
     }
 
     #[test]
@@ -596,6 +747,9 @@ mod tests {
                 false
             }
             fn seek(&mut self, _: f64) {}
+            fn sample_rate(&self) -> u32 {
+                176_400
+            }
         }
         for _ in 0..8 {
             let alive = Arc::new(std::sync::atomic::AtomicUsize::new(1));
@@ -609,6 +763,7 @@ mod tests {
                 producer,
                 shared,
                 commands,
+                176_400,
             )
             .unwrap();
             assert_eq!(alive.load(std::sync::atomic::Ordering::Acquire), 1);
@@ -629,6 +784,9 @@ mod tests {
                 false
             }
             fn seek(&mut self, _: f64) {}
+            fn sample_rate(&self) -> u32 {
+                176_400
+            }
             fn decode_error(&self) -> Option<String> {
                 Some("dop decode failed".into())
             }
@@ -641,6 +799,7 @@ mod tests {
             producer,
             shared.clone(),
             commands,
+            176_400,
         )
         .unwrap();
         let deadline = Instant::now() + Duration::from_secs(2);
@@ -670,6 +829,7 @@ mod tests {
             producer,
             shared.clone(),
             commands,
+            rate,
         )
         .unwrap();
         let mut render = renderer::<i32>(shared.clone());
@@ -702,4 +862,133 @@ mod tests {
         let payload = ((buf[0] as u32) >> 8) & 0xFFFF;
         assert_eq!(payload, u32::from(u16::from_be_bytes([(pos >> 8) as u8, pos as u8])));
     }
+    fn write_temp_dsf(tag: &str, left_byte: u8, right_byte: u8) -> std::path::PathBuf {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let path = std::env::temp_dir().join(format!(
+            "shoal_dop_{}_{}_{}.dsf",
+            tag,
+            std::process::id(),
+            unique
+        ));
+        let block_size: u32 = 4096;
+        let channels: u32 = 2;
+        let sample_rate: u32 = 2_822_400;
+        let blocks: u32 = 2;
+        let sample_count: u64 = u64::from(blocks) * u64::from(block_size) * 8;
+        let data_bytes = u64::from(blocks) * u64::from(block_size) * u64::from(channels);
+        let data_chunk_size = 12 + data_bytes;
+        let total_size = 28 + 52 + data_chunk_size;
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(b"DSD ");
+        bytes.extend_from_slice(&28u64.to_le_bytes());
+        bytes.extend_from_slice(&total_size.to_le_bytes());
+        bytes.extend_from_slice(&0u64.to_le_bytes());
+        bytes.extend_from_slice(b"fmt ");
+        bytes.extend_from_slice(&52u64.to_le_bytes());
+        bytes.extend_from_slice(&1u32.to_le_bytes());
+        bytes.extend_from_slice(&0u32.to_le_bytes());
+        bytes.extend_from_slice(&2u32.to_le_bytes());
+        bytes.extend_from_slice(&channels.to_le_bytes());
+        bytes.extend_from_slice(&sample_rate.to_le_bytes());
+        bytes.extend_from_slice(&1u32.to_le_bytes());
+        bytes.extend_from_slice(&sample_count.to_le_bytes());
+        bytes.extend_from_slice(&block_size.to_le_bytes());
+        bytes.extend_from_slice(&0u32.to_le_bytes());
+        bytes.extend_from_slice(b"data");
+        bytes.extend_from_slice(&data_chunk_size.to_le_bytes());
+        for _ in 0..blocks {
+            bytes.resize(bytes.len() + block_size as usize, left_byte);
+            bytes.resize(bytes.len() + block_size as usize, right_byte);
+        }
+        std::fs::write(&path, bytes).expect("write temp dsf");
+        path
+    }
+
+    fn dsd_track(path: &std::path::Path) -> crate::model::Track {
+        crate::model::Track {
+            id: 77,
+            title: "dsd".into(),
+            artist: "test".into(),
+            album: "test".into(),
+            genre: "test".into(),
+            year: 0,
+            track_no: 0,
+            duration: 0.05,
+            sample_rate: 2_822_400,
+            bit_depth: 1,
+            channels: 2,
+            format: "DSD64".into(),
+            lossless: Some(true),
+            bitrate_kbps: 0,
+            path: Some(path.to_path_buf()),
+            art: None,
+            is_demo: false,
+            favorite: false,
+            color_seed: 0,
+            loudness_lufs: None,
+            peak_level: None,
+        }
+    }
+
+    #[test]
+    fn dop_worker_gapless_queue_after_short_track_eof_switches_source() {
+        let path_a = write_temp_dsf("gapless_a", 0xFF, 0x00);
+        let path_b = write_temp_dsf("gapless_b", 0x00, 0xFF);
+        let rate = 176_400;
+        let commands = Arc::new(Mutex::new(DopCommands::default()));
+        let (producer, consumer) = new_dop_ring(rate);
+        let shared = Arc::new(DopShared::new(0, false, commands.clone(), consumer));
+        let source = DsdDopSource::open(&path_a).expect("open dsf A");
+        let _worker = spawn_dop_worker(
+            Box::new(source),
+            producer,
+            shared.clone(),
+            commands,
+            rate,
+        )
+        .unwrap();
+        // Give A time to reach EOF while B is only prepared afterwards.
+        std::thread::sleep(Duration::from_millis(10));
+        shared.prepare_next(&dsd_track(&path_b));
+        // Let the 1 ms worker poll adopt the queued source before rendering.
+        std::thread::sleep(Duration::from_millis(5));
+        assert_eq!(shared.take_prepare_error(), None);
+        let mut render = renderer::<i32>(shared.clone());
+        shared.playing.store(true, Ordering::Relaxed);
+        let mut out = [0i32; 512];
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut transitions = 0u64;
+        let mut saw_b_payload = false;
+        let mut saw_payload = false;
+        while !(transitions > 0 && saw_b_payload) {
+            render(&mut out);
+            transitions += shared.take_track_transitions();
+            for pair in out.chunks_exact(2) {
+                let l = ((pair[0] as u32) >> 8) & 0xFFFF;
+                if l == 0 {
+                    saw_b_payload = true;
+                }
+                if l != 0x6996 {
+                    saw_payload = true;
+                }
+            }
+            if let Some(err) = shared.take_prepare_error() {
+                panic!("prepare failed: {err}");
+            }
+            assert!(
+                Instant::now() < deadline,
+                "DoP worker did not splice queued DSD source (transitions={transitions} saw_b={saw_b_payload})"
+            );
+            if !saw_payload {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+        assert_eq!(shared.take_prepare_error(), None);
+        let _ = std::fs::remove_file(path_a);
+        let _ = std::fs::remove_file(path_b);
+    }
+
 }

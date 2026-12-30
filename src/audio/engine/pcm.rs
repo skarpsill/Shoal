@@ -122,6 +122,7 @@ enum FrameData {
 #[derive(Clone, Copy)]
 pub(super) struct RenderedFrame {
     generation: u64,
+    track_seq: u64,
     data: FrameData,
 }
 
@@ -134,12 +135,20 @@ pub(super) fn new_ring(
     RingBuffer::new(ring_capacity(sample_rate))
 }
 
+pub(super) struct PrepareNext {
+    track: crate::model::Track,
+    settings: AudioSettings,
+    leveling_gain_db: f64,
+}
+
 #[derive(Default)]
 pub(super) struct RenderCommands {
     seek: Option<f64>,
     audio_settings: Option<AudioSettings>,
     eq: Option<EqSettings>,
     leveling_gain_db: Option<f64>,
+    prepare_next: Option<PrepareNext>,
+    cancel_next: bool,
     stop: bool,
 }
 
@@ -286,6 +295,7 @@ pub(crate) struct EngineShared {
     pub(super) lock_misses: AtomicU64,
     pub(super) data_underruns: AtomicU64,
     pub(super) device_errors: AtomicU64,
+    pub(super) track_transitions: AtomicU64,
     pub(super) min_fill_permille: AtomicU64,
     pub(super) max_render_permille: AtomicU64,
     decode_timing: TimingWindow,
@@ -293,6 +303,7 @@ pub(crate) struct EngineShared {
     render_timing: TimingWindow,
     device_error: Mutex<Option<String>>,
     decoder_error: Mutex<Option<String>>,
+    prepare_error: Mutex<Option<String>>,
     consumer: Mutex<Option<Consumer<RenderedFrame>>>,
     commands: Arc<Mutex<RenderCommands>>,
     generation: AtomicU64,
@@ -322,6 +333,7 @@ impl EngineShared {
             lock_misses: AtomicU64::new(0),
             data_underruns: AtomicU64::new(0),
             device_errors: AtomicU64::new(0),
+            track_transitions: AtomicU64::new(0),
             min_fill_permille: AtomicU64::new(1000),
             max_render_permille: AtomicU64::new(0),
             decode_timing: TimingWindow::new(),
@@ -329,6 +341,7 @@ impl EngineShared {
             render_timing: TimingWindow::new(),
             device_error: Mutex::new(None),
             decoder_error: Mutex::new(None),
+            prepare_error: Mutex::new(None),
             consumer: Mutex::new(Some(consumer)),
             commands,
             generation: AtomicU64::new(0),
@@ -385,7 +398,57 @@ impl EngineShared {
         self.finished.store(false, Ordering::Relaxed);
         self.producer_eof.store(false, Ordering::Relaxed);
         self.md5.store(0, Ordering::Relaxed);
+        self.track_transitions.store(0, Ordering::Release);
+        commands.prepare_next = None;
+        commands.cancel_next = true;
         commands.seek = Some(target);
+    }
+
+    pub(super) fn prepare_next(
+        &self,
+        track: &crate::model::Track,
+        settings: &AudioSettings,
+        leveling_gain_db: f64,
+    ) {
+        let mut commands = self
+            .commands
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        commands.prepare_next = Some(PrepareNext {
+            track: track.clone(),
+            settings: settings.clone(),
+            leveling_gain_db,
+        });
+    }
+
+    pub(super) fn cancel_prepared_next(&self) {
+        let mut commands = self
+            .commands
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        commands.prepare_next = None;
+        commands.cancel_next = true;
+    }
+
+    pub(super) fn record_prepare_error(&self, message: String) {
+        let mut slot = self
+            .prepare_error
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if slot.is_none() {
+            *slot = Some(message);
+        }
+    }
+
+    pub(super) fn take_prepare_error(&self) -> Option<String> {
+        self.prepare_error
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take()
+    }
+
+    pub(super) fn take_track_transitions(&self) -> u64 {
+        self.track_transitions.swap(0, Ordering::AcqRel)
     }
 
     pub(super) fn update_audio_settings(&self, settings: &AudioSettings) {
@@ -494,6 +557,7 @@ pub(super) fn spawn_worker(
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 let mut float_buf = vec![0.0f64; RING_CHUNK_FRAMES * 2];
                 let mut exact_buf = vec![0i32; RING_CHUNK_FRAMES * 2];
+                let mut worker_track_seq = 0u64;
                 loop {
                     let (pending, generation) = {
                         let mut guard = worker_commands
@@ -514,10 +578,51 @@ pub(super) fn spawn_worker(
                     if let Some(gain) = pending.leveling_gain_db {
                         player.set_leveling_gain_db(gain);
                     }
-                    if let Some(target) = pending.seek {
+                    let seeked = if let Some(target) = pending.seek {
                         player.seek(target);
                         shared.publish_md5(&player);
                         shared.producer_eof.store(false, Ordering::Relaxed);
+                        worker_track_seq = 0;
+                        true
+                    } else {
+                        false
+                    };
+                    if pending.cancel_next {
+                        player.clear_next_sources();
+                    }
+                    if !seeked {
+                        if let Some(prepare) = pending.prepare_next {
+                            if shared.finished.load(Ordering::Relaxed) {
+                                shared.record_prepare_error(
+                                    "gapless: current track already finished".into(),
+                                );
+                            } else if player.has_pending_next() {
+                                shared.record_prepare_error(
+                                    "gapless: next source already queued".into(),
+                                );
+                            } else {
+                                match super::open_raw_source(
+                                    &prepare.track,
+                                    &prepare.settings,
+                                ) {
+                                    Ok(raw) => {
+                                        if let Err(err) = player.queue_next_source(
+                                            raw,
+                                            prepare.leveling_gain_db,
+                                            exact_output_bits.is_some(),
+                                        ) {
+                                            shared.record_prepare_error(err);
+                                        } else {
+                                            // The producer may have reached A's EOF
+                                            // while A's frames are still in the ring.
+                                            // Re-open the output state for the queued B.
+                                            shared.producer_eof.store(false, Ordering::Relaxed);
+                                        }
+                                    }
+                                    Err(err) => shared.record_prepare_error(err),
+                                }
+                            }
+                        }
                     }
                     let volume =
                         clamp_volume(f32::from_bits(shared.volume_bits.load(Ordering::Relaxed)));
@@ -558,22 +663,34 @@ pub(super) fn spawn_worker(
                         .record(fill_ns.saturating_sub(decode_ns));
                     shared.publish_md5(&player);
                     let decode_error = player.decode_error();
-                    if exact {
-                        for i in 0..written {
-                            let frame = RenderedFrame {
-                                generation,
-                                data: FrameData::Exact([exact_buf[i * 2], exact_buf[i * 2 + 1]]),
-                            };
-                            let _ = producer.push(frame);
+                    let boundaries = player.take_output_boundaries();
+                    let mut boundary_index = 0usize;
+                    let mut push_frame = |seq: u64, i: usize| {
+                        let frame = RenderedFrame {
+                            generation,
+                            track_seq: seq,
+                            data: if exact {
+                                FrameData::Exact([
+                                    exact_buf[i * 2],
+                                    exact_buf[i * 2 + 1],
+                                ])
+                            } else {
+                                FrameData::Float([
+                                    float_buf[i * 2],
+                                    float_buf[i * 2 + 1],
+                                ])
+                            },
+                        };
+                        let _ = producer.push(frame);
+                    };
+                    for i in 0..written {
+                        while boundary_index < boundaries.len()
+                            && i >= boundaries[boundary_index]
+                        {
+                            worker_track_seq = worker_track_seq.saturating_add(1);
+                            boundary_index += 1;
                         }
-                    } else {
-                        for i in 0..written {
-                            let frame = RenderedFrame {
-                                generation,
-                                data: FrameData::Float([float_buf[i * 2], float_buf[i * 2 + 1]]),
-                            };
-                            let _ = producer.push(frame);
-                        }
+                        push_frame(worker_track_seq, i);
                     }
                     if let Some(err) = decode_error {
                         shared.record_decoder_error(err);
@@ -799,6 +916,7 @@ pub(super) fn renderer<T: SizedSample + FromSample<f64> + FromSample<i32>>(
     let mut generation = shared.generation.load(Ordering::Acquire);
     let mut anchor_secs = f64::from_bits(shared.anchor_secs.load(Ordering::Acquire));
     let mut played_frames = 0u64;
+    let mut current_track_seq: Option<u64> = None;
     let mut started = false;
 
     move |data: &mut [T]| {
@@ -816,6 +934,7 @@ pub(super) fn renderer<T: SizedSample + FromSample<f64> + FromSample<i32>>(
             generation = current_generation;
             anchor_secs = f64::from_bits(shared.anchor_secs.load(Ordering::Acquire));
             played_frames = 0;
+            current_track_seq = None;
             started = false;
             stage.reset_after_seek();
         }
@@ -851,6 +970,13 @@ pub(super) fn renderer<T: SizedSample + FromSample<f64> + FromSample<i32>>(
                     continue;
                 };
                 written += 1;
+                if current_track_seq.is_some_and(|seq| seq != rendered.track_seq) {
+                    shared.track_transitions.fetch_add(1, Ordering::Relaxed);
+                    played_frames = 0;
+                    anchor_secs = 0.0;
+                }
+                current_track_seq = Some(rendered.track_seq);
+                played_frames += 1;
                 match rendered.data {
                     FrameData::Exact([l, r]) => {
                         if integer_bits.is_some() && stage.can_pass_exact(clip_protection) {
@@ -926,7 +1052,6 @@ pub(super) fn renderer<T: SizedSample + FromSample<f64> + FromSample<i32>>(
                 } else if started && written < frames_total {
                     shared.data_underruns.fetch_add(1, Ordering::Relaxed);
                 }
-                played_frames += written as u64;
                 let pos = anchor_secs + played_frames as f64 / sample_rate.max(1) as f64;
                 shared
                     .position
@@ -1404,6 +1529,174 @@ mod tests {
                 "PCM worker must be joined and its source dropped"
             );
         }
+    }
+
+    fn synth_track(rate: u32, duration: f64) -> crate::model::Track {
+        crate::model::Track {
+            id: 9001,
+            title: "next".into(),
+            artist: "test".into(),
+            album: "test".into(),
+            genre: "test".into(),
+            year: 0,
+            track_no: 0,
+            duration,
+            sample_rate: rate,
+            bit_depth: 24,
+            channels: 2,
+            format: "SYNTH".into(),
+            lossless: None,
+            bitrate_kbps: 0,
+            path: None,
+            art: None,
+            is_demo: true,
+            favorite: false,
+            color_seed: 7,
+            loudness_lufs: None,
+            peak_level: None,
+        }
+    }
+
+    #[test]
+    fn worker_prepares_next_after_short_track_eof_without_gap() {
+        let mut player = SourcePlayer::new(
+            Box::new(ConstantSource {
+                l: 0.25,
+                r: -0.25,
+                pos: 0,
+                total: 3000,
+            }),
+            48000,
+            EqSettings::default(),
+            0.,
+        );
+        let mut rig = make_rig::<f32>(player, 48000, None, None, false);
+        rig.shared.playing.store(true, Ordering::Relaxed);
+        let track = synth_track(48000, 0.2);
+        rig.shared
+            .prepare_next(&track, &AudioSettings::default(), 0.0);
+        let mut buf = vec![0.0f32; 512 * 2];
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut transitions = 0;
+        while transitions == 0 {
+            (rig.render)(&mut buf);
+            transitions += rig.shared.take_track_transitions();
+            assert!(
+                Instant::now() < deadline,
+                "short track did not splice queued next source"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(rig.shared.take_prepare_error(), None);
+        let pos = f64::from_bits(rig.shared.position.load(Ordering::Relaxed));
+        assert!(pos < 0.15, "position did not reset into track B: {pos}");
+    }
+
+    #[test]
+    fn worker_rejects_rate_change_without_breaking_current_track() {
+        let mut player = SourcePlayer::new(
+            Box::new(ConstantSource::new(0.25, -0.25)),
+            48000,
+            EqSettings::default(),
+            0.,
+        );
+        let mut rig = make_rig::<f32>(player, 48000, None, None, false);
+        rig.shared.playing.store(true, Ordering::Relaxed);
+        let mut track = synth_track(96000, 0.2);
+        track.title = "high rate".into();
+        rig.shared
+            .prepare_next(&track, &AudioSettings::default(), 0.0);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let error = loop {
+            if let Some(err) = rig.shared.take_prepare_error() {
+                break err;
+            }
+            assert!(Instant::now() < deadline, "rate mismatch was not reported");
+            std::thread::sleep(Duration::from_millis(1));
+        };
+        assert!(error.starts_with("gapless:"), "incompatibility is internal: {error}");
+        assert_eq!(rig.shared.take_track_transitions(), 0);
+        let mut buf = vec![0.0f32; 128 * 2];
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            (rig.render)(&mut buf);
+            if buf.iter().any(|s| (*s - 0.25).abs() < 1e-6) {
+                break;
+            }
+            assert!(Instant::now() < deadline, "current track stopped");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(buf.chunks_exact(2).all(|f| (f[0] - 0.25).abs() < 1e-6));
+    }
+
+    #[test]
+    fn worker_prepare_error_keeps_current_track_playing() {
+        let mut player = SourcePlayer::new(
+            Box::new(ConstantSource::new(0.25, -0.25)),
+            48000,
+            EqSettings::default(),
+            0.,
+        );
+        let mut rig = make_rig::<f32>(player, 48000, None, None, false);
+        rig.shared.playing.store(true, Ordering::Relaxed);
+        let mut bad = synth_track(48000, 0.2);
+        bad.is_demo = false;
+        bad.path = Some(std::path::PathBuf::from("/definitely/missing/shoal_next.wav"));
+        rig.shared
+            .prepare_next(&bad, &AudioSettings::default(), 0.0);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let error = loop {
+            if let Some(err) = rig.shared.take_prepare_error() {
+                break err;
+            }
+            assert!(Instant::now() < deadline, "prepare error was not reported");
+            std::thread::sleep(Duration::from_millis(1));
+        };
+        assert!(!error.starts_with("gapless:"), "real error must be visible: {error}");
+        assert_eq!(rig.shared.take_track_transitions(), 0);
+        let mut buf = vec![0.0f32; 256 * 2];
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            (rig.render)(&mut buf);
+            if buf.iter().any(|s| (*s - 0.25).abs() < 1e-6) {
+                break;
+            }
+            assert!(Instant::now() < deadline, "current track stopped after B prepare error");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(
+            buf.chunks_exact(2).all(|f| (f[0] - 0.25).abs() < 1e-6),
+            "A must keep playing after B open failure"
+        );
+    }
+
+    #[test]
+    fn callback_marks_gapless_transition_and_resets_position() {
+        let mut player = SourcePlayer::new(
+            Box::new(ConstantSource::new(0.25, -0.25)),
+            48000,
+            EqSettings::default(),
+            0.,
+        );
+        player
+            .queue_next_source(Box::new(ConstantSource::new(0.5, -0.5)), 0.0, false)
+            .unwrap();
+        let mut rig = make_rig::<f32>(player, 48000, None, None, false);
+        rig.shared.playing.store(true, Ordering::Relaxed);
+        let mut buf = vec![0.0f32; 256 * 2];
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            (rig.render)(&mut buf);
+            if buf.iter().any(|s| (*s - 0.5).abs() < 1e-6) {
+                break;
+            }
+            assert!(Instant::now() < deadline, "gapless transition not rendered");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(rig.shared.take_track_transitions(), 1);
+        assert_eq!(rig.shared.take_track_transitions(), 0);
+        let pos = f64::from_bits(rig.shared.position.load(Ordering::Relaxed));
+        assert!(pos < 0.2, "position should restart in track B: {pos}");
     }
 
     #[test]

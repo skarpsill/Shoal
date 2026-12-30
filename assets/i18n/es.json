@@ -158,6 +158,7 @@
   "toast.dop_unavailable_reason": "DoP no disponible: {reason}. El DSD se decodifica a PCM.",
   "toast.dop_unavailable_generic": "DoP no está disponible para este DAC o archivo; el DSD se decodifica a PCM.",
   "toast.audio_device_unavailable": "Dispositivo de audio no disponible; modo de vista previa activado.",
+  "toast.gapless_prepare_failed": "No se pudo preparar la pista siguiente: {error}",
   "toast.native_output_enabled": "Salida nativa: {name}. Mezclador del sistema omitido.",
   "toast.no_native_devices": "No se encontraron dispositivos nativos ASIO / ALSA hw; se usa la salida del sistema.",
   "toast.track_removed": "Pista eliminada de la biblioteca y las listas.",

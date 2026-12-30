@@ -1,5 +1,5 @@
 use super::*;
-use crate::audio::OutputPath;
+use crate::audio::{OutputInfo, OutputPath};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct NextChoice {
@@ -12,6 +12,28 @@ pub(crate) struct PreparedNext {
     id: u64,
     for_current: Option<u64>,
     rng_after: u64,
+}
+
+const GAPLESS_PREPARE_LEAD_SECS: f64 = 1.5;
+
+fn decoded_source_rate(track: &Track, settings: &AudioSettings) -> u32 {
+    if track.is_dsd() {
+        (track.sample_rate / settings.dsd_pcm_ratio.decimation()).max(1)
+    } else {
+        track.sample_rate.max(1)
+    }
+}
+
+/// Whether the next queue item can share the current output callback/stream.
+/// Mixed-format folders must classify each transition: different source rates,
+/// DoP-only stereo DSD or PCM↔DoP go through the reopen fallback instead.
+fn gapless_track_compatible(info: &OutputInfo, next: &Track, settings: &AudioSettings) -> bool {
+    let current_source_rate = info.source_rate.max(1);
+    if info.dop_active {
+        next.is_dsd() && matches!(next.channels, 0 | 2) && next.sample_rate == current_source_rate
+    } else {
+        decoded_source_rate(next, settings) == current_source_rate
+    }
 }
 
 fn advance_rng(mut state: u64) -> u64 {
@@ -133,6 +155,8 @@ impl ShoalApp {
 
     pub(crate) fn start_track(&mut self, id: u64, start_pos: f64, autoplay: bool) {
         self.cancel_prepared_next();
+        self.gapless_engine_armed_for = None;
+        self.gapless_prepare_failed_for = None;
         let Some(track) = self.library.track(id).cloned() else {
             return;
         };
@@ -286,11 +310,16 @@ impl ShoalApp {
                 );
             }
         }
+        if self.is_playing && self.engine.is_some() {
+            self.maybe_prepare_gapless();
+        }
         self.persist_session();
     }
 
     fn stop_output_error(&mut self, err: String) {
         self.engine = None;
+        self.gapless_engine_armed_for = None;
+        self.engine_prepared_next = None;
         self.is_playing = false;
         self.using_fallback = false;
         self.engine_error = Some(err.clone());
@@ -336,7 +365,10 @@ impl ShoalApp {
     }
 
     pub(crate) fn seek_current(&mut self, secs: f64) {
+        let was_prepared =
+            self.engine_prepared_next.is_some() || self.gapless_engine_armed_for.is_some();
         self.cancel_prepared_next();
+        self.gapless_prepare_failed_for = None;
         let duration = self.current_track().map(|t| t.duration).unwrap_or(0.0);
         let pos = if duration > 0.0 {
             secs.clamp(0.0, (duration - 0.05).max(0.0))
@@ -344,7 +376,12 @@ impl ShoalApp {
             0.0
         };
         self.position = pos;
-        if let Some(engine) = &self.engine {
+        if was_prepared {
+            if let Some(id) = self.current_id {
+                let playing = self.is_playing;
+                self.start_track(id, pos, playing);
+            }
+        } else if let Some(engine) = &self.engine {
             engine.seek(pos);
         } else if self.using_fallback {
             self.sim_last_tick = Instant::now();
@@ -548,6 +585,7 @@ impl ShoalApp {
         }
         if was_current {
             self.engine = None;
+            self.gapless_engine_armed_for = None;
             self.is_playing = false;
             self.position = 0.0;
             self.current_id = self.queue.get(self.queue_pos).copied();
@@ -584,7 +622,21 @@ impl ShoalApp {
     }
 
     pub(crate) fn cancel_prepared_next(&mut self) {
+        let had_prepared =
+            self.engine_prepared_next.is_some() || self.gapless_engine_armed_for.is_some();
         self.prepared_next = None;
+        self.engine_prepared_next = None;
+        if let Some(engine) = &self.engine {
+            engine.cancel_prepared_next();
+        }
+        // The worker may already have spliced the cancelled source into its
+        // ring.  Block re-arming for this track; a seek restarts the engine and
+        // an unexpected transition resynchronises playback.
+        if had_prepared {
+            if let Some(current) = self.current_id {
+                self.gapless_prepare_failed_for = Some(current);
+            }
+        }
     }
 
     fn peek_next_choice(&self, auto: bool) -> Option<NextChoice> {
@@ -621,6 +673,117 @@ impl ShoalApp {
         }
         let choice = self.peek_next_choice(true)?;
         (choice.id == prepared.id && choice.rng_after == prepared.rng_after).then_some(choice)
+    }
+
+    fn maybe_prepare_gapless(&mut self) {
+        if !self.is_playing {
+            return;
+        }
+        let Some(engine) = self.engine.as_ref() else {
+            return;
+        };
+        let info = engine.info().clone();
+        let Some(current) = self.current_id else {
+            return;
+        };
+        if self.gapless_prepare_failed_for == Some(current) {
+            return;
+        }
+        let duration = self.current_track().map(|t| t.duration).unwrap_or(0.0);
+        if duration > 0.0 && duration - self.position > GAPLESS_PREPARE_LEAD_SECS {
+            return;
+        }
+        let Some(next_id) = self.prepare_next_track() else {
+            return;
+        };
+        if self.engine_prepared_next == Some(next_id) {
+            return;
+        }
+        let Some(next_track) = self.library.track(next_id).cloned() else {
+            return;
+        };
+        if !gapless_track_compatible(&info, &next_track, &self.audio) {
+            self.gapless_prepare_failed_for = Some(current);
+            return;
+        }
+        let gain = leveling_gain_db(
+            &self.library,
+            &next_track,
+            self.audio.leveling.mode,
+            self.audio.leveling.target_lufs,
+            self.audio.leveling.prevent_clipping,
+        );
+        let result = self
+            .engine
+            .as_ref()
+            .map(|engine| engine.prepare_next(&next_track, &self.audio, gain));
+        match result {
+            Some(Ok(())) => {
+                self.engine_prepared_next = Some(next_id);
+                self.gapless_engine_armed_for = Some(current);
+            }
+            Some(Err(err)) => {
+                self.gapless_prepare_failed_for = Some(current);
+                self.gapless_engine_armed_for = None;
+                if !err.starts_with("gapless:") {
+                    self.show_toast(
+                        tr!("toast.gapless_prepare_failed", error = err),
+                        ToastKind::Warn,
+                    );
+                }
+            }
+            None => {}
+        }
+    }
+
+    fn apply_gapless_transition(&mut self) {
+        let prepared = self.prepared_next.take();
+        self.gapless_engine_armed_for = None;
+        let Some(prepared) = prepared else {
+            self.resync_after_unexpected_transition();
+            return;
+        };
+        let valid = prepared.for_current == self.current_id
+            && self.peek_next_choice(true).is_some_and(|choice| {
+                choice.id == prepared.id && choice.rng_after == prepared.rng_after
+            });
+        let Some(track) = self.library.track(prepared.id).cloned() else {
+            self.resync_after_unexpected_transition();
+            return;
+        };
+        if !valid {
+            self.resync_after_unexpected_transition();
+            return;
+        }
+        self.rng_state = prepared.rng_after;
+        self.current_id = Some(track.id);
+        if let Some(pos) = self.queue.iter().position(|q| *q == track.id) {
+            self.queue_pos = pos;
+        }
+        self.position = 0.0;
+        self.engine_prepared_next = None;
+        self.gapless_prepare_failed_for = None;
+        self.md5_warn_id = None;
+        if let Some(engine) = &mut self.engine {
+            engine.set_duration(track.duration);
+        }
+        self.persist_session();
+    }
+
+    /// The worker already crossed into a track whose preparation was cancelled
+    /// or became stale. Replace the engine with the state-consistent choice so
+    /// audio and UI cannot stay on different tracks.
+    fn resync_after_unexpected_transition(&mut self) {
+        self.engine_prepared_next = None;
+        self.gapless_engine_armed_for = None;
+        if let Some(next) = self.next_queue_id(true) {
+            self.start_track(next, 0.0, true);
+        } else {
+            self.engine = None;
+            self.is_playing = false;
+            self.position = self.current_track().map(|t| t.duration).unwrap_or(0.0);
+            self.persist_session();
+        }
     }
 
     fn next_queue_id(&mut self, auto: bool) -> Option<u64> {
@@ -711,6 +874,27 @@ impl ShoalApp {
             self.stop_output_error(err);
             self.persist_session();
         }
+        if self.engine.is_some() {
+            if let Some(err) = self.engine.as_ref().and_then(AudioEngine::take_prepare_error) {
+                self.engine_prepared_next = None;
+                self.gapless_engine_armed_for = None;
+                self.gapless_prepare_failed_for = self.current_id;
+                if !err.starts_with("gapless:") {
+                    self.show_toast(
+                        tr!("toast.gapless_prepare_failed", error = err),
+                        ToastKind::Warn,
+                    );
+                }
+            }
+            let transitions = self
+                .engine
+                .as_ref()
+                .map(AudioEngine::take_track_transition)
+                .unwrap_or(0);
+            for _ in 0..transitions {
+                self.apply_gapless_transition();
+            }
+        }
         if let Some(engine) = &self.engine {
             let (pl, pr, clip) = engine.peak_levels();
             self.peak_l = (self.peak_l * 0.78).max(pl);
@@ -731,9 +915,6 @@ impl ShoalApp {
         if md5_mismatch && self.md5_warn_id != self.current_id {
             self.md5_warn_id = self.current_id;
             self.show_toast(crate::i18n::t("toast.md5_mismatch"), ToastKind::Warn);
-        }
-        if self.is_playing && self.engine.is_some() {
-            self.prepare_next_track();
         }
         if let Some(engine) = &self.engine {
             if engine.is_finished() && self.is_playing {
@@ -759,6 +940,9 @@ impl ShoalApp {
             if duration > 0.0 && self.position >= duration {
                 self.on_track_finished();
             }
+        }
+        if self.is_playing && self.engine.is_some() {
+            self.maybe_prepare_gapless();
         }
 
         if let Some(toast) = &self.toast {
@@ -887,4 +1071,114 @@ mod tests {
             })
         );
     }
+    fn compat_track(format: &str, rate: u32, channels: u8) -> Track {
+        Track {
+            id: 1,
+            title: "t".into(),
+            artist: "a".into(),
+            album: "b".into(),
+            genre: "g".into(),
+            year: 0,
+            track_no: 0,
+            duration: 1.0,
+            sample_rate: rate,
+            bit_depth: if format.starts_with("DSD") { 1 } else { 16 },
+            channels,
+            format: format.into(),
+            lossless: Some(true),
+            bitrate_kbps: 0,
+            path: None,
+            art: None,
+            is_demo: false,
+            favorite: false,
+            color_seed: 0,
+            loudness_lufs: None,
+            peak_level: None,
+        }
+    }
+
+    fn compat_info(dop_active: bool, dsd_or_pcm_rate: u32) -> OutputInfo {
+        OutputInfo {
+            device_name: "test".into(),
+            sample_rate: if dop_active {
+                dsd_or_pcm_rate / 16
+            } else {
+                dsd_or_pcm_rate
+            },
+            channels: 2,
+            format_label: "test".into(),
+            format_bits: 24,
+            source_rate: dsd_or_pcm_rate,
+            source_bit_depth: if dop_active { 1 } else { 16 },
+            resampled: false,
+            bit_perfect: false,
+            dop_active,
+            path: OutputPath::AlsaHw,
+            path_fallback: None,
+            integer_format: true,
+        }
+    }
+
+    #[test]
+    fn gapless_compatibility_classifies_mixed_folder_transitions() {
+        let settings = AudioSettings::default();
+        // PCM output at 48 kHz accepts same-rate PCM files of any format.
+        let pcm48 = compat_info(false, 48_000);
+        assert!(gapless_track_compatible(
+            &pcm48,
+            &compat_track("FLAC", 48_000, 2),
+            &settings
+        ));
+        assert!(gapless_track_compatible(
+            &pcm48,
+            &compat_track("WAV", 48_000, 6),
+            &settings
+        ));
+        assert!(!gapless_track_compatible(
+            &pcm48,
+            &compat_track("ALAC", 44_100, 2),
+            &settings
+        ));
+        // Decoded DSD64 at X16 is 176.4 kHz PCM, so a 44.1 kHz PCM file is not
+        // compatible, while a 176.4 kHz PCM file shares the same callback.
+        assert!(!gapless_track_compatible(
+            &pcm48,
+            &compat_track("DSD64", 2_822_400, 2),
+            &settings
+        ));
+        let pcm176 = compat_info(false, 176_400);
+        assert!(gapless_track_compatible(
+            &pcm176,
+            &compat_track("DSD64", 2_822_400, 2),
+            &settings
+        ));
+        assert!(gapless_track_compatible(
+            &pcm176,
+            &compat_track("FLAC", 176_400, 2),
+            &settings
+        ));
+        // DoP source_rate is the native DSD bit rate, not the /16 carrier.
+        let dop = compat_info(true, 2_822_400);
+        assert!(gapless_track_compatible(
+            &dop,
+            &compat_track("DSD64", 2_822_400, 2),
+            &settings
+        ));
+        assert!(!gapless_track_compatible(
+            &dop,
+            &compat_track("DSD128", 5_644_800, 2),
+            &settings
+        ));
+        assert!(!gapless_track_compatible(
+            &dop,
+            &compat_track("DSD64", 2_822_400, 1),
+            &settings
+        ));
+        assert!(!gapless_track_compatible(
+            &dop,
+            &compat_track("FLAC", 176_400, 2),
+            &settings
+        ));
+    }
+
 }

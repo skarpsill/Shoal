@@ -158,6 +158,7 @@
   "toast.dop_unavailable_reason": "DoP indisponível: {reason}. O DSD é decodificado para PCM.",
   "toast.dop_unavailable_generic": "DoP indisponível para este DAC ou arquivo — o DSD é decodificado para PCM.",
   "toast.audio_device_unavailable": "Dispositivo de áudio indisponível — modo de pré-visualização ativado.",
+  "toast.gapless_prepare_failed": "Não foi possível preparar a próxima faixa: {error}",
   "toast.native_output_enabled": "Saída nativa: {name}. Mixer do sistema contornado.",
   "toast.no_native_devices": "Nenhum dispositivo ASIO / ALSA hw nativo encontrado — usando a saída do sistema.",
   "toast.track_removed": "Faixa removida da biblioteca e das playlists.",

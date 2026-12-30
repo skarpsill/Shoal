@@ -27,6 +27,7 @@ use super::formats::wav::WavRawSource;
 use super::formats::wavpack::WavPackRawSource;
 use super::formats::{Md5Status, RawSource};
 use super::pipeline::SourcePlayer;
+use super::prefetch::Prefetch;
 use super::types::{
     AudioSettings, DopDspPolicy, DsdMode, DsdPcmRatio, EqSettings, OutputFormatSettings,
     OutputInfo, OutputRatePolicy, VolumeSettings,
@@ -179,6 +180,57 @@ impl AudioEngine {
         }
     }
 
+    pub(crate) fn prepare_next(
+        &self,
+        track: &Track,
+        settings: &AudioSettings,
+        leveling_gain_db: f64,
+    ) -> Result<(), String> {
+        match &self.backend {
+            EngineBackend::Pcm(shared) => {
+                shared.prepare_next(track, settings, leveling_gain_db);
+                Ok(())
+            }
+            EngineBackend::Dop(shared) => {
+                if track.is_dsd() {
+                    shared.prepare_next(track);
+                    Ok(())
+                } else {
+                    Err("gapless: DoP next track is not DSD".into())
+                }
+            }
+        }
+    }
+
+    pub(crate) fn cancel_prepared_next(&self) {
+        match &self.backend {
+            EngineBackend::Pcm(shared) => shared.cancel_prepared_next(),
+            EngineBackend::Dop(shared) => shared.cancel_prepared_next(),
+        }
+    }
+
+    pub(crate) fn take_prepare_error(&self) -> Option<String> {
+        match &self.backend {
+            EngineBackend::Pcm(shared) => shared.take_prepare_error(),
+            EngineBackend::Dop(shared) => shared.take_prepare_error(),
+        }
+    }
+
+    pub(crate) fn take_track_transition(&self) -> u64 {
+        match &self.backend {
+            EngineBackend::Pcm(shared) => shared.take_track_transitions(),
+            EngineBackend::Dop(shared) => shared.take_track_transitions(),
+        }
+    }
+
+    pub(crate) fn set_duration(&mut self, duration: f64) {
+        if duration.is_finite() && duration > 0.0 {
+            self.duration = duration;
+        } else {
+            self.duration = 0.0;
+        }
+    }
+
     fn start_on(
         track: &Track,
         selected: Option<&super::OutputDevice>,
@@ -262,6 +314,7 @@ impl AudioEngine {
                                             producer,
                                             shared.clone(),
                                             commands,
+                                            dop_rate,
                                         ) {
                                             Ok(dop_worker) => {
                                                 shared.playing.store(playing, Ordering::Relaxed);
@@ -308,96 +361,7 @@ impl AudioEngine {
             }
         }
 
-        let is_dsd_path = track
-            .path
-            .as_deref()
-            .and_then(|p| p.extension())
-            .and_then(|e| e.to_str())
-            .map(|e| e.eq_ignore_ascii_case("dsf") || e.eq_ignore_ascii_case("dff"))
-            .unwrap_or(false);
-
-        let is_wavpack_path = track
-            .path
-            .as_deref()
-            .and_then(|p| p.extension())
-            .and_then(|e| e.to_str())
-            .map(|e| e.eq_ignore_ascii_case("wv"))
-            .unwrap_or(false);
-        let is_alac_container_path = track
-            .path
-            .as_deref()
-            .and_then(|p| p.extension())
-            .and_then(|e| e.to_str())
-            .map(|e| {
-                matches!(
-                    e.to_ascii_lowercase().as_str(),
-                    "m4a" | "mp4" | "m4b" | "caf" | "alac"
-                )
-            })
-            .unwrap_or(false);
-        let is_aiff_path = track
-            .path
-            .as_deref()
-            .and_then(|p| p.extension())
-            .and_then(|e| e.to_str())
-            .map(|e| matches!(e.to_ascii_lowercase().as_str(), "aiff" | "aif" | "aifc"))
-            .unwrap_or(false);
-        let is_flac_path = track
-            .path
-            .as_deref()
-            .and_then(|p| p.extension())
-            .and_then(|e| e.to_str())
-            .map(|e| e.eq_ignore_ascii_case("flac"))
-            .unwrap_or(false);
-        let is_wav_path = track
-            .path
-            .as_deref()
-            .and_then(|p| p.extension())
-            .and_then(|e| e.to_str())
-            .map(|e| {
-                matches!(
-                    e.to_ascii_lowercase().as_str(),
-                    "wav" | "wave" | "rf64" | "bwf" | "bw64" | "w64"
-                )
-            })
-            .unwrap_or(false);
-        let mut buffer_dsd = false;
-        let raw: Box<dyn RawSource> = match track.path.as_ref() {
-            None => Box::new(SynthRawSource::new(track)),
-            Some(_) if track.is_demo => Box::new(SynthRawSource::new(track)),
-            Some(path) if is_dsd_path => {
-                buffer_dsd = true;
-                Box::new(DsdRawSource::open(path, settings.dsd_pcm_ratio)?)
-            }
-            Some(path) if is_wavpack_path => {
-                let source = WavPackRawSource::open_with_ratio(path, settings.dsd_pcm_ratio)?;
-                buffer_dsd = matches!(source, WavPackRawSource::Dsd(_));
-                Box::new(source)
-            }
-            Some(path) if is_flac_path => Box::new(FlacRawSource::open(path)?),
-            Some(path) if is_aiff_path => Box::new(AiffRawSource::open(path)?),
-            Some(path) if is_alac_container_path => match AlacRawSource::open(path) {
-                Ok(source) => Box::new(source),
-                Err(_) => Box::new(SymphoniaRawSource::open(
-                    path,
-                    track.duration,
-                    track.sample_rate,
-                )?),
-            },
-            Some(path) if is_wav_path => match WavRawSource::open(path) {
-                Ok(source) => Box::new(source),
-                Err(_) => Box::new(SymphoniaRawSource::open(
-                    path,
-                    track.duration,
-                    track.sample_rate,
-                )?),
-            },
-            Some(path) => Box::new(SymphoniaRawSource::open(
-                path,
-                track.duration,
-                track.sample_rate,
-            )?),
-        };
+        let raw = open_raw_source(track, settings)?;
 
         let source_rate = raw.sample_rate().max(1);
         let source_exact_bits = raw.exact_bits();
@@ -420,9 +384,6 @@ impl AudioEngine {
         let (out_rate, out_channels) = plan.layout();
         let start = clamp_start_secs(start_secs, duration);
         let mut player = SourcePlayer::with_audio(raw, out_rate, settings, start);
-        if buffer_dsd {
-            player = player.buffer_dsd()?;
-        }
         player.defer_output_gain();
         player.set_volume_now(settings.volume_linear() as f64);
         player.set_leveling_gain_db(leveling_gain_db);
@@ -671,6 +632,99 @@ impl AudioEngine {
     pub fn dop_fallback(&self) -> Option<&str> {
         self.dop_fallback.as_deref()
     }
+}
+
+pub(super) fn open_raw_source(
+    track: &Track,
+    settings: &AudioSettings,
+) -> Result<Box<dyn RawSource>, String> {
+    let is_dsd_path = track
+        .path
+        .as_deref()
+        .and_then(|p| p.extension())
+        .and_then(|e| e.to_str())
+        .map(|e| e.eq_ignore_ascii_case("dsf") || e.eq_ignore_ascii_case("dff"))
+        .unwrap_or(false);
+    let is_wavpack_path = track
+        .path
+        .as_deref()
+        .and_then(|p| p.extension())
+        .and_then(|e| e.to_str())
+        .map(|e| e.eq_ignore_ascii_case("wv"))
+        .unwrap_or(false);
+    let is_alac_container_path = track
+        .path
+        .as_deref()
+        .and_then(|p| p.extension())
+        .and_then(|e| e.to_str())
+        .map(|e| matches!(e.to_ascii_lowercase().as_str(), "m4a" | "mp4" | "m4b" | "caf" | "alac"))
+        .unwrap_or(false);
+    let is_aiff_path = track
+        .path
+        .as_deref()
+        .and_then(|p| p.extension())
+        .and_then(|e| e.to_str())
+        .map(|e| matches!(e.to_ascii_lowercase().as_str(), "aiff" | "aif" | "aifc"))
+        .unwrap_or(false);
+    let is_flac_path = track
+        .path
+        .as_deref()
+        .and_then(|p| p.extension())
+        .and_then(|e| e.to_str())
+        .map(|e| e.eq_ignore_ascii_case("flac"))
+        .unwrap_or(false);
+    let is_wav_path = track
+        .path
+        .as_deref()
+        .and_then(|p| p.extension())
+        .and_then(|e| e.to_str())
+        .map(|e| {
+            matches!(
+                e.to_ascii_lowercase().as_str(),
+                "wav" | "wave" | "rf64" | "bwf" | "bw64" | "w64"
+            )
+        })
+        .unwrap_or(false);
+    let raw: Box<dyn RawSource> = match track.path.as_ref() {
+        None => Box::new(SynthRawSource::new(track)),
+        Some(_) if track.is_demo => Box::new(SynthRawSource::new(track)),
+        Some(path) if is_dsd_path => {
+            let raw = DsdRawSource::open(path, settings.dsd_pcm_ratio)?;
+            Box::new(Prefetch::new(Box::new(raw))?)
+        }
+        Some(path) if is_wavpack_path => {
+            let source = WavPackRawSource::open_with_ratio(path, settings.dsd_pcm_ratio)?;
+            if matches!(source, WavPackRawSource::Dsd(_)) {
+                Box::new(Prefetch::new(Box::new(source))?)
+            } else {
+                Box::new(source)
+            }
+        }
+        Some(path) if is_flac_path => Box::new(FlacRawSource::open(path)?),
+        Some(path) if is_aiff_path => Box::new(AiffRawSource::open(path)?),
+        Some(path) if is_alac_container_path => match AlacRawSource::open(path) {
+            Ok(source) => Box::new(source),
+            Err(_) => Box::new(SymphoniaRawSource::open(
+                path,
+                track.duration,
+                track.sample_rate,
+            )?),
+        },
+        Some(path) if is_wav_path => match WavRawSource::open(path) {
+            Ok(source) => Box::new(source),
+            Err(_) => Box::new(SymphoniaRawSource::open(
+                path,
+                track.duration,
+                track.sample_rate,
+            )?),
+        },
+        Some(path) => Box::new(SymphoniaRawSource::open(
+            path,
+            track.duration,
+            track.sample_rate,
+        )?),
+    };
+    Ok(raw)
 }
 
 fn clamp_start_secs(start_secs: f64, duration: f64) -> f64 {

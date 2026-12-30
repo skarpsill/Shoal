@@ -116,6 +116,7 @@ impl ShoalApp {
         self.cancel_prepared_next();
         if was_demo {
             self.engine = None;
+            self.gapless_engine_armed_for = None;
             self.engine_error = None;
             self.using_fallback = false;
             self.is_playing = false;

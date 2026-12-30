@@ -242,6 +242,9 @@ pub struct ShoalApp {
     last_session_save: Instant,
     rng_state: u64,
     prepared_next: Option<playback::PreparedNext>,
+    engine_prepared_next: Option<u64>,
+    gapless_engine_armed_for: Option<u64>,
+    gapless_prepare_failed_for: Option<u64>,
 
     // Add-music modal
     pub(crate) add_modal_open: bool,
@@ -526,6 +529,9 @@ impl ShoalApp {
             last_session_save: Instant::now(),
             rng_state: 0x9E37_79B9_7F4A_7C15,
             prepared_next: None,
+            engine_prepared_next: None,
+            gapless_engine_armed_for: None,
+            gapless_prepare_failed_for: None,
             add_modal_open: open_modal,
             add_path: String::new(),
             add_error: None,
@@ -954,6 +960,7 @@ impl ShoalApp {
             if removed_set.contains(&current) {
                 let was_playing = self.is_playing;
                 self.engine = None;
+                self.gapless_engine_armed_for = None;
                 self.is_playing = false;
                 self.position = 0.0;
                 self.current_id = self.queue.get(self.queue_pos).copied();
@@ -969,6 +976,7 @@ impl ShoalApp {
             self.queue.clear();
             self.queue_pos = 0;
             self.engine = None;
+            self.gapless_engine_armed_for = None;
             self.is_playing = false;
             self.position = 0.0;
             self.view = View::Folders;
