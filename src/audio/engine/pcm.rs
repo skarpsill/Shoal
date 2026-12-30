@@ -1637,7 +1637,11 @@ mod tests {
     #[test]
     fn callback_marks_gapless_transition_and_resets_position() {
         let mut player = SourcePlayer::new(
-            Box::new(ConstantSource::new(0.25, -0.25)),
+            // Keep A longer than the position assertion but short enough for slow timers.
+            Box::new(ConstantSource {
+                total: 12_000,
+                ..ConstantSource::new(0.25, -0.25)
+            }),
             48000,
             EqSettings::default(),
             0.,

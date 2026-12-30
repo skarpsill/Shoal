@@ -3703,8 +3703,8 @@ mod tests {
     #[test]
     fn apply_scan_preserves_identity_handles_move_delete_duplicate_and_unavailable() {
         let temp = TempDirGuard::new("incr_apply");
-        let dir = temp.path();
-        let root = fs::canonicalize(dir).unwrap();
+        let root = fs::canonicalize(temp.path()).unwrap();
+        let dir = root.as_path();
         let a = dir.join("a.wav");
         let b = dir.join("b.wav");
         let c = dir.join("c.wav");

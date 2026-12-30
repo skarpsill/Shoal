@@ -959,12 +959,21 @@ mod tests {
         let source = DsdDopSource::open(&path_a).expect("open dsf A");
         let _worker =
             spawn_dop_worker(Box::new(source), producer, shared.clone(), commands, rate).unwrap();
-        // Give A time to reach EOF while B is only prepared afterwards.
-        std::thread::sleep(Duration::from_millis(10));
+        // Keep the consumer paused until A ends and B has actually entered the ring.
+        let buffered = || shared.consumer.lock().unwrap().as_mut().unwrap().slots();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !shared.producer_eof.load(Ordering::Acquire) {
+            assert!(Instant::now() < deadline, "A did not reach EOF");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let frames_a = buffered();
+        assert!(frames_a > 0);
         shared.prepare_next(&dsd_track(&path_b));
-        // Let the 1 ms worker poll adopt the queued source before rendering.
-        std::thread::sleep(Duration::from_millis(5));
-        assert_eq!(shared.take_prepare_error(), None);
+        while buffered() <= frames_a {
+            assert_eq!(shared.take_prepare_error(), None);
+            assert!(Instant::now() < deadline, "B did not enter the ring");
+            std::thread::sleep(Duration::from_millis(1));
+        }
         let mut render = renderer::<i32>(shared.clone());
         shared.playing.store(true, Ordering::Relaxed);
         let mut out = [0i32; 512];
