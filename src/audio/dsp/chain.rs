@@ -168,15 +168,10 @@ impl DspChain {
         self.bypass = false;
     }
 
-    /// Process one frame. `volume_linear` is the final output gain (0..1+)
-    /// and `volume_db` is used only for loudness compensation.
-    pub(crate) fn process(
-        &mut self,
-        l: f64,
-        r: f64,
-        volume_linear: f64,
-        volume_db: f64,
-    ) -> (f64, f64) {
+    /// Runs the heavy DSP chain without final output gain, limiter or clamp.
+    /// Used by the background PCM renderer; the audio callback applies the
+    /// low-latency output stage.
+    pub(crate) fn process_dsp(&mut self, l: f64, r: f64, volume_db: f64) -> (f64, f64) {
         let mut yl = l;
         let mut yr = r;
 
@@ -221,16 +216,29 @@ impl DspChain {
                 yr = self.loudness_h[1].process(&mut self.loudness_h_state[1], yr);
             }
         }
-        if (volume_linear - 1.0).abs() > 1e-12 {
-            yl *= volume_linear;
-            yr *= volume_linear;
-        }
 
         if !yl.is_finite() {
             yl = 0.0;
         }
         if !yr.is_finite() {
             yr = 0.0;
+        }
+        (yl, yr)
+    }
+
+    /// Process one frame. `volume_linear` is the final output gain (0..1+)
+    /// and `volume_db` is used only for loudness compensation.
+    pub(crate) fn process(
+        &mut self,
+        l: f64,
+        r: f64,
+        volume_linear: f64,
+        volume_db: f64,
+    ) -> (f64, f64) {
+        let (mut yl, mut yr) = self.process_dsp(l, r, volume_db);
+        if (volume_linear - 1.0).abs() > 1e-12 {
+            yl *= volume_linear;
+            yr *= volume_linear;
         }
 
         let peak = yl.abs().max(yr.abs());

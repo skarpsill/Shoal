@@ -1,16 +1,23 @@
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
 
 use cpal::traits::{DeviceTrait, StreamTrait};
 use cpal::{Device, FromSample, SampleFormat, SizedSample, Stream, StreamConfig, I24};
+use rtrb::{Consumer, Producer, RingBuffer};
 
 use crate::audio::dsp::clamp_volume;
-use crate::audio::dsp::dither::{quantize_f64_to_i32_mode, DitherMode, DitherRng};
+use crate::audio::dsp::dither::{
+    quantize_f64_to_i32_mode, DitherMode, DitherRng, GainRamp,
+};
 use crate::audio::formats::Md5Status;
 use crate::audio::pipeline::SourcePlayer;
+use crate::audio::{AudioSettings, EqSettings};
 
 const TIMING_WINDOW: usize = 256;
+const RING_CHUNK_FRAMES: usize = 512;
+const RING_POLL: Duration = Duration::from_millis(1);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct TimingSummary {
@@ -101,6 +108,178 @@ fn md5_code(status: Md5Status) -> u32 {
     }
 }
 
+fn ring_capacity(sample_rate: u32) -> usize {
+    // About 100 ms of stereo frames, bounded to keep memory and seek latency sane.
+    ((sample_rate as usize) / 10).clamp(2048, 131_072)
+}
+
+#[derive(Clone, Copy)]
+enum FrameData {
+    Float([f64; 2]),
+    Exact([i32; 2]),
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct RenderedFrame {
+    generation: u64,
+    data: FrameData,
+}
+
+pub(super) fn new_ring(
+    sample_rate: u32,
+) -> (
+    Producer<RenderedFrame>,
+    Consumer<RenderedFrame>,
+) {
+    RingBuffer::new(ring_capacity(sample_rate))
+}
+
+#[derive(Default)]
+pub(super) struct RenderCommands {
+    seek: Option<f64>,
+    audio_settings: Option<AudioSettings>,
+    eq: Option<EqSettings>,
+    leveling_gain_db: Option<f64>,
+    stop: bool,
+}
+
+pub(crate) struct PcmWorker {
+    commands: Arc<Mutex<RenderCommands>>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl PcmWorker {
+    fn stop(&mut self) {
+        if let Some(thread) = self.thread.take() {
+            let mut commands = self
+                .commands
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            commands.stop = true;
+            drop(commands);
+            let _ = thread.join();
+        }
+    }
+}
+
+impl Drop for PcmWorker {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+struct OutputStage {
+    gain: GainRamp,
+    gain_started: bool,
+    limiter_gain: f64,
+    release_coeff: f64,
+    block_peak_l: f64,
+    block_peak_r: f64,
+    clip_event: bool,
+}
+
+impl OutputStage {
+    fn new(sample_rate: u32) -> Self {
+        let sample_rate = sample_rate.max(1);
+        Self {
+            gain: GainRamp::new(1.0, 20.0, sample_rate),
+            gain_started: false,
+            limiter_gain: 1.0,
+            release_coeff: 1.0 - (-1.0 / (0.12 * sample_rate as f64)).exp(),
+            block_peak_l: 0.0,
+            block_peak_r: 0.0,
+            clip_event: false,
+        }
+    }
+
+    fn set_volume(&mut self, volume: f64) {
+        if !self.gain_started {
+            self.gain.snap(volume);
+            self.gain_started = true;
+        } else {
+            self.gain.set_target(volume);
+        }
+    }
+
+    fn snap_volume(&mut self, volume: f64) {
+        self.gain.snap(volume);
+        self.gain_started = true;
+    }
+
+    fn reset_block(&mut self) {
+        self.block_peak_l = 0.0;
+        self.block_peak_r = 0.0;
+        self.clip_event = false;
+    }
+
+    fn reset_after_seek(&mut self) {
+        self.limiter_gain = 1.0;
+        self.reset_block();
+    }
+
+    fn can_pass_exact(&self, clip_protection: bool) -> bool {
+        self.gain_started
+            && self.gain.is_settled()
+            && (self.gain.current() - 1.0).abs() <= 1e-12
+            && (!clip_protection || self.limiter_gain >= 1.0 - 1e-12)
+    }
+
+    fn record_exact(&mut self, l: i32, r: i32) {
+        let la = (l as f64 / 2_147_483_648.0).abs();
+        let ra = (r as f64 / 2_147_483_648.0).abs();
+        if la > self.block_peak_l {
+            self.block_peak_l = la;
+        }
+        if ra > self.block_peak_r {
+            self.block_peak_r = ra;
+        }
+        if la > 1.0 || ra > 1.0 {
+            self.clip_event = true;
+        }
+    }
+
+    fn process(&mut self, l: f64, r: f64, clip_protection: bool) -> (f64, f64) {
+        let gain = self.gain.next();
+        let mut yl = l * gain;
+        let mut yr = r * gain;
+        if !yl.is_finite() {
+            yl = 0.0;
+        }
+        if !yr.is_finite() {
+            yr = 0.0;
+        }
+        let peak = yl.abs().max(yr.abs());
+        if yl.abs() > self.block_peak_l {
+            self.block_peak_l = yl.abs();
+        }
+        if yr.abs() > self.block_peak_r {
+            self.block_peak_r = yr.abs();
+        }
+        if peak > 1.0 {
+            self.clip_event = true;
+        }
+        if clip_protection {
+            if peak > 1.0 {
+                let target = 1.0 / peak;
+                if target < self.limiter_gain {
+                    self.limiter_gain = target;
+                }
+            } else {
+                self.limiter_gain += (1.0 - self.limiter_gain) * self.release_coeff;
+            }
+            if self.limiter_gain < 1.0 {
+                yl *= self.limiter_gain;
+                yr *= self.limiter_gain;
+            }
+        }
+        (yl.clamp(-1.0, 1.0), yr.clamp(-1.0, 1.0))
+    }
+
+    fn block_peak(&self) -> (f64, f64, bool) {
+        (self.block_peak_l, self.block_peak_r, self.clip_event)
+    }
+}
+
 pub(crate) struct EngineShared {
     pub(super) position: AtomicU64,
     pub(super) md5: AtomicU32,
@@ -113,7 +292,12 @@ pub(crate) struct EngineShared {
     dsp_timing: TimingWindow,
     render_timing: TimingWindow,
     device_error: Mutex<Option<String>>,
-    pub(crate) player: Mutex<SourcePlayer>,
+    consumer: Mutex<Option<Consumer<RenderedFrame>>>,
+    commands: Arc<Mutex<RenderCommands>>,
+    generation: AtomicU64,
+    anchor_secs: AtomicU64,
+    producer_eof: AtomicBool,
+    pub(super) clip_protection: AtomicBool,
     pub(crate) playing: AtomicBool,
     pub(crate) finished: AtomicBool,
     pub(crate) volume_bits: AtomicU32,
@@ -123,9 +307,14 @@ pub(crate) struct EngineShared {
 }
 
 impl EngineShared {
-    pub(super) fn new(player: SourcePlayer, volume: f32) -> Self {
-        let position = player.position();
-        let md5 = md5_code(player.md5_status());
+    pub(super) fn new(
+        position: f64,
+        md5: u32,
+        volume: f32,
+        clip_protection: bool,
+        commands: Arc<Mutex<RenderCommands>>,
+        consumer: Consumer<RenderedFrame>,
+    ) -> Self {
         Self {
             position: AtomicU64::new(position.to_bits()),
             md5: AtomicU32::new(md5),
@@ -138,7 +327,12 @@ impl EngineShared {
             dsp_timing: TimingWindow::new(),
             render_timing: TimingWindow::new(),
             device_error: Mutex::new(None),
-            player: Mutex::new(player),
+            consumer: Mutex::new(Some(consumer)),
+            commands,
+            generation: AtomicU64::new(0),
+            anchor_secs: AtomicU64::new(position.to_bits()),
+            producer_eof: AtomicBool::new(false),
+            clip_protection: AtomicBool::new(clip_protection),
             playing: AtomicBool::new(false),
             finished: AtomicBool::new(false),
             volume_bits: AtomicU32::new(volume.to_bits()),
@@ -148,11 +342,83 @@ impl EngineShared {
         }
     }
 
-    pub(super) fn publish(&self, player: &SourcePlayer) {
-        self.position
-            .store(player.position().to_bits(), Ordering::Relaxed);
+    pub(super) fn from_player(
+        player: &SourcePlayer,
+        volume: f32,
+        clip_protection: bool,
+        commands: Arc<Mutex<RenderCommands>>,
+        consumer: Consumer<RenderedFrame>,
+    ) -> Self {
+        Self::new(
+            player.position(),
+            md5_code(player.md5_status()),
+            volume,
+            clip_protection,
+            commands,
+            consumer,
+        )
+    }
+
+    fn take_consumer(&self) -> Option<Consumer<RenderedFrame>> {
+        self.consumer
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take()
+    }
+
+    fn publish_md5(&self, player: &SourcePlayer) {
         self.md5
             .store(md5_code(player.md5_status()), Ordering::Relaxed);
+    }
+
+    pub(super) fn request_seek(&self, target: f64) {
+        let mut commands = self
+            .commands
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        self.generation.fetch_add(1, Ordering::AcqRel);
+        self.anchor_secs
+            .store(target.to_bits(), Ordering::Release);
+        self.position.store(target.to_bits(), Ordering::Relaxed);
+        self.finished.store(false, Ordering::Relaxed);
+        self.producer_eof.store(false, Ordering::Relaxed);
+        self.md5.store(0, Ordering::Relaxed);
+        commands.seek = Some(target);
+    }
+
+    pub(super) fn update_audio_settings(&self, settings: &AudioSettings) {
+        self.clip_protection.store(
+            settings.volume.clip_protection,
+            Ordering::Relaxed,
+        );
+        self.volume_bits
+            .store(settings.volume_linear().to_bits(), Ordering::Relaxed);
+        let mut commands = self
+            .commands
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        commands.audio_settings = Some(settings.clone());
+    }
+
+    pub(super) fn update_eq(&self, eq: EqSettings) {
+        let mut commands = self
+            .commands
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        commands.eq = Some(eq);
+    }
+
+    pub(super) fn update_leveling_gain_db(&self, gain_db: f64) {
+        let mut commands = self
+            .commands
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        commands.leveling_gain_db = Some(gain_db);
+    }
+
+    pub(super) fn set_volume_linear(&self, volume: f32) {
+        self.volume_bits
+            .store(volume.to_bits(), Ordering::Relaxed);
     }
 
     pub(super) fn stats(&self) -> EngineStats {
@@ -193,6 +459,115 @@ impl EngineShared {
     }
 }
 
+pub(super) fn spawn_worker(
+    mut player: SourcePlayer,
+    mut producer: Producer<RenderedFrame>,
+    shared: Arc<EngineShared>,
+    commands: Arc<Mutex<RenderCommands>>,
+    sample_rate: u32,
+    exact_output_bits: Option<u8>,
+) -> Result<PcmWorker, String> {
+    let worker_commands = commands.clone();
+    let worker = thread::Builder::new()
+        .name("Shoal PCM render".into())
+        .spawn(move || {
+            let mut float_buf = vec![0.0f64; RING_CHUNK_FRAMES * 2];
+            let mut exact_buf = vec![0i32; RING_CHUNK_FRAMES * 2];
+            loop {
+                let (pending, generation) = {
+                    let mut guard = worker_commands
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    let pending = std::mem::take(&mut *guard);
+                    (pending, shared.generation.load(Ordering::Acquire))
+                };
+                if pending.stop {
+                    break;
+                }
+                if let Some(settings) = &pending.audio_settings {
+                    player.set_audio_settings(settings, sample_rate);
+                }
+                if let Some(eq) = pending.eq {
+                    player.set_eq(eq, sample_rate);
+                }
+                if let Some(gain) = pending.leveling_gain_db {
+                    player.set_leveling_gain_db(gain);
+                }
+                if let Some(target) = pending.seek {
+                    player.seek(target);
+                    shared.publish_md5(&player);
+                    shared.producer_eof.store(false, Ordering::Relaxed);
+                }
+                let volume =
+                    clamp_volume(f32::from_bits(shared.volume_bits.load(Ordering::Relaxed)));
+                player.set_volume(volume as f64);
+                if shared.producer_eof.load(Ordering::Relaxed) {
+                    thread::park_timeout(RING_POLL);
+                    continue;
+                }
+                if producer.slots() < RING_CHUNK_FRAMES {
+                    thread::park_timeout(RING_POLL);
+                    continue;
+                }
+                let exact = exact_output_bits.is_some_and(|bits| {
+                    player
+                        .exact_bypass_possible()
+                        .is_some_and(|source_bits| source_bits <= bits)
+                });
+                let started = Instant::now();
+                let (written, fin) = if exact {
+                    match player.fill_exact_i32_into(
+                        &mut exact_buf[..RING_CHUNK_FRAMES * 2],
+                        RING_CHUNK_FRAMES,
+                    ) {
+                        Some(result) => result,
+                        None => continue,
+                    }
+                } else {
+                    player.fill_stereo(
+                        &mut float_buf[..RING_CHUNK_FRAMES * 2],
+                        volume as f32,
+                    )
+                };
+                let fill_ns = elapsed_ns(started);
+                let decode_ns = player.last_decode_ns().min(fill_ns);
+                shared.decode_timing.record(decode_ns);
+                shared
+                    .dsp_timing
+                    .record(fill_ns.saturating_sub(decode_ns));
+                shared.publish_md5(&player);
+                if exact {
+                    for i in 0..written {
+                        let frame = RenderedFrame {
+                            generation,
+                            data: FrameData::Exact([exact_buf[i * 2], exact_buf[i * 2 + 1]]),
+                        };
+                        let _ = producer.push(frame);
+                    }
+                } else {
+                    for i in 0..written {
+                        let frame = RenderedFrame {
+                            generation,
+                            data: FrameData::Float([float_buf[i * 2], float_buf[i * 2 + 1]]),
+                        };
+                        let _ = producer.push(frame);
+                    }
+                }
+                if fin {
+                    shared.producer_eof.store(true, Ordering::Relaxed);
+                    thread::park_timeout(RING_POLL);
+                } else if written == 0 {
+                    thread::park_timeout(RING_POLL);
+                }
+            }
+        })
+        .map_err(|e| format!("PCM worker: {e}"))?;
+    Ok(PcmWorker {
+        commands,
+        thread: Some(worker),
+    })
+}
+
 fn integer_bits_for(format: SampleFormat) -> Option<u32> {
     match format {
         SampleFormat::I8 | SampleFormat::U8 => Some(8),
@@ -202,6 +577,10 @@ fn integer_bits_for(format: SampleFormat) -> Option<u32> {
         SampleFormat::I64 | SampleFormat::U64 => Some(64),
         _ => None,
     }
+}
+
+pub(super) fn exact_output_bits(format: SampleFormat) -> Option<u8> {
+    integer_bits_for(format).map(|bits| bits.min(32) as u8)
 }
 
 pub(crate) fn build_stream(
@@ -281,6 +660,99 @@ where
     Ok(stream)
 }
 
+fn write_float_frame<T>(
+    out: &mut [T],
+    l: f64,
+    r: f64,
+    channels: usize,
+    quantize_bits: Option<u32>,
+    dither: bool,
+    dither_rng: &mut DitherRng,
+    zero: T,
+) where
+    T: SizedSample + FromSample<f64> + FromSample<i32>,
+{
+    let (lq, rq) = match quantize_bits {
+        Some(qbits) => {
+            let mode = if dither && qbits < 32 {
+                DitherMode::Tpdf
+            } else {
+                DitherMode::None
+            };
+            (
+                Some(quantize_f64_to_i32_mode(
+                    l,
+                    qbits as u8,
+                    mode,
+                    dither_rng,
+                )),
+                Some(quantize_f64_to_i32_mode(
+                    r,
+                    qbits as u8,
+                    mode,
+                    dither_rng,
+                )),
+            )
+        }
+        None => (None, None),
+    };
+    match channels {
+        1 => {
+            out[0] = if let (Some(li), Some(ri)) = (lq, rq) {
+                T::from_sample(((li as i64 + ri as i64) / 2) as i32)
+            } else {
+                T::from_sample((l + r) * 0.5)
+            };
+        }
+        2 => {
+            if let (Some(li), Some(ri)) = (lq, rq) {
+                out[0] = T::from_sample(li);
+                out[1] = T::from_sample(ri);
+            } else {
+                out[0] = T::from_sample(l);
+                out[1] = T::from_sample(r);
+            }
+        }
+        _ => {
+            if let (Some(li), Some(ri)) = (lq, rq) {
+                out[0] = T::from_sample(li);
+                out[1] = T::from_sample(ri);
+            } else {
+                out[0] = T::from_sample(l);
+                out[1] = T::from_sample(r);
+            }
+            for sample in &mut out[2..] {
+                *sample = zero;
+            }
+        }
+    }
+}
+
+fn write_exact_frame<T>(
+    out: &mut [T],
+    l: i32,
+    r: i32,
+    channels: usize,
+    zero: T,
+) where
+    T: SizedSample + FromSample<f64> + FromSample<i32>,
+{
+    match channels {
+        1 => out[0] = T::from_sample(((l as i64 + r as i64) / 2) as i32),
+        2 => {
+            out[0] = T::from_sample(l);
+            out[1] = T::from_sample(r);
+        }
+        _ => {
+            out[0] = T::from_sample(l);
+            out[1] = T::from_sample(r);
+            for sample in &mut out[2..] {
+                *sample = zero;
+            }
+        }
+    }
+}
+
 pub(super) fn renderer<T: SizedSample + FromSample<f64> + FromSample<i32>>(
     shared: Arc<EngineShared>,
     channels: usize,
@@ -289,9 +761,15 @@ pub(super) fn renderer<T: SizedSample + FromSample<f64> + FromSample<i32>>(
     sample_rate: u32,
 ) -> impl FnMut(&mut [T]) {
     let quantize_bits = integer_bits.map(|bits| bits.min(32));
-    let mut f64_scratch: Vec<f64> = vec![0.0; 8192 * 2];
-    let mut i32_scratch: Vec<i32> = vec![0; 8192 * 2];
+    let mut consumer = shared
+        .take_consumer()
+        .expect("PCM renderer consumer already taken");
+    let mut stage = OutputStage::new(sample_rate);
     let mut dither_rng = DitherRng::from_entropy();
+    let mut generation = shared.generation.load(Ordering::Acquire);
+    let mut anchor_secs = f64::from_bits(shared.anchor_secs.load(Ordering::Acquire));
+    let mut played_frames = 0u64;
+    let mut started = false;
 
     move |data: &mut [T]| {
         let callback_started = Instant::now();
@@ -299,179 +777,138 @@ pub(super) fn renderer<T: SizedSample + FromSample<f64> + FromSample<i32>>(
         if frames_total == 0 {
             return;
         }
-        let needed = frames_total * 2;
-        if f64_scratch.len() < needed {
-            f64_scratch.resize(needed, 0.0);
-        }
-        if i32_scratch.len() < needed {
-            i32_scratch.resize(needed, 0);
-        }
-
-        let mut written = 0usize;
-        let mut use_i32 = false;
         let playing = shared.playing.load(Ordering::Relaxed);
         let finished = shared.finished.load(Ordering::Relaxed);
         let active = playing && !finished;
-        if active {
-            let volume_f = f32::from_bits(shared.volume_bits.load(Ordering::Relaxed));
-            let volume = clamp_volume(volume_f) as f64;
-            let mut player_locked = false;
-            if let Ok(mut player) = shared.player.try_lock() {
-                player_locked = true;
-                player.set_volume(volume);
-                let exact_bits = match integer_bits {
-                    Some(bits) => player
-                        .exact_bypass_possible()
-                        .filter(|src_bits| u32::from(*src_bits) <= bits),
-                    None => None,
-                };
-                if exact_bits.is_some() {
-                    let fill_started = Instant::now();
-                    if let Some((w, fin)) =
-                        player.fill_exact_i32_into(&mut i32_scratch[..needed], frames_total)
-                    {
-                        let fill_ns = elapsed_ns(fill_started);
-                        let decode_ns = player.last_decode_ns().min(fill_ns);
-                        shared.decode_timing.record(decode_ns);
-                        shared
-                            .dsp_timing
-                            .record(fill_ns.saturating_sub(decode_ns));
-                        written = w;
-                        use_i32 = true;
-                        let mut peak_l = 0.0f32;
-                        let mut peak_r = 0.0f32;
-                        for f in 0..written {
-                            let l = (i32_scratch[f * 2] as f64 / 2_147_483_648.0).abs() as f32;
-                            let r = (i32_scratch[f * 2 + 1] as f64 / 2_147_483_648.0).abs() as f32;
-                            if l > peak_l {
-                                peak_l = l;
-                            }
-                            if r > peak_r {
-                                peak_r = r;
-                            }
-                        }
-                        shared
-                            .peak_l_bits
-                            .store(peak_l.to_bits(), Ordering::Relaxed);
-                        shared
-                            .peak_r_bits
-                            .store(peak_r.to_bits(), Ordering::Relaxed);
-                        if fin {
-                            shared.finished.store(true, Ordering::Relaxed);
-                            shared.playing.store(false, Ordering::Relaxed);
-                        }
-                    }
+
+        let current_generation = shared.generation.load(Ordering::Acquire);
+        if current_generation != generation {
+            generation = current_generation;
+            anchor_secs = f64::from_bits(shared.anchor_secs.load(Ordering::Acquire));
+            played_frames = 0;
+            started = false;
+            stage.reset_after_seek();
+        }
+        loop {
+            match consumer.peek() {
+                Ok(frame) if frame.generation != generation => {
+                    let _ = consumer.pop();
                 }
-                if !use_i32 {
-                    let fill_started = Instant::now();
-                    let (w, fin) = player.fill_stereo(&mut f64_scratch[..needed], volume as f32);
-                    let fill_ns = elapsed_ns(fill_started);
-                    let decode_ns = player.last_decode_ns().min(fill_ns);
-                    shared.decode_timing.record(decode_ns);
-                    shared
-                        .dsp_timing
-                        .record(fill_ns.saturating_sub(decode_ns));
-                    let (pl, pr, clip) = player.peak_levels();
-                    shared.peak_l_bits.store(pl.to_bits(), Ordering::Relaxed);
-                    shared.peak_r_bits.store(pr.to_bits(), Ordering::Relaxed);
-                    if clip {
-                        shared.clip_flag.store(true, Ordering::Relaxed);
+                _ => break,
+            }
+        }
+
+        stage.reset_block();
+        let mut written = 0usize;
+        let zero = T::from_sample(0i32);
+        if active {
+            let volume = clamp_volume(f32::from_bits(shared.volume_bits.load(Ordering::Relaxed)));
+            stage.set_volume(volume as f64);
+            let clip_protection = shared.clip_protection.load(Ordering::Relaxed);
+            let mut frames = data.chunks_mut(channels).take(frames_total);
+            for _ in 0..frames_total {
+                let Some(out) = frames.next() else {
+                    break;
+                };
+                let rendered = match consumer.peek() {
+                    Ok(frame) if frame.generation == generation => consumer.pop().ok(),
+                    _ => None,
+                };
+                let Some(rendered) = rendered else {
+                    for sample in out.iter_mut() {
+                        *sample = zero;
                     }
-                    written = w;
-                    if let Some(qbits) = quantize_bits {
-                        let mode = if dither && qbits < 32 {
-                            DitherMode::Tpdf
+                    continue;
+                };
+                written += 1;
+                match rendered.data {
+                    FrameData::Exact([l, r]) => {
+                        if integer_bits.is_some() && stage.can_pass_exact(clip_protection) {
+                            stage.record_exact(l, r);
+                            write_exact_frame(out, l, r, channels, zero);
                         } else {
-                            DitherMode::None
-                        };
-                        for idx in 0..written * 2 {
-                            i32_scratch[idx] = quantize_f64_to_i32_mode(
-                                f64_scratch[idx],
-                                qbits as u8,
-                                mode,
+                            let l = l as f64 / 2_147_483_648.0;
+                            let r = r as f64 / 2_147_483_648.0;
+                            let (l, r) = stage.process(l, r, clip_protection);
+                            write_float_frame(
+                                out,
+                                l,
+                                r,
+                                channels,
+                                quantize_bits,
+                                dither,
                                 &mut dither_rng,
+                                zero,
                             );
                         }
-                        use_i32 = true;
                     }
-                    if fin {
-                        shared.finished.store(true, Ordering::Relaxed);
-                        shared.playing.store(false, Ordering::Relaxed);
+                    FrameData::Float([l, r]) => {
+                        let (l, r) = stage.process(l, r, clip_protection);
+                        write_float_frame(
+                            out,
+                            l,
+                            r,
+                            channels,
+                            quantize_bits,
+                            dither,
+                            &mut dither_rng,
+                            zero,
+                        );
                     }
                 }
-                shared.publish(&player);
-            } else {
-                shared.lock_misses.fetch_add(1, Ordering::Relaxed);
             }
-            if player_locked
-                && written < frames_total
-                && !shared.finished.load(Ordering::Relaxed)
-                && shared.playing.load(Ordering::Relaxed)
-            {
-                shared.data_underruns.fetch_add(1, Ordering::Relaxed);
+        } else {
+            let volume = clamp_volume(f32::from_bits(shared.volume_bits.load(Ordering::Relaxed)));
+            stage.snap_volume(volume as f64);
+            for sample in data.iter_mut() {
+                *sample = zero;
+            }
+        }
+
+        let (peak_l, peak_r, clip) = stage.block_peak();
+        if active {
+            shared
+                .peak_l_bits
+                .store((peak_l as f32).to_bits(), Ordering::Relaxed);
+            shared
+                .peak_r_bits
+                .store((peak_r as f32).to_bits(), Ordering::Relaxed);
+            if clip {
+                shared.clip_flag.store(true, Ordering::Relaxed);
             }
         } else {
             shared.peak_l_bits.store(0, Ordering::Relaxed);
             shared.peak_r_bits.store(0, Ordering::Relaxed);
         }
-        if written > frames_total {
-            written = frames_total;
-        }
 
-        let zero = T::from_sample(0i32);
-        for (f, frame) in data.chunks_mut(channels).take(frames_total).enumerate() {
-            if f >= written {
-                for sample in frame.iter_mut() {
-                    *sample = zero;
-                }
-                continue;
-            }
-            if use_i32 {
-                let l = i32_scratch[f * 2];
-                let r = i32_scratch[f * 2 + 1];
-                match channels {
-                    1 => {
-                        frame[0] = T::from_sample(((l as i64 + r as i64) / 2) as i32);
-                    }
-                    2 => {
-                        frame[0] = T::from_sample(l);
-                        frame[1] = T::from_sample(r);
-                    }
-                    _ => {
-                        frame[0] = T::from_sample(l);
-                        frame[1] = T::from_sample(r);
-                        for sample in &mut frame[2..] {
-                            *sample = zero;
-                        }
-                    }
-                }
-            } else {
-                let l = f64_scratch[f * 2];
-                let r = f64_scratch[f * 2 + 1];
-                match channels {
-                    1 => {
-                        frame[0] = T::from_sample((l + r) * 0.5);
-                    }
-                    2 => {
-                        frame[0] = T::from_sample(l);
-                        frame[1] = T::from_sample(r);
-                    }
-                    _ => {
-                        frame[0] = T::from_sample(l);
-                        frame[1] = T::from_sample(r);
-                        for sample in &mut frame[2..] {
-                            *sample = zero;
-                        }
-                    }
-                }
-            }
-        }
         if active {
+            if written > 0 {
+                started = true;
+            }
+            let generation_unchanged =
+                shared.generation.load(Ordering::Acquire) == generation;
+            if generation_unchanged {
+                let eof_now = shared.producer_eof.load(Ordering::Acquire)
+                    && !matches!(consumer.peek(), Ok(frame) if frame.generation == generation);
+                if eof_now {
+                    shared.finished.store(true, Ordering::Relaxed);
+                    shared.playing.store(false, Ordering::Relaxed);
+                } else if started && written < frames_total {
+                    shared.data_underruns.fetch_add(1, Ordering::Relaxed);
+                }
+                played_frames += written as u64;
+                let pos = anchor_secs + played_frames as f64 / sample_rate.max(1) as f64;
+                shared
+                    .position
+                    .store(pos.to_bits(), Ordering::Relaxed);
+                if started {
+                    let fill_permille = written as u64 * 1000 / frames_total as u64;
+                    shared
+                        .min_fill_permille
+                        .fetch_min(fill_permille, Ordering::Relaxed);
+                }
+            }
             let render_ns = elapsed_ns(callback_started);
-            let fill_permille = written as u64 * 1000 / frames_total as u64;
-            shared
-                .min_fill_permille
-                .fetch_min(fill_permille, Ordering::Relaxed);
             shared.render_timing.record(render_ns);
             let period_ns = (frames_total as u128 * 1_000_000_000u128)
                 / sample_rate.max(1) as u128;
@@ -488,153 +925,362 @@ pub(super) fn renderer<T: SizedSample + FromSample<f64> + FromSample<i32>>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::audio::{formats::RawSource, EqSettings};
+    use crate::audio::{formats::RawSource, AudioSettings, EqSettings};
+    use cpal::{FromSample, SizedSample};
     use std::time::Duration;
 
-    struct OneFrame(bool);
-    impl RawSource for OneFrame {
-        fn duration(&self) -> f64 {
-            1. / 48000.
-        }
-        fn sample_rate(&self) -> u32 {
-            48000
-        }
-        fn read(&mut self, out: &mut Vec<f64>, _: usize) {
-            if !self.0 {
-                self.0 = true;
-                out.extend([0.25, -0.25]);
+    struct ConstantSource {
+        l: f64,
+        r: f64,
+        pos: usize,
+        total: usize,
+    }
+    impl ConstantSource {
+        fn new(l: f64, r: f64) -> Self {
+            Self {
+                l,
+                r,
+                pos: 0,
+                total: 48000 * 5,
             }
         }
-        fn seek(&mut self, _: f64) {
-            self.0 = false;
-        }
     }
-
-    struct Starved;
-    impl RawSource for Starved {
+    impl RawSource for ConstantSource {
         fn sample_rate(&self) -> u32 {
             48000
         }
         fn duration(&self) -> f64 {
-            1.
-        }
-        fn read(&mut self, _: &mut Vec<f64>, _: usize) {}
-        fn pending(&self) -> bool {
-            true
-        }
-        fn seek(&mut self, _: f64) {}
-    }
-
-    struct SlowSource {
-        left: usize,
-        slept: bool,
-    }
-    impl RawSource for SlowSource {
-        fn sample_rate(&self) -> u32 {
-            48000
-        }
-        fn duration(&self) -> f64 {
-            1.
+            self.total as f64 / 48000.
         }
         fn read(&mut self, out: &mut Vec<f64>, wanted: usize) {
-            if !self.slept {
-                self.slept = true;
-                std::thread::sleep(Duration::from_millis(1));
+            let end = (self.pos + wanted).min(self.total);
+            for _ in self.pos..end {
+                out.extend([self.l, self.r]);
             }
-            let n = wanted.min(self.left);
-            for _ in 0..n {
-                out.extend([0.25, -0.25]);
-            }
-            self.left -= n;
+            self.pos = end;
         }
-        fn seek(&mut self, _: f64) {}
+        fn seek(&mut self, secs: f64) {
+            self.pos = ((secs * 48000.) as usize).min(self.total);
+        }
     }
 
-    fn make_shared(player: SourcePlayer) -> Arc<EngineShared> {
-        Arc::new(EngineShared::new(player, 1.0))
+    struct PositionSource {
+        pos: usize,
+        total: usize,
+    }
+    impl RawSource for PositionSource {
+        fn sample_rate(&self) -> u32 {
+            48000
+        }
+        fn duration(&self) -> f64 {
+            self.total as f64 / 48000.
+        }
+        fn read(&mut self, out: &mut Vec<f64>, wanted: usize) {
+            let end = (self.pos + wanted).min(self.total);
+            for i in self.pos..end {
+                let v = i as f64 / self.total as f64 * 0.5;
+                out.extend([v, -v]);
+            }
+            self.pos = end;
+        }
+        fn seek(&mut self, secs: f64) {
+            self.pos = ((secs * 48000.) as usize).min(self.total);
+        }
+    }
+
+    struct ExactConstant {
+        pos: usize,
+        total: usize,
+    }
+    impl ExactConstant {
+        const L: i32 = 0x1234_5678;
+        const R: i32 = -0x0ABC_DEF0;
+    }
+    impl RawSource for ExactConstant {
+        fn sample_rate(&self) -> u32 {
+            48000
+        }
+        fn duration(&self) -> f64 {
+            self.total as f64 / 48000.
+        }
+        fn read(&mut self, out: &mut Vec<f64>, wanted: usize) {
+            let end = (self.pos + wanted).min(self.total);
+            for _ in self.pos..end {
+                out.extend([
+                    Self::L as f64 / 2_147_483_648.0,
+                    Self::R as f64 / 2_147_483_648.0,
+                ]);
+            }
+            self.pos = end;
+        }
+        fn read_exact_i32(&mut self, out: &mut Vec<i32>, wanted: usize) -> bool {
+            let end = (self.pos + wanted).min(self.total);
+            for _ in self.pos..end {
+                out.extend([Self::L, Self::R]);
+            }
+            self.pos = end;
+            true
+        }
+        fn exact_bits(&self) -> Option<u8> {
+            Some(32)
+        }
+        fn seek(&mut self, secs: f64) {
+            self.pos = ((secs * 48000.) as usize).min(self.total);
+        }
+    }
+
+    struct TestRig<T> {
+        shared: Arc<EngineShared>,
+        worker: PcmWorker,
+        render: Box<dyn FnMut(&mut [T])>,
+    }
+
+    fn make_rig<T>(
+        mut player: SourcePlayer,
+        rate: u32,
+        integer_bits: Option<u32>,
+        exact_bits: Option<u8>,
+        dither: bool,
+    ) -> TestRig<T>
+    where
+        T: SizedSample + FromSample<f64> + FromSample<i32> + 'static,
+    {
+        player.defer_output_gain();
+        let commands = Arc::new(Mutex::new(RenderCommands::default()));
+        let (producer, consumer) = RingBuffer::new(ring_capacity(rate));
+        let position = player.position();
+        let md5 = md5_code(player.md5_status());
+        let shared = Arc::new(EngineShared::new(
+            position, md5, 1.0, true, commands.clone(), consumer,
+        ));
+        let worker = spawn_worker(
+            player,
+            producer,
+            shared.clone(),
+            commands,
+            rate,
+            exact_bits,
+        )
+        .unwrap();
+        let render = Box::new(renderer::<T>(
+            shared.clone(),
+            2,
+            integer_bits,
+            dither,
+            rate,
+        ));
+        TestRig {
+            shared,
+            worker,
+            render,
+        }
+    }
+
+    fn empty_shared() -> Arc<EngineShared> {
+        let commands = Arc::new(Mutex::new(RenderCommands::default()));
+        let (_producer, consumer) = RingBuffer::new(16);
+        Arc::new(EngineShared::new(
+            0.0, 0, 1.0, true, commands, consumer,
+        ))
+    }
+
+    fn wait_for_output<T, F>(rig: &mut TestRig<T>, buf: &mut [T], mut ready: F)
+    where
+        F: FnMut(&[T]) -> bool,
+    {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline {
+            (rig.render)(buf);
+            if ready(buf) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        panic!("worker did not produce expected audio");
     }
 
     #[test]
-    fn callback_separates_lock_misses_from_data_shortages() {
-        let shared = make_shared(SourcePlayer::new(
-            Box::new(OneFrame(false)),
+    fn callback_uses_prefetched_float_ring_without_lock() {
+        let mut rig = make_rig::<f32>(
+            SourcePlayer::new(
+                Box::new(ConstantSource::new(0.25, 0.5)),
+                48000,
+                EqSettings::default(),
+                0.,
+            ),
             48000,
-            EqSettings::default(),
-            0.,
-        ));
-        let mut render = renderer::<f32>(shared.clone(), 2, None, false, 48_000);
-        let mut samples = [1.; 4];
-        render(&mut samples);
-        assert_eq!(samples, [0.; 4]);
-        assert_eq!(shared.lock_misses.load(Ordering::Relaxed), 0);
-        assert_eq!(shared.data_underruns.load(Ordering::Relaxed), 0);
-
-        shared.playing.store(true, Ordering::Relaxed);
-        let guard = shared.player.lock().unwrap();
-        render(&mut samples);
-        assert_eq!(samples, [0.; 4]);
-        assert_eq!(shared.lock_misses.load(Ordering::Relaxed), 1);
-        assert_eq!(shared.data_underruns.load(Ordering::Relaxed), 0);
-        assert_eq!(
-            f64::from_bits(shared.position.load(Ordering::Relaxed)),
-            0.0
+            None,
+            None,
+            false,
         );
-        drop(guard);
-
-        render(&mut samples);
-        assert_eq!(samples, [0.25, -0.25, 0., 0.]);
-        assert!(shared.finished.load(Ordering::Relaxed));
-        assert_eq!(shared.lock_misses.load(Ordering::Relaxed), 1);
-        assert_eq!(shared.data_underruns.load(Ordering::Relaxed), 0);
-        assert_eq!(
-            f64::from_bits(shared.position.load(Ordering::Relaxed)),
-            1. / 48000.
-        );
-
-        let starved = make_shared(SourcePlayer::new(
-            Box::new(Starved),
-            48000,
-            EqSettings::default(),
-            0.,
-        ));
-        starved.playing.store(true, Ordering::Relaxed);
-        let mut render_starved = renderer::<f32>(starved.clone(), 2, None, false, 48_000);
-        let mut samples = [1.; 4];
-        render_starved(&mut samples);
-        assert_eq!(samples, [0.; 4]);
-        assert_eq!(starved.lock_misses.load(Ordering::Relaxed), 0);
-        assert_eq!(starved.data_underruns.load(Ordering::Relaxed), 1);
-        assert_eq!(starved.stats().min_fill_permille, 0);
+        rig.shared.playing.store(true, Ordering::Relaxed);
+        let mut buf = [0.0f32; 2];
+        wait_for_output(&mut rig, &mut buf, |b| b[0] != 0.0);
+        assert!((buf[0] - 0.25).abs() < 1e-6);
+        assert!((buf[1] - 0.5).abs() < 1e-6);
+        assert_eq!(rig.shared.lock_misses.load(Ordering::Relaxed), 0);
+        assert_eq!(rig.shared.stats().data_underruns, 0);
     }
 
     #[test]
-    fn callback_records_timing_and_min_fill() {
-        let shared = make_shared(SourcePlayer::new(
-            Box::new(SlowSource {
-                left: 4096,
-                slept: false,
-            }),
+    fn volume_changes_apply_while_ring_is_prefilled() {
+        let mut rig = make_rig::<f32>(
+            SourcePlayer::new(
+                Box::new(ConstantSource::new(0.25, -0.25)),
+                48000,
+                EqSettings::default(),
+                0.,
+            ),
             48000,
-            EqSettings::default(),
-            0.,
-        ));
-        shared.playing.store(true, Ordering::Relaxed);
-        let mut render = renderer::<f32>(shared.clone(), 2, None, false, 48_000);
-        let mut samples = vec![0.0; 480 * 2];
-        render(&mut samples);
-        assert!(samples.iter().all(|s| *s == 0.25 || *s == -0.25));
-        let stats = shared.stats();
-        assert_eq!(stats.callbacks, 1);
-        assert_eq!(stats.lock_misses, 0);
-        assert_eq!(stats.data_underruns, 0);
-        assert_eq!(stats.min_fill_permille, 1000);
-        assert!(
-            stats.decode.p95_ns >= 1_000_000,
-            "decode p95: {:?}",
-            stats.decode
+            None,
+            None,
+            false,
         );
-        assert!(stats.render.p95_ns >= stats.decode.p95_ns);
-        assert!(stats.max_render_permille > 0);
+        rig.shared.playing.store(true, Ordering::Relaxed);
+        std::thread::sleep(Duration::from_millis(50));
+        let mut warm = vec![0.0f32; 256 * 2];
+        (rig.render)(&mut warm);
+        assert!((warm[warm.len() - 2] - 0.25).abs() < 1e-6);
+
+        rig.shared
+            .volume_bits
+            .store(0.5f32.to_bits(), Ordering::Relaxed);
+        let mut changed = vec![0.0f32; 480 * 2];
+        (rig.render)(&mut changed);
+        assert!(changed[0] < 0.25, "volume must ramp immediately");
+        assert!(changed[0] > 0.12);
+        let mut settled = vec![0.0f32; 960 * 2];
+        (rig.render)(&mut settled);
+        assert!((settled[settled.len() - 2] - 0.125).abs() < 1e-4);
+
+        rig.shared
+            .volume_bits
+            .store(0.0f32.to_bits(), Ordering::Relaxed);
+        let mut muted = vec![0.0f32; 960 * 2];
+        (rig.render)(&mut muted);
+        assert!(muted[muted.len() - 2].abs() < 1e-5);
+
+        rig.shared
+            .volume_bits
+            .store(1.0f32.to_bits(), Ordering::Relaxed);
+        let mut unmuted = vec![0.0f32; 960 * 2];
+        (rig.render)(&mut unmuted);
+        assert!((unmuted[unmuted.len() - 2] - 0.25).abs() < 1e-4);
+    }
+
+    #[test]
+    fn exact_ring_preserves_i32_samples() {
+        let mut rig = make_rig::<i32>(
+            SourcePlayer::new(
+                Box::new(ExactConstant {
+                    pos: 0,
+                    total: 48000,
+                }),
+                48000,
+                EqSettings::default(),
+                0.,
+            ),
+            48000,
+            Some(32),
+            Some(32),
+            true,
+        );
+        rig.shared.playing.store(true, Ordering::Relaxed);
+        let mut buf = [0i32; 2];
+        wait_for_output(&mut rig, &mut buf, |b| b[0] != 0);
+        assert_eq!(buf, [ExactConstant::L, ExactConstant::R]);
+    }
+
+    #[test]
+    fn seek_discards_old_ring_generation() {
+        let mut rig = make_rig::<f32>(
+            SourcePlayer::new(
+                Box::new(PositionSource {
+                    pos: 0,
+                    total: 96000,
+                }),
+                48000,
+                EqSettings::default(),
+                0.,
+            ),
+            48000,
+            None,
+            None,
+            false,
+        );
+        rig.shared.playing.store(true, Ordering::Relaxed);
+        let mut buf = [0.0f32; 2];
+        wait_for_output(&mut rig, &mut buf, |b| b[0] > 0.0);
+        assert!(buf[0] < 0.1);
+        rig.shared.request_seek(1.0);
+        wait_for_output(&mut rig, &mut buf, |b| b[0] > 0.2);
+        assert!((buf[0] - 0.25).abs() < 0.02);
+        let pos = f64::from_bits(rig.shared.position.load(Ordering::Relaxed));
+        assert!(pos >= 1.0);
+    }
+
+    #[test]
+    fn settings_update_applies_with_full_ring() {
+        let mut rig = make_rig::<f32>(
+            SourcePlayer::new(
+                Box::new(ConstantSource::new(0.25, 0.5)),
+                48000,
+                EqSettings::default(),
+                0.,
+            ),
+            48000,
+            None,
+            None,
+            false,
+        );
+        std::thread::sleep(Duration::from_millis(50));
+        let mut settings = AudioSettings::default();
+        settings.volume.level_db = 0.0;
+        settings.volume.startup_db = 0.0;
+        settings.volume.muted = false;
+        settings.preamp_db = 6.0;
+        settings.auto_headroom = false;
+        rig.shared.update_audio_settings(&settings);
+        rig.shared.playing.store(true, Ordering::Relaxed);
+        let preamp = 10f64.powf(6.0 / 20.0);
+        let expected_l = (0.25 * preamp) as f32;
+        let expected_r = (0.5 * preamp) as f32;
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut buf = vec![0.0f32; 128 * 2];
+        loop {
+            (rig.render)(&mut buf);
+            if buf.chunks_exact(2).any(|p| {
+                (p[0] - expected_l).abs() < 1e-3 && (p[1] - expected_r).abs() < 1e-3
+            }) {
+                break;
+            }
+            assert!(Instant::now() < deadline, "EQ preamp update never applied");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    #[test]
+    fn callback_applies_clip_protection_and_peak_meter() {
+        let mut settings = AudioSettings::default();
+        settings.volume.level_db = 0.0;
+        settings.volume.startup_db = 0.0;
+        settings.volume.muted = false;
+        settings.preamp_db = 6.0;
+        settings.auto_headroom = false;
+        let player = SourcePlayer::with_audio(
+            Box::new(ConstantSource::new(0.6, 0.6)),
+            48000,
+            &settings,
+            0.,
+        );
+        let mut rig = make_rig::<f32>(player, 48000, None, None, false);
+        rig.shared.playing.store(true, Ordering::Relaxed);
+        let mut buf = [0.0f32; 2];
+        wait_for_output(&mut rig, &mut buf, |b| (b[0] - 1.0).abs() < 0.01);
+        assert!(buf[0] <= 1.0 && buf[0] >= 0.99);
+        assert!(rig.shared.clip_flag.load(Ordering::Relaxed));
+        let peak = f32::from_bits(rig.shared.peak_l_bits.load(Ordering::Relaxed));
+        assert!(peak > 1.15, "peak meter must show pre-limiter peak: {peak}");
     }
 
     #[test]
@@ -656,12 +1302,7 @@ mod tests {
 
     #[test]
     fn device_errors_are_latched() {
-        let shared = make_shared(SourcePlayer::new(
-            Box::new(Starved),
-            48000,
-            EqSettings::default(),
-            0.,
-        ));
+        let shared = empty_shared();
         assert_eq!(shared.device_error(), None);
         shared.record_device_error("first".into());
         shared.record_device_error("second".into());

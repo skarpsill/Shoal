@@ -41,6 +41,7 @@ pub(crate) struct SourcePlayer {
     tmp_exact: Vec<i32>,
     volume_ramp: GainRamp,
     volume_started: bool,
+    defer_output_gain: bool,
     decode_ns: u64,
 }
 
@@ -106,6 +107,7 @@ impl SourcePlayer {
             tmp_exact: Vec::new(),
             volume_ramp: GainRamp::new(1.0, EXACT_RAMP_MS, target_rate),
             volume_started: false,
+            defer_output_gain: false,
             decode_ns: 0,
         };
         if start_frame > 0 {
@@ -127,6 +129,11 @@ impl SourcePlayer {
     /// Nanoseconds spent in raw source reads during the last fill call.
     pub(crate) fn last_decode_ns(&self) -> u64 {
         self.decode_ns
+    }
+
+    /// Leaves final volume, limiter and clamp to the output callback.
+    pub(crate) fn defer_output_gain(&mut self) {
+        self.defer_output_gain = true;
     }
 
     fn last_index(&self) -> Option<u64> {
@@ -185,11 +192,13 @@ impl SourcePlayer {
         if !self.chain.is_bypass() {
             return None;
         }
-        if !self.volume_ramp.is_settled() {
-            return None;
-        }
-        if (self.volume_ramp.current() - 1.0).abs() > 1e-12 {
-            return None;
+        if !self.defer_output_gain {
+            if !self.volume_ramp.is_settled() {
+                return None;
+            }
+            if (self.volume_ramp.current() - 1.0).abs() > 1e-12 {
+                return None;
+            }
         }
         Some(bits)
     }
@@ -486,8 +495,12 @@ impl SourcePlayer {
                 (l, r)
             };
 
-            let gain = self.volume_ramp.next();
-            let (ol, or) = self.chain.process(l, r, gain, volume_db);
+            let (ol, or) = if self.defer_output_gain {
+                self.chain.process_dsp(l, r, volume_db)
+            } else {
+                let gain = self.volume_ramp.next();
+                self.chain.process(l, r, gain, volume_db)
+            };
             out[written * 2] = ol;
             out[written * 2 + 1] = or;
             written += 1;

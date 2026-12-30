@@ -33,7 +33,10 @@ use super::types::{
 };
 
 use self::dop::{build_dop_stream, DopShared};
-use self::pcm::{build_stream, EngineShared};
+use self::pcm::{
+    build_stream, exact_output_bits, new_ring, spawn_worker, EngineShared, PcmWorker,
+    RenderCommands,
+};
 pub(crate) use self::pcm::EngineStats;
 
 #[derive(Clone)]
@@ -45,6 +48,7 @@ enum EngineBackend {
 pub struct AudioEngine {
     backend: EngineBackend,
     stream: OutputStream,
+    _pcm_worker: Option<PcmWorker>,
     info: OutputInfo,
     duration: f64,
     /// Why DoP was skipped and playback fell back to PCM (when DoP was requested).
@@ -266,6 +270,7 @@ impl AudioEngine {
                                         return Ok(Self {
                                             backend,
                                             stream,
+                                            _pcm_worker: None,
                                             info,
                                             duration,
                                             dop_fallback: None,
@@ -398,16 +403,33 @@ impl AudioEngine {
         if buffer_dsd {
             player = player.buffer_dsd()?;
         }
+        player.defer_output_gain();
         player.set_volume_now(settings.volume_linear() as f64);
         player.set_leveling_gain_db(leveling_gain_db);
 
         let source_bit_depth = track.bit_depth;
         let resampled = out_rate != source_rate;
-        let shared = Arc::new(EngineShared::new(player, settings.volume_linear()));
+        let commands = Arc::new(Mutex::new(RenderCommands::default()));
+        let (producer, consumer) = new_ring(out_rate);
+        let shared = Arc::new(EngineShared::from_player(
+            &player,
+            settings.volume_linear(),
+            settings.volume.clip_protection,
+            commands.clone(),
+            consumer,
+        ));
 
         let backend = EngineBackend::Pcm(shared.clone());
         let (stream, sample_format) =
             plan.start(&device, &backend, settings.output_format.dither)?;
+        let pcm_worker = spawn_worker(
+            player,
+            producer,
+            shared.clone(),
+            commands,
+            out_rate,
+            exact_output_bits(sample_format),
+        )?;
         let (format_label, format_bits) = format_info(sample_format);
         let integer_format = is_integer_format(sample_format);
         let info = OutputInfo {
@@ -439,6 +461,7 @@ impl AudioEngine {
         Ok(Self {
             backend,
             stream,
+            _pcm_worker: Some(pcm_worker),
             info,
             duration,
             dop_fallback,
@@ -450,7 +473,18 @@ impl AudioEngine {
 
     pub fn position_secs(&self) -> f64 {
         match &self.backend {
-            EngineBackend::Pcm(shared) => f64::from_bits(shared.position.load(Ordering::Relaxed)),
+            EngineBackend::Pcm(shared) => {
+                let pos = f64::from_bits(shared.position.load(Ordering::Relaxed));
+                if pos.is_finite() {
+                    if self.duration > 0.0 {
+                        pos.clamp(0.0, self.duration)
+                    } else {
+                        pos.max(0.0)
+                    }
+                } else {
+                    0.0
+                }
+            }
             EngineBackend::Dop(shared) => {
                 let frames = shared.frames.load(Ordering::Relaxed) as f64;
                 let rate = self.info.sample_rate.max(1) as f64;
@@ -503,9 +537,7 @@ impl AudioEngine {
         };
         match &self.backend {
             EngineBackend::Pcm(shared) => {
-                shared
-                    .volume_bits
-                    .store(clamped.to_bits(), Ordering::Relaxed);
+                shared.set_volume_linear(clamped);
             }
             EngineBackend::Dop(shared) => {
                 shared.muted.store(clamped <= 0.0001, Ordering::Relaxed);
@@ -525,11 +557,7 @@ impl AudioEngine {
         };
         match &self.backend {
             EngineBackend::Pcm(shared) => {
-                if let Ok(mut player) = shared.player.lock() {
-                    player.seek(target);
-                    shared.publish(&player);
-                }
-                shared.finished.store(false, Ordering::Relaxed);
+                shared.request_seek(target);
             }
             EngineBackend::Dop(shared) => {
                 if let Ok(mut source) = shared.source.lock() {
@@ -545,9 +573,7 @@ impl AudioEngine {
     pub fn set_eq(&mut self, eq: EqSettings) {
         self.settings.eq = eq;
         if let EngineBackend::Pcm(shared) = &self.backend {
-            if let Ok(mut player) = shared.player.lock() {
-                player.set_eq(eq, self.info.sample_rate);
-            }
+            shared.update_eq(eq);
             self.refresh_bit_perfect();
         }
     }
@@ -556,12 +582,7 @@ impl AudioEngine {
         self.settings = settings.clone();
         match &self.backend {
             EngineBackend::Pcm(shared) => {
-                if let Ok(mut player) = shared.player.lock() {
-                    player.set_audio_settings(settings, self.info.sample_rate);
-                }
-                shared
-                    .volume_bits
-                    .store(settings.volume_linear().to_bits(), Ordering::Relaxed);
+                shared.update_audio_settings(settings);
                 self.refresh_bit_perfect();
             }
             EngineBackend::Dop(shared) => {
@@ -580,9 +601,7 @@ impl AudioEngine {
             0.0
         };
         if let EngineBackend::Pcm(shared) = &self.backend {
-            if let Ok(mut player) = shared.player.lock() {
-                player.set_leveling_gain_db(self.leveling_gain_db);
-            }
+            shared.update_leveling_gain_db(self.leveling_gain_db);
             self.refresh_bit_perfect();
         }
     }
@@ -612,9 +631,6 @@ impl AudioEngine {
     pub(crate) fn clear_clip(&self) {
         if let EngineBackend::Pcm(shared) = &self.backend {
             shared.clip_flag.store(false, Ordering::Relaxed);
-            if let Ok(mut player) = shared.player.try_lock() {
-                player.clear_clip();
-            }
         }
     }
 
