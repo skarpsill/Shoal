@@ -17,6 +17,8 @@ jobs:
   baseline:
     name: ${{ matrix.os }} / ${{ matrix.target }}
     runs-on: ${{ matrix.os }}
+    env:
+      MACOSX_DEPLOYMENT_TARGET: '12.0'
     strategy:
       fail-fast: false
       matrix:
@@ -57,6 +59,115 @@ jobs:
         run: cargo test --locked
       - name: Build release
         run: cargo build --release --locked --target ${{ matrix.target }}
+
+      - name: Package unsigned Windows installer
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $dumpbin = & $vswhere -latest -products '*' -find 'VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe' | Select-Object -First 1
+          if (!$dumpbin) { throw 'MSVC dumpbin not found' }
+          $env:PATH = "$(Split-Path $dumpbin);$env:PATH"
+          if (!(Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe") -and !(Get-Command ISCC.exe -ErrorAction SilentlyContinue)) {
+            choco install innosetup -y --no-progress
+            if ($LASTEXITCODE -ne 0) { throw 'Inno Setup unavailable' }
+          }
+          ./packaging/windows/build.ps1 -SkipAsio
+          Get-Content target/packages/*-wasapi-unsigned/dependencies.txt
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Windows'
+        with:
+          name: Shoal-windows-x64-wasapi-unsigned
+          path: target/packages/*-wasapi-unsigned/
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Linux packages
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get install -y rpm dpkg-dev desktop-file-utils appstream
+          desktop-file-validate packaging/linux/*.desktop
+          appstreamcli validate --no-net packaging/linux/*.xml
+          binary=target/${{ matrix.target }}/release/shoal
+          packaging/linux/build-deb.sh "$binary"
+          sudo apt-get install -y ./target/packages/*.deb
+          /usr/bin/shoal --help
+          packaging/linux/build-rpm.sh "$binary"
+          rpm -qpR target/packages/*.rpm
+          packaging/linux/build-appimage.sh "$binary"
+          (cd target/packages && sha256sum *.rpm *.deb *.AppImage >SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Linux'
+        with:
+          name: Shoal-linux-x64
+          path: target/packages/
+          if-no-files-found: error
+          retention-days: 7
+      - name: Assemble universal Mac disk image
+        if: startsWith(matrix.target, 'aarch64-apple-')
+        run: |
+          rustup target add x86_64-apple-darwin
+          packaging/macos/build-dmg.sh
+      - uses: actions/upload-artifact@v4
+        if: startsWith(matrix.target, 'aarch64-apple-')
+        with:
+          name: Shoal-macos-universal-adhoc
+          path: target/packages/*.dmg
+          if-no-files-found: error
+          retention-days: 7
+
+  arch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build and test in Arch Linux
+        run: |
+          mkdir -p target/packages
+          docker run --rm -v "$PWD:/checkout:ro" -v "$PWD/target/packages:/out" archlinux:base-devel bash -eu -c '
+            pacman -Syu --noconfirm --needed rust pkgconf alsa-lib libx11 libxkbcommon wayland libglvnd namcap
+            useradd -m builder
+            cd /home/builder
+            cp -r /checkout/{Cargo.toml,Cargo.lock,build.rs,LICENSE,THIRD_PARTY_NOTICES.md,src,assets,packaging} .
+            chown -R builder:builder .
+            runuser -u builder -- packaging/arch/build-arch.sh
+            pacman -U --noconfirm target/packages/*.pkg.tar.zst
+            shoal --help
+            namcap target/packages/*.pkg.tar.zst
+            cp target/packages/*.pkg.tar.zst /out/'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Shoal-arch-x64
+          path: target/packages/*.pkg.tar.zst
+          if-no-files-found: error
+          retention-days: 7
+
+  flatpak:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install Flatpak SDK
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y flatpak flatpak-builder
+          flatpak remote-add --user --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
+          flatpak install --user -y --noninteractive flathub org.freedesktop.Platform//25.08 org.freedesktop.Sdk//25.08 org.freedesktop.Sdk.Extension.rust-stable//25.08
+      - name: Build offline and test Flatpak
+        run: |
+          cp .github/rust-toolchain.toml rust-toolchain.toml
+          cargo fetch --locked --target x86_64-unknown-linux-gnu
+          packaging/flathub/build.sh
+          flatpak install --user --noninteractive -y target/packages/Shoal-x86_64.flatpak
+          flatpak run app.shoal.Shoal --help
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Shoal-flatpak-x64
+          path: target/packages/*.flatpak
+          if-no-files-found: error
+          retention-days: 7
 
   asio:
     if: github.event_name == 'workflow_dispatch' && inputs.asio

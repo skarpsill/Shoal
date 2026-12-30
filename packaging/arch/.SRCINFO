@@ -1,0 +1,24 @@
+pkgbase = shoal
+	pkgdesc = Hi-fi player for local music collections
+	pkgver = 0.2.0
+	pkgrel = 1
+	url = https://github.com/skarpsill/Shoal
+	arch = x86_64
+	license = MIT
+	makedepends = cargo
+	makedepends = pkgconf
+	depends = alsa-lib
+	depends = libx11
+	depends = libxkbcommon
+	depends = wayland
+	depends = libglvnd
+	depends = glibc
+	depends = gcc-libs
+	optdepends = pipewire-alsa: ALSA support for PipeWire
+	optdepends = noto-fonts-cjk: CJK metadata
+	options = !lto
+	options = !debug
+	source = shoal-0.2.0.tar.gz
+	sha256sums = SKIP
+
+pkgname = shoal

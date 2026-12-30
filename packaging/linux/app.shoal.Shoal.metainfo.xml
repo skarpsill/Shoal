@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>app.shoal.Shoal</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <name>Shoal</name>
+  <summary>Play and organize your local music collection</summary>
+  <summary xml:lang="ru">Слушайте музыку из локальной медиатеки</summary>
+  <developer id="io.github.skarpsill"><name>Shoal contributors</name></developer>
+  <description>
+    <p>Browse local albums, artists and folders, build a playback queue and save favorites. Shoal reads FLAC, WAV, AIFF, ALAC, WavPack and DSD recordings.</p>
+    <p>Choose an audio output and adjust the graphic or parametric equalizer. The signal view shows the output format and sample rate.</p>
+  </description>
+  <launchable type="desktop-id">app.shoal.Shoal.desktop</launchable>
+  <url type="homepage">https://github.com/skarpsill/Shoal</url>
+  <categories><category>AudioVideo</category><category>Audio</category><category>Player</category></categories>
+  <provides>
+    <binary>shoal</binary>
+    <mediatype>audio/flac</mediatype>
+    <mediatype>audio/mpeg</mediatype>
+    <mediatype>audio/x-wav</mediatype>
+    <mediatype>audio/x-aiff</mediatype>
+  </provides>
+  <content_rating type="oars-1.1"/>
+  <releases><release version="0.2.0" date="2026-12-30"/></releases>
+</component>

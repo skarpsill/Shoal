@@ -1,0 +1,29 @@
+app-id: app.shoal.Shoal
+runtime: org.freedesktop.Platform
+runtime-version: '25.08'
+sdk: org.freedesktop.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+command: shoal
+finish-args:
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --share=ipc
+  - --device=dri
+  - --socket=pulseaudio
+  - --filesystem=xdg-music:ro
+  - --filesystem=xdg-documents/Shoal:create
+build-options:
+  append-path: /usr/lib/sdk/rust-stable/bin
+  env:
+    CARGO_HOME: /run/build/shoal/cargo
+modules:
+  - name: shoal
+    buildsystem: simple
+    build-commands:
+      - cargo build --release --locked --offline
+      - bash packaging/linux/install.sh /app
+    sources:
+      - type: dir
+        path: ../../target/flatpak-source
+      - cargo-sources.json

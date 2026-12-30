@@ -1,6 +1,7 @@
 //! Audio engine: real-time output stream, source pipeline (synthetic demo tracks and
 //! Symphonia-decoded files), polyphase resampling and a 15-band peaking EQ.
 
+pub(crate) mod asio;
 mod device;
 mod dop;
 mod dsp;

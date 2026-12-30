@@ -125,6 +125,10 @@ impl ShoalApp {
 
         ui.add_space(10.0);
 
+        if cfg!(windows) {
+            self.asio_card(ui);
+            ui.add_space(10.0);
+        }
         // Output Format card
         let of_h = if compact { 278.0 } else { 284.0 };
         let rect = allocate_audio_card(
@@ -291,5 +295,34 @@ impl ShoalApp {
         if audio != self.audio {
             self.apply_audio_output(audio);
         }
+    }
+}
+
+impl ShoalApp {
+    fn asio_card(&mut self, ui: &mut Ui) {
+        use crate::audio::asio::{Host, SITE};
+        egui::Frame::new().fill(CARD).stroke(Stroke::new(1.0,BORDER)).corner_radius(12.0).inner_margin(16).show(ui,|ui|{
+            ui.set_width(ui.available_width());
+            ui.label(RichText::new("Драйверы ASIO").font(bold(15.0)).color(TEXT));
+            ui.label(RichText::new(self.asio_state.status()).color(TEXT_SOFT));
+            if matches!(self.asio_state,Host::Unsupported|Host::Installing){return;}
+            if let Host::Ready(drivers)=&self.asio_state {
+                for d in drivers {
+                    ui.label(d.label()).on_hover_text(&d.description);
+                }
+            }
+            ui.add_space(5.0);
+            ui.horizontal_wrapped(|ui|{
+                if self.asio_state.can_install() && ui.button("Установить ASIO4ALL").clicked(){
+                    self.asio_confirm=true;
+                }
+                if ui.button("Проверить снова").clicked(){self.refresh_output_devices();}
+                ui.hyperlink_to("Открыть сайт ASIO4ALL",SITE);
+            });
+            ui.collapsing("Драйвер производителя ЦАПа",|ui|{
+                ui.label("Найдите точную модель ЦАПа на сайте производителя.");
+                ui.label("Установите его ASIO-драйвер для Windows x64, подключите ЦАП и нажмите «Проверить снова».");
+            });
+        });
     }
 }

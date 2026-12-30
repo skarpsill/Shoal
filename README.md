@@ -36,6 +36,24 @@ cargo build --release --locked
 
 Для японских/китайских/корейских тегов желательно установить шрифт Noto CJK (например, `fonts-noto-cjk`); Shoal также ищет `NotoSansCJK-Regular.ttc`, `wqy-*` и `DroidSansFallback`.
 
+#### Упаковка Linux x86-64
+
+Из корня проекта соберите `cargo build --release --locked`. Скрипты используют `target/release/shoal` или путь к бинарнику первым аргументом. Готовые пакеты находятся в `target/packages/`.
+
+| Формат | Команда | Требования |
+|---|---|---|
+| Debian / Ubuntu | `packaging/linux/build-deb.sh` | dpkg-dev, dpkg-deb |
+| RPM | `packaging/linux/build-rpm.sh` | rpmbuild, автоматический анализ зависимостей ELF |
+| Arch Linux | `packaging/arch/build-arch.sh` | makepkg, Rust, pkgconf и зависимости PKGBUILD. Собирать обычным пользователем |
+| AppImage | `packaging/linux/build-appimage.sh` | curl, проверенные appimagetool и runtime. Для локальных копий задайте APPIMAGETOOL и APPIMAGE_RUNTIME |
+| Flatpak | `packaging/flathub/build.sh` | flatpak-builder, Freedesktop Platform, SDK и расширение rust-stable ветки 25.08 в пользовательской установке |
+
+Arch собирается из локального архива исходников, для которого скрипт вычисляет SHA-256. Для запуска AppImage дайте файлу право исполнения. При отсутствии FUSE используйте параметр `--appimage-extract-and-run`. AppImage использует системную ALSA. Нативным сборкам нужны доступ к звуковому устройству через права сеанса и совместимые системные библиотеки. Запуск от root не требуется.
+
+Перед сборкой Flatpak выполните `cargo fetch --locked --target x86_64-unknown-linux-gnu`. При обновлении зависимостей запустите `FLATPAK_CARGO_GENERATOR=/путь/flatpak-cargo-generator.py packaging/flathub/prepare.sh` с установленными Python-зависимостями генератора. Скрипт создаёт отдельную копию проекта без зависимости от ASIO SDK. Flatpak Builder скачивает архивы по контрольным суммам до изолированной сборки Cargo.
+
+Для теста на Steam Deck установите локальный пакет в Desktop Mode командой `flatpak install --user ./target/packages/Shoal-x86_64.flatpak`. Запуск — `flatpak run app.shoal.Shoal`. Для Game Mode добавьте приложение в Steam как стороннюю игру. Музыка доступна только для чтения, запись разрешена в «Документы/Shoal». Другие папки, включая microSD, выбирайте через системный диалог. Звук идёт через PulseAudio или PipeWire. Для прямого ALSA и DoP используйте нативную сборку. На Steam Deck эти сценарии ещё требуют проверки.
+
 ### Windows
 
 Используйте Rust x64 MSVC, Visual Studio Build Tools с компонентами C++ и Windows SDK. Для запуска на другом компьютере может понадобиться Microsoft Visual C++ Redistributable x64.
@@ -57,6 +75,25 @@ cargo build --release --locked --features asio
 
 Драйвер ЦАПа устанавливается в Windows отдельно. После установки совместимого драйвера в сборке с ASIO появятся устройства «ASIO · …». Обычная сборка использует WASAPI shared.
 
+В разделе «Звук → Вывод → Драйверы ASIO» Shoal сопоставляет записи реестра с доступными выходами. Драйверы, зарегистрированные только для 32-битных приложений, отмечаются отдельно. После ручной установки нажмите «Проверить снова» и выберите выход. Команда `shoal --audio-diag` также показывает состояние хоста и список драйверов.
+
+Если драйвера производителя нет, можно выбрать «Установить ASIO4ALL». Только после подтверждения Shoal запускает интерактивную установку через WinGet. Если WinGet отсутствует, Shoal скачивает установщик 2.16 с официального сайта, проверяет SHA-256 из [манифеста WinGet](https://github.com/microsoft/winget-pkgs/blob/master/manifests/m/MichaelTippach/ASIO4ALL/2.16/MichaelTippach.ASIO4ALL.installer.yaml) и подпись Authenticode до запроса UAC. При ошибке проверки установка прекращается. Выбранное устройство не меняется автоматически. Драйвер не входит в поставку Shoal. [Сайт ASIO4ALL](https://asio4all.org/) · [FAQ и условия распространения](https://asio4all.org/help/frequently-asked-questions/).
+
+#### Установщик Windows x64
+
+Откройте Developer PowerShell для Visual Studio x64 с `dumpbin.exe` и установите Inno Setup 6.3 или новее с русской локализацией. Скрипт ищет `ISCC.exe` в PATH и стандартном каталоге Inno Setup 6. Из корня проекта выполните одну команду.
+
+```powershell
+.\packaging\windows\build.ps1 -SkipAsio
+.\packaging\windows\build.ps1 -Asio
+```
+
+По умолчанию используется WASAPI. Для `-Asio` нужны переменные из раздела выше. В `target/packages/Shoal-<версия>-windows-x64-<вариант>-<подпись>/` появятся копия `shoal.exe`, установщик, `dependencies.txt` и `SHA256SUMS`. Для проверки скачанного файла сравните результат `Get-FileHash -Algorithm SHA256 <файл>` с соответствующей строкой.
+
+Установка выполняется для текущего пользователя в `%LOCALAPPDATA%\Programs\Shoal`. Ярлык в меню «Пуск» создаётся автоматически, на рабочем столе — по выбору. Удаление через настройки Windows сохраняет медиатеку, настройки и системные драйверы. Драйверы, SDK и VC Redist в комплект не входят. Если в отчёте `dumpbin` указаны VCRUNTIME или MSVCP, для запуска требуется Microsoft Visual C++ Redistributable x64. Сборка использует стандартную конфигурацию CRT для Rust MSVC.
+
+**Подписание.** Только в защищённой среде с Windows SDK и сертификатом подписи кода в хранилище текущего пользователя `CurrentUser\My` задайте `SHOAL_CERT_THUMBPRINT` (40 шестнадцатеричных символов) и `SHOAL_TIMESTAMP_URL` (служба RFC 3161). Добавьте `-Sign` к команде. SignTool подписывает копию программы до упаковки, затем установщик, и проверяет обе подписи. Для подписей и меток времени применяется SHA-256. Не сохраняйте закрытые ключи в проекте. [Microsoft SmartScreen](https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/smartscreen-reputation) может показывать предупреждение для нового файла, включая файлы с EV-подписью.
+
 ### macOS
 
 Установите Xcode Command Line Tools (`xcode-select --install`). Для текущего процессора выполните `cargo build --release --locked`. Для двух отдельных бинарников Apple Silicon и Intel выполните команды на Mac.
@@ -69,9 +106,17 @@ cargo build --release --locked --target x86_64-apple-darwin
 
 Бинарники находятся в `target/<архитектура>-apple-darwin/release/shoal`. Вывод через CoreAudio shared проходит через системный микшер.
 
+#### Универсальный DMG
+
+Установите обе цели Rust, затем запустите `packaging/macos/build-dmg.sh` на Mac. Скрипт соберёт приложение для macOS 12 и новее, проверит обе архитектуры и создаст DMG с локальной подписью ad hoc в `target/packages/`. Такая подпись подходит для тестов и не удостоверяет издателя. Плеер использует CoreAudio, доступ к микрофону не требуется. DoP через общий микшер недоступен.
+
+Для выпуска в защищённой среде задайте `SHOAL_DEVELOPER_ID` (Developer ID Application) и `SHOAL_NOTARY_PROFILE` (имя профиля notarytool в связке ключей), затем выполните `packaging/macos/build-dmg.sh --release`. Скрипт подпишет и отправит на проверку Apple сначала приложение, затем образ диска. Секреты в репозиторий не добавляйте.
+
 ### GitHub Actions
 
 [CI](.github/workflows/ci.yml) запускает тесты на Linux, Windows MSVC и macOS при push, pull request и ручном запуске. Для macOS тесты выполняются на архитектуре раннера один раз, сборка проверяется для обеих архитектур.
+
+При успешной упаковке задание Windows сохраняет неподписанный установщик WASAPI и отчёты в артефактах запуска на семь дней.
 
 Дополнительная проверка ASIO запускается вручную с параметром `asio`. В окружении GitHub `asio` задайте секрет `ASIO_SDK_URL` с HTTPS-ссылкой на разрешённый ZIP и переменную `ASIO_SDK_SHA256` с ожидаемым SHA-256. Задание проверяет архив до распаковки. Драйверы не устанавливаются, SDK и результаты ASIO-сборки не публикуются.
 

@@ -567,6 +567,19 @@ pub fn diagnostics_report() -> String {
     let mut out = String::new();
     let _ = writeln!(out, "Shoal audio diagnostics");
     let devices = enumerate_devices();
+    let outputs: Vec<_> = devices.iter().map(|e| e.info.clone()).collect();
+    let state = super::asio::Host::scan(&outputs);
+    let built = if matches!(state, super::asio::Host::Unsupported) {
+        "unsupported"
+    } else {
+        "built"
+    };
+    let _ = writeln!(out, "ASIO host: {built} — {}", state.status());
+    if let super::asio::Host::Ready(drivers) = state {
+        for d in drivers {
+            let _ = writeln!(out, "    {}", d.label());
+        }
+    }
     if devices.is_empty() {
         let _ = writeln!(out, "Устройства вывода не найдены.");
         return out;

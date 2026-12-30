@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Shoal
+GenericName=Music Player
+GenericName[ru]=Музыкальный плеер
+Comment=Play and organize local music
+Comment[ru]=Слушайте музыку из локальной медиатеки
+Exec=shoal
+Icon=app.shoal.Shoal
+Terminal=false
+Categories=AudioVideo;Audio;Player;
+StartupWMClass=app.shoal.player

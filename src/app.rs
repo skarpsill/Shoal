@@ -1,5 +1,6 @@
 //! Application state, window chrome (sidebar, header, transport, queue, modals)
 //! and playback orchestration. Page bodies live in `views/`.
+mod asio_manager;
 mod chrome;
 mod import;
 mod input;
@@ -214,6 +215,9 @@ pub struct ShoalApp {
     analysis_rx: Option<Receiver<AnalysisMsg>>,
     settings_dirty: bool,
     last_settings_save: Instant,
+    pub(crate) asio_state: crate::audio::asio::Host,
+    pub(crate) asio_confirm: bool,
+    asio_rx: Option<Receiver<crate::audio::asio::Outcome>>,
     pub(crate) output_devices: Vec<OutputDevice>,
     pub(crate) selected_device: usize,
     pub(crate) engine: Option<AudioEngine>,
@@ -483,6 +487,9 @@ impl ShoalApp {
             analysis_rx: None,
             settings_dirty: migrate_key,
             last_settings_save: Instant::now(),
+            asio_state: crate::audio::asio::Host::scan(&output_devices),
+            asio_confirm: false,
+            asio_rx: None,
             output_devices,
             selected_device,
             engine: None,
@@ -1086,7 +1093,10 @@ impl eframe::App for ShoalApp {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
 
-        self.handle_shortcuts(&ctx);
+        if !self.asio_confirm {
+            self.handle_shortcuts(&ctx);
+        }
+        self.poll_asio(&ctx);
         self.handle_dropped(&ctx);
         self.poll_scan();
         self.poll_playback(&ctx);
@@ -1232,6 +1242,9 @@ impl eframe::App for ShoalApp {
 
         if self.add_modal_open {
             self.draw_add_modal(&ctx);
+        }
+        if self.asio_confirm {
+            self.confirm_asio(&ctx);
         }
         self.draw_toast(&ctx);
         self.draw_drop_overlay(&ctx);
