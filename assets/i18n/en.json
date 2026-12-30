@@ -285,6 +285,7 @@
   "folder.overline": "FOLDER · AUTO-SWITCH",
   "folder.meta": "Tracks: {tracks} · {duration} · sorted by file name",
   "folder.play": "Play folder",
+  "folder.remove_library": "Remove from library",
   "folder.note": "After the last track in this folder, the player automatically continues to the next folder. Metadata with Cyrillic or CJK characters does not affect the queue.",
   "folder.empty_title": "No tracks in this folder",
   "folder.empty_hint": "Add music or choose another folder",

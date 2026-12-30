@@ -106,11 +106,6 @@ fn md5_code(status: Md5Status) -> u32 {
     }
 }
 
-fn ring_capacity(sample_rate: u32) -> usize {
-    // About 100 ms of stereo frames, bounded to keep memory and seek latency sane.
-    ((sample_rate as usize) / 10).clamp(2048, 131_072)
-}
-
 #[derive(Clone, Copy)]
 enum FrameData {
     Float([f64; 2]),
@@ -124,8 +119,17 @@ pub(super) struct RenderedFrame {
     data: FrameData,
 }
 
-pub(super) fn new_ring(sample_rate: u32) -> (Producer<RenderedFrame>, Consumer<RenderedFrame>) {
-    RingBuffer::new(ring_capacity(sample_rate))
+fn ring_capacity(_sample_rate: u32, buffer_mb: u32) -> usize {
+    let bytes = (buffer_mb.max(1) as usize).saturating_mul(1024 * 1024);
+    let frames = bytes.div_ceil(std::mem::size_of::<RenderedFrame>());
+    frames.max(RING_CHUNK_FRAMES * 4)
+}
+
+pub(super) fn new_ring(
+    sample_rate: u32,
+    buffer_mb: u32,
+) -> (Producer<RenderedFrame>, Consumer<RenderedFrame>) {
+    RingBuffer::new(ring_capacity(sample_rate, buffer_mb))
 }
 
 pub(super) struct PrepareNext {
@@ -1156,7 +1160,7 @@ mod tests {
     {
         player.defer_output_gain();
         let commands = Arc::new(Mutex::new(RenderCommands::default()));
-        let (producer, consumer) = RingBuffer::new(ring_capacity(rate));
+        let (producer, consumer) = RingBuffer::new(ring_capacity(rate, 1));
         let position = player.position();
         let md5 = md5_code(player.md5_status());
         let shared = Arc::new(EngineShared::new(
@@ -1457,7 +1461,7 @@ mod tests {
                 0.,
             );
             let commands = Arc::new(Mutex::new(RenderCommands::default()));
-            let (producer, consumer) = new_ring(48000);
+            let (producer, consumer) = new_ring(48000, 1);
             let shared = Arc::new(EngineShared::new(
                 0.,
                 0,
@@ -1818,5 +1822,16 @@ mod tests {
             "DSD playback dropped under library work"
         );
         assert!(stats.callbacks >= 100);
+    }
+    #[test]
+    fn ring_capacity_scales_with_configured_megabytes() {
+        let small = ring_capacity(48_000, 50);
+        let large = ring_capacity(48_000, 500);
+        let frame = std::mem::size_of::<RenderedFrame>();
+        assert!(large > small);
+        assert!(small * frame >= 50 * 1024 * 1024);
+        assert!(small * frame < 50 * 1024 * 1024 + frame);
+        assert!(large * frame <= 500 * 1024 * 1024 + frame);
+        assert!(large * frame > 499 * 1024 * 1024);
     }
 }

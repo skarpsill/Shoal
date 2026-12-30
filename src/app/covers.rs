@@ -6,7 +6,10 @@
 //! requested by the views.
 
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
+use std::thread;
 
 use egui::{Context, TextureHandle, TextureId, TextureOptions};
 
@@ -23,6 +26,70 @@ struct CoverKey {
     side: u32,
 }
 
+struct CoverJob {
+    key: CoverKey,
+    token: u64,
+    path: PathBuf,
+}
+
+struct CoverDone {
+    key: CoverKey,
+    token: u64,
+    art: Option<CoverArt>,
+}
+
+fn resize_art(source: &CoverArt, side: u32) -> Option<CoverArt> {
+    let side = side.clamp(1, 2048);
+    let [width, height] = source.size;
+    if width == 0 || height == 0 || source.rgba.len() != width.saturating_mul(height) * 4 {
+        return None;
+    }
+    if width <= side as usize && height <= side as usize {
+        return Some(source.clone());
+    }
+    let image =
+        image::RgbaImage::from_raw(width as u32, height as u32, source.rgba.as_ref().clone())?;
+    let scale = side as f64 / width.max(height) as f64;
+    let nw = ((width as f64 * scale).round() as u32).max(1);
+    let nh = ((height as f64 * scale).round() as u32).max(1);
+    let resized = image::imageops::resize(&image, nw, nh, image::imageops::FilterType::Triangle);
+    Some(CoverArt {
+        rgba: Arc::new(resized.into_raw()),
+        size: [nw as usize, nh as usize],
+    })
+}
+
+fn spawn_cover_workers() -> (Vec<Sender<CoverJob>>, Receiver<CoverDone>) {
+    let (done_tx, done_rx) = mpsc::channel::<CoverDone>();
+    let mut senders = Vec::new();
+    for worker in 0..2usize {
+        let (job_tx, job_rx) = mpsc::channel::<CoverJob>();
+        let done: Sender<CoverDone> = done_tx.clone();
+        let _ = thread::Builder::new()
+            .name(format!("Shoal cover {worker}"))
+            .spawn(move || {
+                while let Ok(job) = job_rx.recv() {
+                    let art = crate::model::load_embedded_cover(&job.path).and_then(|full| {
+                        storage::save_cached_cover(job.key.id, &full);
+                        resize_art(&full, job.key.side)
+                    });
+                    if done
+                        .send(CoverDone {
+                            key: job.key,
+                            token: job.token,
+                            art,
+                        })
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            });
+        senders.push(job_tx);
+    }
+    (senders, done_rx)
+}
+
 struct Entry<T> {
     value: T,
     bytes: usize,
@@ -33,6 +100,11 @@ pub(crate) struct CoverCache {
     decoded: HashMap<CoverKey, Entry<CoverArt>>,
     textures: HashMap<CoverKey, Entry<TextureHandle>>,
     misses: HashSet<u64>,
+    pending: HashMap<CoverKey, u64>,
+    next_token: u64,
+    job_tx: Vec<Sender<CoverJob>>,
+    next_worker: usize,
+    done_rx: Receiver<CoverDone>,
     clock: u64,
     decoded_bytes: usize,
     texture_bytes: usize,
@@ -52,10 +124,16 @@ impl CoverCache {
     }
 
     pub(crate) fn with_budgets(decoded_budget: usize, texture_budget: usize) -> Self {
+        let (job_tx, done_rx) = spawn_cover_workers();
         Self {
             decoded: HashMap::new(),
             textures: HashMap::new(),
             misses: HashSet::new(),
+            pending: HashMap::new(),
+            next_token: 1,
+            job_tx,
+            next_worker: 0,
+            done_rx,
             clock: 0,
             decoded_bytes: 0,
             texture_bytes: 0,
@@ -106,6 +184,7 @@ impl CoverCache {
             }
         }
         self.misses.remove(&id);
+        self.pending.retain(|key, _| key.id != id);
     }
 
     fn insert_decoded(&mut self, key: CoverKey, art: CoverArt) {
@@ -163,39 +242,41 @@ impl CoverCache {
         }
     }
 
-    fn thumbnail(track: &Track, side: u32) -> Option<CoverArt> {
-        let side = side.clamp(1, 2048);
-        let source = if let Some(art) = track.art.clone() {
-            art
-        } else if let Some(art) = storage::load_cached_cover(track.id) {
-            art
-        } else {
-            let path = track.path.as_deref()?;
-            let art = crate::model::load_embedded_cover(path)?;
-            storage::save_cached_cover(track.id, &art);
-            art
-        };
-        let [width, height] = source.size;
-        if width == 0 || height == 0 || source.rgba.len() != width.saturating_mul(height) * 4 {
-            return None;
+    fn poll_results(&mut self) {
+        while let Ok(done) = self.done_rx.try_recv() {
+            if self.pending.get(&done.key) != Some(&done.token) {
+                continue;
+            }
+            self.pending.remove(&done.key);
+            match done.art {
+                Some(art) => {
+                    self.misses.remove(&done.key.id);
+                    self.insert_decoded(done.key, art);
+                }
+                None => {
+                    self.misses.insert(done.key.id);
+                }
+            }
         }
-        if width <= side as usize && height <= side as usize {
-            return Some(source);
+    }
+
+    fn request_load(&mut self, key: CoverKey, path: PathBuf) {
+        if self.pending.contains_key(&key) || self.pending.len() >= 256 {
+            return;
         }
-        let image =
-            image::RgbaImage::from_raw(width as u32, height as u32, source.rgba.as_ref().clone())?;
-        let scale = side as f64 / width.max(height) as f64;
-        let nw = ((width as f64 * scale).round() as u32).max(1);
-        let nh = ((height as f64 * scale).round() as u32).max(1);
-        let resized =
-            image::imageops::resize(&image, nw, nh, image::imageops::FilterType::Triangle);
-        Some(CoverArt {
-            rgba: Arc::new(resized.into_raw()),
-            size: [nw as usize, nh as usize],
-        })
+        let token = self.next_token;
+        self.next_token = self.next_token.wrapping_add(1);
+        self.pending.insert(key, token);
+        if self.job_tx.is_empty() {
+            return;
+        }
+        let worker = self.next_worker % self.job_tx.len();
+        self.next_worker = self.next_worker.wrapping_add(1);
+        let _ = self.job_tx[worker].send(CoverJob { key, token, path });
     }
 
     pub(crate) fn texture(&mut self, ctx: &Context, track: &Track, side: u32) -> Option<TextureId> {
+        self.poll_results();
         let key = CoverKey {
             id: track.id,
             side: side.clamp(1, 2048),
@@ -211,17 +292,32 @@ impl CoverCache {
         if self.misses.contains(&track.id) {
             return None;
         }
-        let used = self.tick();
         let art = if let Some(entry) = self.decoded.get_mut(&key) {
             entry.used = used;
             entry.value.clone()
         } else {
-            let Some(art) = Self::thumbnail(track, key.side) else {
+            let source = if let Some(art) = track.art.clone() {
+                Some(art)
+            } else {
+                storage::load_cached_cover(track.id)
+            };
+            if let Some(source) = source {
+                let Some(art) = resize_art(&source, key.side) else {
+                    self.misses.insert(track.id);
+                    return None;
+                };
+                self.insert_decoded(key, art.clone());
+                art
+            } else if let Some(path) = track.path.as_ref() {
+                // Never touch the audio file from the UI thread: remote/FUSE
+                // metadata reads can block indefinitely. Decode off-thread and
+                // paint the generated placeholder until it arrives.
+                self.request_load(key, path.clone());
+                return None;
+            } else {
                 self.misses.insert(track.id);
                 return None;
-            };
-            self.insert_decoded(key, art.clone());
-            art
+            }
         };
         let bytes = art.rgba.len();
         let image = egui::ColorImage::from_rgba_unmultiplied(art.size, &art.rgba);
@@ -330,5 +426,30 @@ mod tests {
         assert_eq!(cache.texture_len(), 0);
         assert_eq!(cache.decoded_bytes(), 0);
         assert_eq!(cache.texture_bytes(), 0);
+    }
+    #[test]
+    fn missing_cover_load_is_nonblocking_and_marks_miss_after_worker() {
+        let ctx = Context::default();
+        let mut cache = CoverCache::with_budgets(1024 * 1024, 1024 * 1024);
+        let mut track = cover_track(42, 4);
+        track.art = None;
+        track.path = Some(PathBuf::from("/definitely/missing/shoal_cover_test.flac"));
+        let started = std::time::Instant::now();
+        assert!(cache.texture(&ctx, &track, 4).is_none());
+        assert!(started.elapsed() < std::time::Duration::from_millis(100));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        loop {
+            cache.poll_results();
+            if cache.misses.contains(&42) {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "worker did not finish"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(cache.pending.is_empty());
+        assert!(cache.decoded_len() == 0);
     }
 }

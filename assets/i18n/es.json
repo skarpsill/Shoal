@@ -285,6 +285,7 @@
   "folder.overline": "CARPETA · CAMBIO AUTOMÁTICO",
   "folder.meta": "Pistas: {tracks} · {duration} · ordenadas por nombre de archivo",
   "folder.play": "Reproducir carpeta",
+  "folder.remove_library": "Quitar de la biblioteca",
   "folder.note": "Tras la última pista de esta carpeta, el reproductor continúa automáticamente con la siguiente carpeta. Los metadatos con caracteres cirílicos o CJK no afectan a la cola.",
   "folder.empty_title": "No hay pistas en esta carpeta",
   "folder.empty_hint": "Añada música o elija otra carpeta",

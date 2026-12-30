@@ -42,16 +42,22 @@ impl ShoalApp {
         let mut existing: Vec<PathBuf> = Vec::new();
         let mut missing = false;
         for p in paths {
-            let p = if p.exists() {
+            let remote = crate::model::is_remote_or_fuse_path(&p);
+            let p = if remote || p.exists() {
                 p
             } else {
                 expand_tilde(&p.to_string_lossy())
             };
-            if !p.exists() {
+            if !remote && !p.exists() {
                 missing = true;
                 continue;
             }
-            let resolved = if p.is_dir() {
+            let resolved = if remote {
+                // Never stat/canonicalize an SMB/FUSE path on the UI thread;
+                // the scanner probes it in the background with a stall timeout.
+                self.library.add_root(&p);
+                p
+            } else if p.is_dir() {
                 let dir = std::fs::canonicalize(&p).unwrap_or(p);
                 self.library.add_root(&dir);
                 dir
@@ -90,7 +96,7 @@ impl ShoalApp {
                 &existing,
                 &known,
                 Some(&cancel),
-                Some(&progress),
+                Some(progress.as_ref()),
             );
             let _ = tx.send(report);
         });

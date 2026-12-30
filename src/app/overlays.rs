@@ -287,7 +287,7 @@ impl ShoalApp {
                 self.add_error = Some(crate::i18n::t("modal.error_path_required").to_owned());
             } else {
                 let path = expand_tilde(&raw);
-                if !path.exists() {
+                if !crate::model::is_remote_or_fuse_path(&path) && !path.exists() {
                     self.add_error = Some(crate::i18n::t("modal.error_path_not_found").to_owned());
                 } else {
                     self.add_error = None;

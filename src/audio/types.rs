@@ -710,6 +710,9 @@ impl Default for EqPreset {
 pub struct AudioSettings {
     pub device_key: String,
     pub native_output: bool,
+    /// Decoded read-ahead ring size in MiB (clamped to 50..=500).
+    #[serde(default = "default_readahead_mb")]
+    pub readahead_mb: u32,
     pub dsd_mode: DsdMode,
     pub dsd_pcm_ratio: DsdPcmRatio,
     pub dop_dsp_policy: DopDspPolicy,
@@ -727,11 +730,19 @@ pub struct AudioSettings {
     pub room: RoomSettings,
 }
 
+pub(crate) fn default_readahead_mb() -> u32 {
+    100
+}
+
+pub(crate) const MIN_READAHEAD_MB: u32 = 50;
+pub(crate) const MAX_READAHEAD_MB: u32 = 500;
+
 impl Default for AudioSettings {
     fn default() -> Self {
         Self {
             device_key: String::new(),
             native_output: false,
+            readahead_mb: default_readahead_mb(),
             dsd_mode: DsdMode::Dop,
             dsd_pcm_ratio: DsdPcmRatio::X16,
             dop_dsp_policy: DopDspPolicy::AutoPcm,
@@ -784,6 +795,14 @@ impl AudioSettings {
         } else {
             10f32.powf(VolumeSettings::clamp_db(self.volume.level_db) / 20.0)
         }
+    }
+
+    pub fn readahead_mb_clamped(&self) -> u32 {
+        self.readahead_mb.clamp(MIN_READAHEAD_MB, MAX_READAHEAD_MB)
+    }
+
+    pub fn readahead_bytes(&self) -> usize {
+        self.readahead_mb_clamped() as usize * 1024 * 1024
     }
 
     pub fn device_matches(&self, device: &OutputDevice) -> bool {

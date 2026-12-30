@@ -8,8 +8,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering as AtomicOrdering};
+use std::sync::mpsc;
 use std::sync::{Arc, OnceLock};
-use std::time::UNIX_EPOCH;
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use lofty::config::ParseOptions;
 use lofty::picture::PictureType;
@@ -797,7 +798,7 @@ impl Library {
                 let under_complete = report
                     .complete_roots
                     .iter()
-                    .any(|root| path.starts_with(root) || path_key(path).starts_with(root));
+                    .any(|root| path.starts_with(root));
                 if !under_complete {
                     continue;
                 }
@@ -806,13 +807,11 @@ impl Library {
                 }
                 // A track may also be covered by another library root that was
                 // not part of this scan (for example a temporarily absent drive).
+                // Compare stored absolute paths without touching the filesystem:
+                // canonicalizing a missing path on SMB/FUSE could block the UI thread.
                 let other_library_root = self.roots.iter().any(|root| {
-                    let root_key = path_key(root);
-                    let complete = report
-                        .complete_roots
-                        .iter()
-                        .any(|scanned| path_key(scanned) == root_key);
-                    !complete && path_key(path).starts_with(&root_key)
+                    let complete = report.complete_roots.iter().any(|scanned| scanned == root);
+                    !complete && path.starts_with(root)
                 });
                 if other_library_root {
                     continue;
@@ -1225,10 +1224,15 @@ impl Library {
     /// Add a directory as a library root (canonicalized and deduplicated).
     /// Returns `true` when the root was new.
     pub fn add_root(&mut self, path: &Path) -> bool {
-        if !path.is_dir() {
+        let remote = is_remote_or_fuse_path(path);
+        if !remote && !path.is_dir() {
             return false;
         }
-        let root = path_key(path);
+        let root = if remote {
+            path.to_path_buf()
+        } else {
+            path_key(path)
+        };
         if self.roots.iter().any(|r| path_key(r) == root) {
             return false;
         }
@@ -1248,8 +1252,19 @@ impl Library {
     /// Remove a library root together with its tracks (and playlist entries)
     /// that are not covered by another remaining root. Returns removed track ids.
     pub fn remove_root(&mut self, root: &Path) -> Vec<u64> {
-        let key = path_key(root);
-        let Some(pos) = self.roots.iter().position(|r| path_key(r) == key) else {
+        let remote = is_remote_or_fuse_path(root);
+        let key = if remote {
+            root.to_path_buf()
+        } else {
+            path_key(root)
+        };
+        let Some(pos) = self.roots.iter().position(|r| {
+            if remote {
+                r == root
+            } else {
+                path_key(r) == key
+            }
+        }) else {
             return Vec::new();
         };
         let removed_root = self.roots.remove(pos);
@@ -1553,6 +1568,161 @@ impl WorkerResult {
     }
 }
 
+#[cfg(target_os = "linux")]
+fn unescape_mount_path(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut out = String::with_capacity(raw.len());
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'\\' && i + 3 < bytes.len() {
+            let ok = bytes[i + 1..i + 4]
+                .iter()
+                .all(|b| (b'0'..=b'7').contains(b));
+            if ok {
+                let val = (bytes[i + 1] - b'0') as u32 * 64
+                    + (bytes[i + 2] - b'0') as u32 * 8
+                    + (bytes[i + 3] - b'0') as u32;
+                if let Some(ch) = char::from_u32(val) {
+                    out.push(ch);
+                    i += 4;
+                    continue;
+                }
+            }
+        }
+        out.push(bytes[i] as char);
+        i += 1;
+    }
+    out
+}
+
+#[cfg(target_os = "linux")]
+fn mount_fstype_for(path: &Path) -> Option<String> {
+    let target = path.to_string_lossy();
+    let info = fs::read_to_string("/proc/self/mountinfo").ok()?;
+    let mut best: Option<(usize, String)> = None;
+    for line in info.lines() {
+        let Some((pre, post)) = line.split_once(" - ") else {
+            continue;
+        };
+        let pre_fields: Vec<&str> = pre.split_whitespace().collect();
+        let post_fields: Vec<&str> = post.split_whitespace().collect();
+        let Some(mount_raw) = pre_fields.get(4) else {
+            continue;
+        };
+        let mount_point = unescape_mount_path(mount_raw);
+        let fstype = post_fields.first().copied().unwrap_or("");
+        let under = target.as_ref() == mount_point
+            || target
+                .strip_prefix(&mount_point)
+                .is_some_and(|rest| rest.starts_with('/'));
+        if under
+            && best
+                .as_ref()
+                .is_none_or(|(len, _)| mount_point.len() > *len)
+        {
+            best = Some((mount_point.len(), fstype.to_string()));
+        }
+    }
+    best.map(|(_, fstype)| fstype)
+}
+
+#[cfg(target_os = "windows")]
+fn is_windows_remote_drive(path: &Path) -> bool {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::core::PCWSTR;
+    use windows::Win32::Storage::FileSystem::GetDriveTypeW;
+    let wide: Vec<u16> = path.as_os_str().encode_wide().collect();
+    // Drive-letter paths only: "C:\..." or "C:/...". UNC paths are handled above.
+    if wide.len() < 3
+        || wide[1] != b':' as u16
+        || (wide[2] != b'\\' as u16 && wide[2] != b'/' as u16)
+    {
+        return false;
+    }
+    let root = [wide[0], wide[1], wide[2], 0u16];
+    // DRIVE_REMOTE = 4 (GetDriveTypeW returns u32).
+    unsafe { GetDriveTypeW(PCWSTR(root.as_ptr())) == 4 }
+}
+
+pub(crate) fn is_remote_or_fuse_path(path: &Path) -> bool {
+    let text = path.to_string_lossy();
+    let lower = text.to_ascii_lowercase();
+    const NETWORK_SCHEMES: &[&str] = &[
+        "smb://",
+        "cifs://",
+        "ftp://",
+        "ftps://",
+        "sftp://",
+        "ssh://",
+        "nfs://",
+        "afp://",
+        "dav://",
+        "davs://",
+        "webdav://",
+        "webdavs://",
+    ];
+    if NETWORK_SCHEMES
+        .iter()
+        .any(|prefix| lower.starts_with(prefix))
+        || text.contains("kio-fuse")
+        || text.contains("/gvfs/")
+        || (text.contains("/run/user/") && text.contains("/kio-fuse-"))
+        || text.starts_with("\\\\")
+        || text.starts_with("//")
+        || text.starts_with("/net/")
+    {
+        return true;
+    }
+    #[cfg(target_os = "macos")]
+    if text.starts_with("/Volumes/") {
+        return true;
+    }
+    #[cfg(target_os = "windows")]
+    if is_windows_remote_drive(path) {
+        return true;
+    }
+    #[cfg(target_os = "linux")]
+    if let Some(fstype) = mount_fstype_for(path) {
+        let ft = fstype.to_ascii_lowercase();
+        if ft.starts_with("fuse")
+            || ft.starts_with("nfs")
+            || matches!(
+                ft.as_str(),
+                "cifs"
+                    | "smb3"
+                    | "sshfs"
+                    | "davfs"
+                    | "9p"
+                    | "ceph"
+                    | "glusterfs"
+                    | "webdav"
+                    | "afs"
+            )
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn scan_worker_count_for(file_count: usize, remote: bool) -> usize {
+    if file_count == 0 {
+        return 0;
+    }
+    if remote {
+        // NAS/SMB/FUSE/NFS: old disks and network shares are hurt by many
+        // parallel lookups. Default to one sequential reader; users who know
+        // their share can handle it may opt into more with an env override.
+        let remote_workers = std::env::var("SHOAL_SCAN_REMOTE_THREADS")
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok())
+            .filter(|v| *v > 0 && *v <= 8)
+            .unwrap_or(1);
+        return file_count.min(remote_workers).max(1);
+    }
+    scan_worker_count(file_count)
+}
+
 fn scan_worker_count(file_count: usize) -> usize {
     if file_count == 0 {
         return 0;
@@ -1582,11 +1752,16 @@ pub struct ScanUpdate {
 
 /// Shared live progress for a background scan (collected atomics, no locks).
 #[derive(Debug, Default)]
-pub struct ScanProgress {
+struct ScanProgressInner {
     preparing: AtomicBool,
     discovered: AtomicUsize,
     total: AtomicUsize,
     processed: AtomicUsize,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct ScanProgress {
+    inner: Arc<ScanProgressInner>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -1604,32 +1779,34 @@ impl ScanProgress {
 
     pub fn snapshot(&self) -> ScanProgressSnapshot {
         ScanProgressSnapshot {
-            preparing: self.preparing.load(AtomicOrdering::Relaxed),
-            discovered: self.discovered.load(AtomicOrdering::Relaxed),
-            total: self.total.load(AtomicOrdering::Relaxed),
-            processed: self.processed.load(AtomicOrdering::Relaxed),
+            preparing: self.inner.preparing.load(AtomicOrdering::Relaxed),
+            discovered: self.inner.discovered.load(AtomicOrdering::Relaxed),
+            total: self.inner.total.load(AtomicOrdering::Relaxed),
+            processed: self.inner.processed.load(AtomicOrdering::Relaxed),
         }
     }
 
     fn begin_collection(&self) {
-        self.preparing.store(true, AtomicOrdering::Relaxed);
-        self.discovered.store(0, AtomicOrdering::Relaxed);
-        self.total.store(0, AtomicOrdering::Relaxed);
-        self.processed.store(0, AtomicOrdering::Relaxed);
+        self.inner.preparing.store(true, AtomicOrdering::Relaxed);
+        self.inner.discovered.store(0, AtomicOrdering::Relaxed);
+        self.inner.total.store(0, AtomicOrdering::Relaxed);
+        self.inner.processed.store(0, AtomicOrdering::Relaxed);
     }
 
     fn note_discovered(&self) {
-        self.discovered.fetch_add(1, AtomicOrdering::Relaxed);
+        self.inner.discovered.fetch_add(1, AtomicOrdering::Relaxed);
     }
 
     fn begin_processing(&self, total: usize) {
-        self.total.store(total, AtomicOrdering::Relaxed);
-        self.preparing.store(false, AtomicOrdering::Relaxed);
+        self.inner.total.store(total, AtomicOrdering::Relaxed);
+        self.inner.preparing.store(false, AtomicOrdering::Relaxed);
     }
 
     fn add_processed(&self, count: usize) {
         if count > 0 {
-            self.processed.fetch_add(count, AtomicOrdering::Relaxed);
+            self.inner
+                .processed
+                .fetch_add(count, AtomicOrdering::Relaxed);
         }
     }
 }
@@ -1648,6 +1825,121 @@ pub fn scan_path_incremental(
     cancel: Option<&AtomicBool>,
 ) -> ScanReport {
     scan_paths_incremental(&[path.to_path_buf()], known, cancel, None)
+}
+
+struct RemoteCollect {
+    is_dir: bool,
+    complete: bool,
+    files: Vec<PathBuf>,
+    seen_paths: HashSet<PathBuf>,
+    cancelled: bool,
+}
+
+/// Must run on a helper thread: every filesystem call on a FUSE/SMB root can
+/// block indefinitely if the remote mount is unresponsive.
+fn collect_remote_root(path: &Path, progress: Option<ScanProgress>) -> Result<RemoteCollect, ()> {
+    let metadata = match fs::metadata(path) {
+        Ok(meta) => meta,
+        Err(_) => return Err(()),
+    };
+    if metadata.is_file() {
+        let mut files = Vec::new();
+        let mut seen_paths = HashSet::new();
+        if let Some(ext) = extension_lower(path) {
+            if is_supported_extension(&ext) {
+                if let Some(progress) = &progress {
+                    progress.note_discovered();
+                }
+                seen_paths.insert(path.to_path_buf());
+                files.push(path.to_path_buf());
+            }
+        }
+        return Ok(RemoteCollect {
+            is_dir: false,
+            complete: true,
+            files,
+            seen_paths,
+            cancelled: false,
+        });
+    }
+    if !metadata.is_dir() {
+        return Err(());
+    }
+    let mut report = ScanReport::default();
+    let mut files = Vec::new();
+    let mut files_seen = 0usize;
+    let complete = collect_files(
+        path,
+        0,
+        &mut files,
+        &mut files_seen,
+        &mut report,
+        None,
+        progress.as_ref(),
+    );
+    Ok(RemoteCollect {
+        is_dir: true,
+        complete,
+        files,
+        seen_paths: report.seen_paths,
+        cancelled: report.cancelled,
+    })
+}
+
+fn run_remote_worker(
+    files: Arc<Vec<PathBuf>>,
+    known: Arc<HashMap<PathBuf, FileStamp>>,
+    stop: Arc<AtomicBool>,
+    progress: Option<ScanProgress>,
+    next: Arc<AtomicUsize>,
+) -> WorkerResult {
+    let mut local = WorkerResult::default();
+    const CHUNK: usize = 8;
+    loop {
+        if stop.load(AtomicOrdering::Relaxed) {
+            break;
+        }
+        let start = next.fetch_add(CHUNK, AtomicOrdering::Relaxed);
+        if start >= files.len() {
+            break;
+        }
+        let end = (start + CHUNK).min(files.len());
+        let mut processed = 0usize;
+        for path in &files[start..end] {
+            if stop.load(AtomicOrdering::Relaxed) {
+                break;
+            }
+            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                scan_file(path, known.as_ref())
+            }));
+            match outcome {
+                Ok(file_scan) => {
+                    local.scanned_files += 1;
+                    if file_scan.dsd {
+                        local.dsd_found += 1;
+                    }
+                    if file_scan.unchanged {
+                        local.unchanged_files += 1;
+                    } else if file_scan.skipped {
+                        local.skipped_files += 1;
+                    }
+                    if let Some(track) = file_scan.track {
+                        local.tracks.push(track);
+                    }
+                }
+                Err(_) => {
+                    local.scanned_files += 1;
+                    local.skipped_files += 1;
+                    eprintln!("Shoal: tag reader panic on {}", path.display());
+                }
+            }
+            processed += 1;
+        }
+        if let Some(progress) = &progress {
+            progress.add_processed(processed);
+        }
+    }
+    local
 }
 
 /// Incremental scan for several roots with one shared progress counter.
@@ -1674,14 +1966,79 @@ pub fn scan_paths_incremental(
         root: PathBuf,
         is_dir: bool,
         complete: bool,
+        remote: bool,
         files: Vec<PathBuf>,
     }
     let mut plans: Vec<RootPlan> = Vec::new();
     let mut files_seen = 0usize;
-    for path in paths {
+    let mut ordered_paths: Vec<&PathBuf> = Vec::with_capacity(paths.len());
+    ordered_paths.extend(paths.iter().filter(|path| !is_remote_or_fuse_path(path)));
+    ordered_paths.extend(paths.iter().filter(|path| is_remote_or_fuse_path(path)));
+    for path in ordered_paths {
         if cancelled() {
             report.cancelled = true;
             break;
+        }
+        let remote = is_remote_or_fuse_path(path);
+        if remote {
+            let (tx, rx) = mpsc::channel::<Result<RemoteCollect, ()>>();
+            let probe_path = path.clone();
+            let probe_progress = progress.cloned();
+            let _ = std::thread::Builder::new()
+                .name("Shoal scan remote collect".into())
+                .spawn(move || {
+                    let result = collect_remote_root(&probe_path, probe_progress);
+                    let _ = tx.send(result);
+                });
+            let mut last_discovered = progress.map(|p| p.snapshot().discovered).unwrap_or(0);
+            let mut last_activity = Instant::now();
+            let mut collected: Option<RemoteCollect> = None;
+            loop {
+                if cancelled() {
+                    report.cancelled = true;
+                    break;
+                }
+                match rx.recv_timeout(Duration::from_millis(200)) {
+                    Ok(Ok(collected_root)) => {
+                        collected = Some(collected_root);
+                        break;
+                    }
+                    Ok(Err(_)) => {
+                        report.incomplete_roots.push(path.clone());
+                        break;
+                    }
+                    Err(mpsc::RecvTimeoutError::Timeout) => {
+                        let discovered = progress.map(|p| p.snapshot().discovered).unwrap_or(0);
+                        if discovered != last_discovered {
+                            last_discovered = discovered;
+                            last_activity = Instant::now();
+                        } else if last_activity.elapsed() > Duration::from_secs(10) {
+                            report.incomplete_roots.push(path.clone());
+                            break;
+                        }
+                    }
+                    Err(mpsc::RecvTimeoutError::Disconnected) => {
+                        report.incomplete_roots.push(path.clone());
+                        break;
+                    }
+                }
+            }
+            if report.cancelled {
+                break;
+            }
+            let Some(collected) = collected else {
+                continue;
+            };
+            report.seen_paths.extend(collected.seen_paths);
+            report.cancelled |= collected.cancelled;
+            plans.push(RootPlan {
+                root: path.clone(),
+                is_dir: collected.is_dir,
+                complete: collected.complete && !collected.cancelled,
+                remote: true,
+                files: collected.files,
+            });
+            continue;
         }
         let metadata = match fs::metadata(path) {
             Ok(meta) => meta,
@@ -1705,6 +2062,7 @@ pub fn scan_paths_incremental(
                 root: path.clone(),
                 is_dir: false,
                 complete: true,
+                remote,
                 files,
             });
         } else if metadata.is_dir() {
@@ -1722,6 +2080,7 @@ pub fn scan_paths_incremental(
                 root: path_key(path),
                 is_dir: true,
                 complete,
+                remote,
                 files,
             });
         }
@@ -1739,7 +2098,7 @@ pub fn scan_paths_incremental(
             had_dir = true;
         }
     }
-    for plan in plans {
+    for mut plan in plans {
         if report.cancelled {
             break;
         }
@@ -1750,8 +2109,67 @@ pub fn scan_paths_incremental(
             report.complete_roots.push(plan.root.clone());
         }
         let mut worker_merged = WorkerResult::default();
-        let worker_count = scan_worker_count(plan.files.len());
-        if worker_count > 0 {
+        let worker_count = scan_worker_count_for(plan.files.len(), plan.remote);
+        let mut remote_abandoned = false;
+        if worker_count > 0 && plan.remote {
+            let files_arc = Arc::new(std::mem::take(&mut plan.files));
+            let known_arc = Arc::new(known.clone());
+            let next = Arc::new(AtomicUsize::new(0));
+            let stop = Arc::new(AtomicBool::new(false));
+            let (tx, rx) = mpsc::channel::<WorkerResult>();
+            for _ in 0..worker_count {
+                let files = files_arc.clone();
+                let known = known_arc.clone();
+                let next = next.clone();
+                let stop = stop.clone();
+                let progress = progress.cloned();
+                let tx = tx.clone();
+                let _ = std::thread::Builder::new()
+                    .name("Shoal scan remote".into())
+                    .spawn(move || {
+                        let local = run_remote_worker(files, known, stop, progress, next);
+                        let _ = tx.send(local);
+                    });
+            }
+            drop(tx);
+            let mut received = 0usize;
+            let mut last_processed = progress.map(|p| p.snapshot().processed).unwrap_or(0);
+            let mut last_activity = Instant::now();
+            while received < worker_count {
+                if cancelled() {
+                    report.cancelled = true;
+                    stop.store(true, AtomicOrdering::Relaxed);
+                    remote_abandoned = true;
+                    break;
+                }
+                match rx.recv_timeout(Duration::from_millis(200)) {
+                    Ok(local) => {
+                        received += 1;
+                        worker_merged.merge(local);
+                        last_activity = Instant::now();
+                        last_processed = progress.map(|p| p.snapshot().processed).unwrap_or(0);
+                    }
+                    Err(mpsc::RecvTimeoutError::Timeout) => {
+                        let processed = progress.map(|p| p.snapshot().processed).unwrap_or(0);
+                        if processed != last_processed {
+                            last_processed = processed;
+                            last_activity = Instant::now();
+                        } else if last_activity.elapsed() > Duration::from_secs(10) {
+                            stop.store(true, AtomicOrdering::Relaxed);
+                            remote_abandoned = true;
+                            break;
+                        }
+                    }
+                    Err(mpsc::RecvTimeoutError::Disconnected) => {
+                        remote_abandoned = true;
+                        break;
+                    }
+                }
+            }
+            if remote_abandoned && !report.cancelled {
+                plan.complete = false;
+            }
+        } else if worker_count > 0 {
             let files = &plan.files;
             let next_index = AtomicUsize::new(0);
             let mut merged_workers: Vec<WorkerResult> = Vec::with_capacity(worker_count);
@@ -1962,7 +2380,7 @@ fn path_key(path: &Path) -> PathBuf {
 }
 
 fn path_under_root(path: &Path, root: &Path) -> bool {
-    path_key(path).starts_with(path_key(root))
+    path.starts_with(root) || path_key(path).starts_with(path_key(root))
 }
 
 fn relative_under_root(path: &Path, root: &Path) -> Option<PathBuf> {
@@ -3516,5 +3934,56 @@ mod tests {
         assert_eq!(library.tracks.len(), count);
         assert_eq!(snap.processed, count);
         assert_eq!(snap.total, count);
+    }
+    #[test]
+    fn remote_fuse_paths_use_gentle_worker_count() {
+        assert!(is_remote_or_fuse_path(Path::new(
+            "/run/user/1000/kio-fuse-AbCd/smb/user@192.168.0.10/Music"
+        )));
+        assert!(is_remote_or_fuse_path(Path::new(
+            "/run/user/1000/gvfs/smb-share/x"
+        )));
+        assert!(is_remote_or_fuse_path(Path::new(
+            "/run/user/1000/gvfs/ftp:host=x"
+        )));
+        for uri in [
+            "smb://nas/Music",
+            "cifs://nas/share",
+            "ftp://nas/music",
+            "ftps://nas/music",
+            "sftp://nas/music",
+            "nfs://nas/export",
+            "afp://nas/volume",
+            "webdavs://nas/dav",
+        ] {
+            assert!(is_remote_or_fuse_path(Path::new(uri)), "{uri}");
+        }
+        assert!(is_remote_or_fuse_path(Path::new(r"\\nas\share\music")));
+        let local = TempDirGuard::new("remote_detect");
+        assert!(!is_remote_or_fuse_path(local.path()));
+        assert_eq!(scan_worker_count_for(1000, true), 1);
+        assert_eq!(scan_worker_count_for(0, true), 0);
+    }
+
+    #[test]
+    fn remove_root_only_clears_library_entries_not_disk_files() {
+        let temp = TempDirGuard::new("remove_root_keeps_files");
+        let dir = temp.path();
+        let root = fs::canonicalize(dir).unwrap();
+        let a = dir.join("keep-a.wav");
+        let b = dir.join("keep-b.wav");
+        write_silent_wav(&a, 44_100, 2, 16, 441);
+        write_silent_wav(&b, 44_100, 2, 16, 441);
+        let mut library = Library::default();
+        assert!(library.add_root(&root));
+        let mut report = scan_path_incremental(&root, &HashMap::new(), None);
+        library.apply_scan(&mut report);
+        assert_eq!(library.tracks.len(), 2);
+        let removed = library.remove_root(&root);
+        assert_eq!(removed.len(), 2);
+        assert!(library.tracks.is_empty());
+        assert!(library.roots.is_empty());
+        assert!(a.is_file(), "library removal must not delete files");
+        assert!(b.is_file(), "library removal must not delete files");
     }
 }

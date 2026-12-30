@@ -259,6 +259,56 @@ impl ShoalApp {
 
         ui.add_space(10.0);
 
+        // Read-ahead buffer card
+        let buf_h = if compact { 132.0 } else { 140.0 };
+        let rect = allocate_audio_card(
+            ui,
+            w,
+            buf_h,
+            Icon::Wave,
+            crate::i18n::t("audio.output.buffer_title"),
+            crate::i18n::t("audio.output.buffer_subtitle"),
+            compact,
+        );
+        let body_rect = Rect::from_min_max(
+            Pos2::new(
+                rect.left() + 20.0,
+                rect.top() + if compact { 48.0 } else { 60.0 },
+            ),
+            Pos2::new(rect.right() - 20.0, rect.bottom() - 10.0),
+        );
+        let mut body = ui.new_child(
+            UiBuilder::new()
+                .max_rect(body_rect)
+                .layout(Layout::top_down(Align::LEFT)),
+        );
+        body.set_width(body_rect.width());
+        body.spacing_mut().item_spacing = Vec2::new(6.0, 4.0);
+        section_caption(&mut body, crate::i18n::t("audio.output.buffer_caption"));
+        let buffer_options = [50u32, 100, 150, 200, 250, 300, 400, 500];
+        let buffer_labels: Vec<String> = buffer_options
+            .iter()
+            .map(|mb| tr!("audio.output.buffer_mb", mb = mb))
+            .collect();
+        let buffer_refs: Vec<&str> = buffer_labels.iter().map(String::as_str).collect();
+        let current_mb = audio.readahead_mb_clamped();
+        let selected = buffer_options
+            .iter()
+            .position(|mb| *mb == current_mb)
+            .or_else(|| {
+                buffer_options
+                    .iter()
+                    .enumerate()
+                    .min_by_key(|(_, mb)| (current_mb as i64 - **mb as i64).abs())
+                    .map(|(idx, _)| idx)
+            })
+            .unwrap_or(1);
+        if let Some(idx) = chip_row(&mut body, &buffer_refs, selected) {
+            audio.readahead_mb = buffer_options[idx];
+        }
+
+        ui.add_space(10.0);
+
         // DSD / DoP card
         let dsd_h = if compact { 202.0 } else { 208.0 };
         let rect = allocate_audio_card(

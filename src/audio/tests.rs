@@ -6347,4 +6347,18 @@ fn source_player_cancel_before_eof_drops_queued_next() {
         assert!((next[i * 2] - 0.75).abs() < 1e-9);
     }
     assert_eq!(player.take_output_boundaries(), vec![0]);
+    #[test]
+    fn readahead_buffer_setting_clamps_to_50_500_mb() {
+        let mut settings = AudioSettings::default();
+        assert_eq!(settings.readahead_mb_clamped(), 100);
+        assert_eq!(settings.readahead_bytes(), 100 * 1024 * 1024);
+        settings.readahead_mb = 1;
+        assert_eq!(settings.readahead_mb_clamped(), 50);
+        assert_eq!(settings.readahead_bytes(), 50 * 1024 * 1024);
+        settings.readahead_mb = 10_000;
+        assert_eq!(settings.readahead_mb_clamped(), 500);
+        assert_eq!(settings.readahead_bytes(), 500 * 1024 * 1024);
+        settings.readahead_mb = 250;
+        assert_eq!(settings.readahead_mb_clamped(), 250);
+    }
 }

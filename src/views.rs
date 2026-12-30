@@ -138,6 +138,7 @@ fn draw_folder_node(
     context_queue: &[u64],
     toggle: &mut Option<PathBuf>,
     play: &mut Option<(u64, Vec<u64>)>,
+    remove_root: &mut Option<PathBuf>,
 ) {
     let is_expanded = expanded.contains(&node.path);
     let (rect, resp) =
@@ -164,6 +165,32 @@ fn draw_folder_node(
         None
     };
     let play_hover = play_resp.as_ref().is_some_and(|r| r.hovered());
+    let delete_rect = if depth == 0 {
+        Some(Rect::from_center_size(
+            Pos2::new(
+                if count > 0 {
+                    rect.right() - 45.0
+                } else {
+                    rect.right() - 18.0
+                },
+                cy,
+            ),
+            Vec2::splat(22.0),
+        ))
+    } else {
+        None
+    };
+    let delete_resp = delete_rect.map(|r| {
+        ui.interact(
+            r,
+            Id::unique(("shoal_folder_tree_remove", node.path.clone())),
+            Sense::click(),
+        )
+    });
+    let delete_hover = delete_resp.as_ref().is_some_and(|r| r.hovered());
+    let pointer_on_delete = delete_resp
+        .as_ref()
+        .is_some_and(|r| r.clicked() || r.hovered());
 
     let p = ui.painter();
     if hovered {
@@ -187,7 +214,13 @@ fn draw_folder_node(
         1.6,
     );
     let name_left = x + 34.0;
-    let name_right = if count > 0 {
+    let name_right = if depth == 0 {
+        if count > 0 {
+            rect.right() - 60.0
+        } else {
+            rect.right() - 34.0
+        }
+    } else if count > 0 {
         play_rect.left() - 8.0
     } else {
         rect.right() - 10.0
@@ -213,6 +246,22 @@ fn draw_folder_node(
             regular(10.0),
             TEXT_DIM,
         );
+    }
+    if let (Some(dr), Some(dresp)) = (delete_rect, delete_resp.as_ref()) {
+        if delete_hover {
+            p.circle_filled(dr.center(), 11.0, with_alpha(DANGER, 28));
+        }
+        paint_icon(
+            p,
+            dr.center(),
+            13.0,
+            Icon::Trash,
+            if delete_hover { DANGER } else { TEXT_FAINT },
+            1.5,
+        );
+        if dresp.clicked() {
+            *remove_root = Some(node.path.clone());
+        }
     }
     if let Some(pr) = &play_resp {
         let c = play_rect.center();
@@ -244,7 +293,7 @@ fn draw_folder_node(
             }
         }
     }
-    if resp.clicked() && !pointer_on_play {
+    if resp.clicked() && !pointer_on_play && !pointer_on_delete {
         *toggle = Some(node.path.clone());
     }
 
@@ -260,6 +309,7 @@ fn draw_folder_node(
                 context_queue,
                 toggle,
                 play,
+                remove_root,
             );
         }
         for file in &node.files {

@@ -76,12 +76,17 @@ pub(super) struct DopCommands {
     stop: bool,
 }
 
-fn dop_ring_capacity(sample_rate: u32) -> usize {
-    ((sample_rate as usize) / 4).clamp(4096, 262_144)
+fn dop_ring_capacity(_sample_rate: u32, buffer_mb: u32) -> usize {
+    let bytes = (buffer_mb.max(1) as usize).saturating_mul(1024 * 1024);
+    let frames = bytes.div_ceil(std::mem::size_of::<DopFrame>());
+    frames.max(DOP_CHUNK_FRAMES * 4)
 }
 
-pub(super) fn new_dop_ring(sample_rate: u32) -> (Producer<DopFrame>, Consumer<DopFrame>) {
-    RingBuffer::new(dop_ring_capacity(sample_rate))
+pub(super) fn new_dop_ring(
+    sample_rate: u32,
+    buffer_mb: u32,
+) -> (Producer<DopFrame>, Consumer<DopFrame>) {
+    RingBuffer::new(dop_ring_capacity(sample_rate, buffer_mb))
 }
 
 pub(crate) struct DopWorker {
@@ -518,7 +523,7 @@ mod tests {
 
     fn make_shared(rate: u32) -> (Arc<DopShared>, Producer<DopFrame>) {
         let commands = Arc::new(Mutex::new(DopCommands::default()));
-        let (producer, consumer) = new_dop_ring(rate);
+        let (producer, consumer) = new_dop_ring(rate, 1);
         let shared = Arc::new(DopShared::new(0, false, commands, consumer));
         (shared, producer)
     }
@@ -755,7 +760,7 @@ mod tests {
         for _ in 0..8 {
             let alive = Arc::new(std::sync::atomic::AtomicUsize::new(1));
             let commands = Arc::new(Mutex::new(DopCommands::default()));
-            let (producer, consumer) = new_dop_ring(176_400);
+            let (producer, consumer) = new_dop_ring(176_400, 1);
             let shared = Arc::new(DopShared::new(0, false, commands.clone(), consumer));
             let worker = spawn_dop_worker(
                 Box::new(Tracked {
@@ -793,7 +798,7 @@ mod tests {
             }
         }
         let commands = Arc::new(Mutex::new(DopCommands::default()));
-        let (producer, consumer) = new_dop_ring(176_400);
+        let (producer, consumer) = new_dop_ring(176_400, 1);
         let shared = Arc::new(DopShared::new(0, false, commands.clone(), consumer));
         let _worker = spawn_dop_worker(
             Box::new(FailingDopSource),
@@ -819,7 +824,7 @@ mod tests {
     fn dop_worker_streams_and_seeks_payload() {
         let rate = 176_400;
         let commands = Arc::new(Mutex::new(DopCommands::default()));
-        let (producer, consumer) = new_dop_ring(rate);
+        let (producer, consumer) = new_dop_ring(rate, 1);
         let shared = Arc::new(DopShared::new(0, false, commands.clone(), consumer));
         let _worker = spawn_dop_worker(
             Box::new(FakeDopSource {
@@ -949,7 +954,7 @@ mod tests {
         let path_b = write_temp_dsf("gapless_b", 0x00, 0xFF);
         let rate = 176_400;
         let commands = Arc::new(Mutex::new(DopCommands::default()));
-        let (producer, consumer) = new_dop_ring(rate);
+        let (producer, consumer) = new_dop_ring(rate, 1);
         let shared = Arc::new(DopShared::new(0, false, commands.clone(), consumer));
         let source = DsdDopSource::open(&path_a).expect("open dsf A");
         let _worker =
@@ -993,5 +998,16 @@ mod tests {
         assert_eq!(shared.take_prepare_error(), None);
         let _ = std::fs::remove_file(path_a);
         let _ = std::fs::remove_file(path_b);
+    }
+    #[test]
+    fn dop_ring_capacity_scales_with_configured_megabytes() {
+        let small = dop_ring_capacity(176_400, 50);
+        let large = dop_ring_capacity(176_400, 500);
+        let frame = std::mem::size_of::<DopFrame>();
+        assert!(large > small);
+        assert!(small * frame >= 50 * 1024 * 1024);
+        assert!(small * frame < 50 * 1024 * 1024 + frame);
+        assert!(large * frame <= 500 * 1024 * 1024 + frame);
+        assert!(large * frame > 499 * 1024 * 1024);
     }
 }

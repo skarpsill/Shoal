@@ -285,6 +285,7 @@
   "folder.overline": "DOSSIER · CHANGEMENT AUTO",
   "folder.meta": "Pistes : {tracks} · {duration} · triées par nom de fichier",
   "folder.play": "Lire le dossier",
+  "folder.remove_library": "Retirer de la bibliothèque",
   "folder.note": "Après la dernière piste de ce dossier, le lecteur passe automatiquement au dossier suivant. Les métadonnées avec des caractères cyrilliques ou CJK n'affectent pas la file d'attente.",
   "folder.empty_title": "Aucune piste dans ce dossier",
   "folder.empty_hint": "Ajoutez de la musique ou choisissez un autre dossier",

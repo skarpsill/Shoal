@@ -817,7 +817,12 @@ impl ShoalApp {
             .library
             .tracks
             .iter()
-            .filter(|t| t.path.is_some() && t.loudness_lufs.is_none())
+            .filter(|t| {
+                t.path
+                    .as_deref()
+                    .is_some_and(|p| !crate::model::is_remote_or_fuse_path(p))
+                    && t.loudness_lufs.is_none()
+            })
             .cloned()
             .collect();
         if tracks.is_empty() {

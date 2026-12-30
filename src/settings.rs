@@ -152,6 +152,7 @@ mod tests {
         assert_eq!(load_settings_from(&dir.0).audio.volume.level_db, -6.0);
         let previous: AppSettings = serde_json::from_str(r#"{"version":1}"#).unwrap();
         assert_eq!(previous.language, "ru");
+        assert_eq!(previous.audio.readahead_mb, 100);
         assert!(previous.show_quality && previous.button_tips);
         settings.language = "zh-CN".into();
         settings.show_quality = false;

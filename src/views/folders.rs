@@ -21,6 +21,7 @@ impl ShoalApp {
         let mut pick_folder = false;
         let mut toggle: Option<PathBuf> = None;
         let mut play: Option<(u64, Vec<u64>)> = None;
+        let mut remove_root: Option<PathBuf> = None;
 
         ScrollArea::vertical()
             .id_salt("shoal_folders_scroll")
@@ -87,6 +88,7 @@ impl ShoalApp {
                         &root_ids,
                         &mut toggle,
                         &mut play,
+                        &mut remove_root,
                     );
                 }
             });
@@ -99,6 +101,9 @@ impl ShoalApp {
         if let Some((id, queue)) = play {
             self.play_track_in_queue(id, queue);
         }
+        if let Some(root) = remove_root {
+            self.remove_library_root(&root);
+        }
         if pick_folder {
             self.pick_folders_via_dialog();
         }
@@ -110,6 +115,7 @@ impl ShoalApp {
         let mut back_clicked = false;
         let mut play_all = false;
         let mut shuffle_all = false;
+        let mut remove_library = false;
 
         ScrollArea::vertical()
             .id_salt("shoal_folder_detail_scroll")
@@ -247,6 +253,23 @@ impl ShoalApp {
                     38.0,
                 )
                 .clicked();
+                let rm_rect = Rect::from_min_size(
+                    Pos2::new(shuf_rect.right() + 10.0, btn_y),
+                    Vec2::new(214.0, 38.0),
+                );
+                let mut rui = ui.new_child(
+                    UiBuilder::new()
+                        .max_rect(rm_rect)
+                        .layout(Layout::left_to_right(Align::Center)),
+                );
+                remove_library = ghost_button(
+                    &mut rui,
+                    crate::i18n::t("folder.remove_library"),
+                    Some(Icon::Trash),
+                    false,
+                    38.0,
+                )
+                .clicked();
 
                 ui.add_space(8.0);
                 ui.label(
@@ -280,6 +303,16 @@ impl ShoalApp {
             self.shuffle = true;
             let start = self.random_index(ids.len());
             self.play_folder(&folder.path, Some(ids[start]));
+        }
+        if remove_library {
+            let root = self
+                .library
+                .roots
+                .iter()
+                .find(|root| folder.path.starts_with(root) || folder.path == **root)
+                .cloned()
+                .unwrap_or_else(|| folder.path.clone());
+            self.remove_library_root(&root);
         }
     }
 }

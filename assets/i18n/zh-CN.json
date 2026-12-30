@@ -285,6 +285,7 @@
   "folder.overline": "文件夹 · 自动切换",
   "folder.meta": "曲目：{tracks} · {duration} · 按文件名排序",
   "folder.play": "播放文件夹",
+  "folder.remove_library": "从曲库中移除",
   "folder.note": "播放完此文件夹中的最后一首曲目后，播放器会自动继续到下一个文件夹。含西里尔字母或 CJK 字符的元数据不会影响队列。",
   "folder.empty_title": "此文件夹中没有曲目",
   "folder.empty_hint": "添加音乐或选择其他文件夹",

@@ -299,7 +299,8 @@ impl AudioEngine {
                                     || (settings.volume.mode == super::types::VolumeMode::Internal
                                         && settings.volume.level_db <= -59.9);
                                 let commands = Arc::new(Mutex::new(DopCommands::default()));
-                                let (producer, consumer) = new_dop_ring(dop_rate);
+                                let buffer_mb = settings.readahead_mb_clamped();
+                                let (producer, consumer) = new_dop_ring(dop_rate, buffer_mb);
                                 let shared = Arc::new(DopShared::new(
                                     start_frame,
                                     doped_volume,
@@ -393,7 +394,8 @@ impl AudioEngine {
         let source_bit_depth = track.bit_depth;
         let resampled = out_rate != source_rate;
         let commands = Arc::new(Mutex::new(RenderCommands::default()));
-        let (producer, consumer) = new_ring(out_rate);
+        let buffer_mb = settings.readahead_mb_clamped();
+        let (producer, consumer) = new_ring(out_rate, buffer_mb);
         let shared = Arc::new(EngineShared::from_player(
             &player,
             settings.volume_linear(),

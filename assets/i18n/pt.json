@@ -285,6 +285,7 @@
   "folder.overline": "PASTA · TROCA AUTOMÁTICA",
   "folder.meta": "Faixas: {tracks} · {duration} · ordenadas por nome de arquivo",
   "folder.play": "Reproduzir pasta",
+  "folder.remove_library": "Remover da biblioteca",
   "folder.note": "Após a última faixa desta pasta, o reprodutor continua automaticamente para a próxima pasta. Metadados com caracteres cirílicos ou CJK não afetam a fila.",
   "folder.empty_title": "Nenhuma faixa nesta pasta",
   "folder.empty_hint": "Adicione música ou escolha outra pasta",
