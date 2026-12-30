@@ -241,6 +241,7 @@ pub struct ShoalApp {
     pub(crate) expanded_folders: HashSet<PathBuf>,
     last_session_save: Instant,
     rng_state: u64,
+    prepared_next: Option<playback::PreparedNext>,
 
     // Add-music modal
     pub(crate) add_modal_open: bool,
@@ -524,6 +525,7 @@ impl ShoalApp {
             expanded_folders,
             last_session_save: Instant::now(),
             rng_state: 0x9E37_79B9_7F4A_7C15,
+            prepared_next: None,
             add_modal_open: open_modal,
             add_path: String::new(),
             add_error: None,
@@ -930,6 +932,7 @@ impl ShoalApp {
 
     /// Remove a library root folder, its tracks and its folder-tree branch.
     pub(crate) fn remove_library_root(&mut self, root: &Path) {
+        self.cancel_prepared_next();
         let removed = self.library.remove_root(root);
         let removed_set: HashSet<u64> = removed.iter().copied().collect();
         for id in &removed {

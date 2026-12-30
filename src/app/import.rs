@@ -113,6 +113,7 @@ impl ShoalApp {
             .collect();
         let added = imported_ids.len();
 
+        self.cancel_prepared_next();
         if was_demo {
             self.engine = None;
             self.engine_error = None;
