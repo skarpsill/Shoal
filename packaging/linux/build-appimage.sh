@@ -14,8 +14,8 @@ ln -s usr/bin/shoal "$stage/AppRun"
 if [[ -z ${APPIMAGETOOL:-} ]]; then
     APPIMAGETOOL=$work/appimagetool
     APPIMAGE_RUNTIME=$work/runtime
-    curl -fsSL https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage -o "$APPIMAGETOOL"
-    curl -fsSL https://github.com/AppImage/type2-runtime/releases/download/continuous/runtime-x86_64 -o "$APPIMAGE_RUNTIME"
+    curl -fsSL --connect-timeout 10 --max-time 45 --retry 2 --retry-max-time 75 https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage -o "$APPIMAGETOOL"
+    curl -fsSL --connect-timeout 10 --max-time 45 --retry 2 --retry-max-time 75 https://github.com/AppImage/type2-runtime/releases/download/continuous/runtime-x86_64 -o "$APPIMAGE_RUNTIME"
     echo "e8c1169c4af66c3184d7ee110713d4be04befe671fa358e2c1591ee840553b03  $APPIMAGETOOL" | sha256sum -c -
     echo "617aa77314d57c8b8e4fae9c3f0b35af7b30d5529cb69e98f64f92510ed98a46  $APPIMAGE_RUNTIME" | sha256sum -c -
     chmod +x "$APPIMAGETOOL"
