@@ -24,5 +24,7 @@ if [[ -z ${APPIMAGETOOL:-} ]]; then
     chmod +x "$APPIMAGETOOL"
 fi
 out="target/packages/Shoal-$version-x86_64.AppImage"
-ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 "$APPIMAGETOOL" --runtime-file "${APPIMAGE_RUNTIME:?}" "$stage" "$out"
+# Validate metadata offline in CI (appstreamcli --no-net); appimagetool's
+# online URL check fails for a private repository.
+ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 "$APPIMAGETOOL" --no-appstream --runtime-file "${APPIMAGE_RUNTIME:?}" "$stage" "$out"
 "$out" --appimage-extract-and-run --help
