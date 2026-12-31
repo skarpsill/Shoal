@@ -84,6 +84,8 @@ pub struct Track {
     pub file_mtime_secs: u64,
     #[serde(default)]
     pub file_mtime_nanos: u32,
+    #[serde(default)]
+    pub file_identity: Option<(u64, u64, u64)>,
 }
 
 /// Cheap file identity for incremental scans (path + size + modification time).
@@ -92,6 +94,49 @@ pub struct FileStamp {
     pub size: u64,
     pub mtime_secs: u64,
     pub mtime_nanos: u32,
+}
+
+// A file number is scoped to its volume and can be reused after deletion.
+fn file_identity(_path: &Path, _meta: &fs::Metadata) -> Option<(u64, u64, u64)> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let meta = _meta;
+        let birth = meta
+            .created()
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map_or(0, |d| d.as_nanos() as u64);
+        (meta.ino() != 0).then_some((meta.dev(), meta.ino(), birth))
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawHandle;
+        use windows::Win32::{
+            Foundation::HANDLE,
+            Storage::FileSystem::{GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION},
+        };
+        let file = fs::File::open(_path).ok()?;
+        let mut info = BY_HANDLE_FILE_INFORMATION::default();
+        // SAFETY: file owns the handle throughout the call and info is writable.
+        unsafe { GetFileInformationByHandle(HANDLE(file.as_raw_handle()), &mut info) }.ok()?;
+        let index = (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow);
+        let birth = (u64::from(info.ftCreationTime.dwHighDateTime) << 32)
+            | u64::from(info.ftCreationTime.dwLowDateTime);
+        (index != 0).then_some((info.dwVolumeSerialNumber.into(), index, birth))
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        None
+    }
+}
+
+fn move_key(track: &Track) -> Option<(FileStamp, String, (u64, u64, u64))> {
+    Some((
+        track.file_stamp(),
+        track.format.to_ascii_uppercase(),
+        track.file_identity?,
+    ))
 }
 
 fn metadata_stamp(meta: &fs::Metadata) -> FileStamp {
@@ -373,6 +418,9 @@ pub struct Library {
     /// User-selected library root folders (canonical absolute paths).
     #[serde(default)]
     pub roots: Vec<PathBuf>,
+    /// An unmounted network folder can still exist as an empty local directory.
+    #[serde(default)]
+    pub remote_roots: BTreeSet<PathBuf>,
     /// Persisted hierarchy of folders/files below `roots` plus loose files.
     #[serde(default)]
     pub folder_tree: Vec<FolderNode>,
@@ -733,7 +781,7 @@ impl Library {
     }
 
     /// Apply an incremental scan result: update changed paths in place
-    /// (preserving ids and favourites), adopt moved files by size+mtime,
+    /// (preserving ids and favourites), match moves by filesystem identity, size and mtime,
     /// remove missing files only below roots that scanned completely, and
     /// leave tracks of temporarily unavailable roots untouched.
     pub fn apply_scan(&mut self, report: &mut ScanReport) -> ScanUpdate {
@@ -767,6 +815,15 @@ impl Library {
             }
             if let Some(&idx) = path_to_idx.get(&path) {
                 if let Some(existing) = self.tracks.get_mut(idx) {
+                    // Old snapshots predate file IDs. A metadata-only backfill
+                    // must not invalidate loudness, artwork or playlist membership.
+                    if existing.file_identity.is_none()
+                        && existing.file_stamp() == track.file_stamp()
+                    {
+                        existing.file_identity = track.file_identity;
+                        update.identities_added |= track.file_identity.is_some();
+                        continue;
+                    }
                     let id = existing.id;
                     let favorite = existing.favorite;
                     track.id = id;
@@ -785,8 +842,25 @@ impl Library {
         }
 
         // Missing tracks are candidates for removal only under complete scans.
-        let mut missing_by_key: HashMap<(FileStamp, String), Vec<u64>> = HashMap::new();
+        // Do not reuse an ID removed during this same scan, even with a stale counter.
+        if let Some(max_id) = self.tracks.iter().map(|t| t.id).max() {
+            self.next_id = self.next_id.max(max_id.saturating_add(1));
+        }
+        let mut missing_by_key: HashMap<_, Vec<u64>> = HashMap::new();
         let mut candidate_removed_ids: Vec<u64> = Vec::new();
+        if !self.remote_roots.is_empty() {
+            let mut observed = HashSet::new();
+            for path in &report.seen_paths {
+                for parent in path.ancestors() {
+                    if self.remote_roots.contains(parent) {
+                        observed.insert(parent);
+                    }
+                }
+            }
+            report.complete_roots.retain(|root| {
+                !self.remote_roots.contains(root) || observed.contains(root.as_path())
+            });
+        }
         if !report.complete_roots.is_empty() {
             for track in &self.tracks {
                 if track.is_demo {
@@ -816,13 +890,9 @@ impl Library {
                 if other_library_root {
                     continue;
                 }
-                let stamp = track.file_stamp();
                 candidate_removed_ids.push(track.id);
-                if stamp.size > 0 {
-                    missing_by_key
-                        .entry((stamp, track.format.to_ascii_uppercase()))
-                        .or_default()
-                        .push(track.id);
+                if let Some(key) = move_key(track) {
+                    missing_by_key.entry(key).or_default().push(track.id);
                 }
             }
         }
@@ -836,33 +906,35 @@ impl Library {
                 old_by_id.insert(track.id, track.clone());
             }
         }
+        let mut counts = HashMap::new();
+        for key in fresh.iter().filter_map(move_key) {
+            *counts.entry(key).or_insert(0usize) += 1;
+        }
         for mut track in fresh {
-            let key = (track.file_stamp(), track.format.to_ascii_uppercase());
-            let matched = missing_by_key.get_mut(&key).and_then(|ids| ids.pop());
-            if let Some(old_id) = matched {
-                if let Some(old) = old_by_id.get(&old_id) {
-                    track.id = old.id;
-                    track.favorite = old.favorite;
-                    track.loudness_lufs = old.loudness_lufs;
-                    track.peak_level = old.peak_level;
-                    track.color_seed = old.color_seed;
-                    if track.art.is_none() {
-                        track.art = old.art.clone();
-                    }
-                    if !moved_old_ids.insert(old_id) {
-                        // Already moved; treat the extra copy as a new track.
-                        track.id = 0;
-                        unmatched_fresh.push(track);
-                    } else {
-                        update.moved_ids.push(old_id);
-                        unmatched_fresh.push(track);
-                    }
-                } else {
-                    unmatched_fresh.push(track);
+            let old = move_key(&track).and_then(|key| {
+                if counts.get(&key) != Some(&1) {
+                    return None;
                 }
+                let [id] = missing_by_key.get(&key)?.as_slice() else {
+                    return None;
+                };
+                old_by_id.get(id)
+            });
+            if let Some(old) = old {
+                track.id = old.id;
+                track.favorite = old.favorite;
+                track.loudness_lufs = old.loudness_lufs;
+                track.peak_level = old.peak_level;
+                track.color_seed = old.color_seed;
+                if track.art.is_none() {
+                    track.art = old.art.clone();
+                }
+                moved_old_ids.insert(old.id);
+                update.moved_ids.push(old.id);
             } else {
-                unmatched_fresh.push(track);
+                track.id = 0;
             }
+            unmatched_fresh.push(track);
         }
         let removed_set: HashSet<u64> = candidate_removed_ids.iter().copied().collect();
         self.tracks.retain(|t| !removed_set.contains(&t.id));
@@ -872,11 +944,6 @@ impl Library {
             }
         }
 
-        if let Some(max_id) = self.tracks.iter().map(|t| t.id).max() {
-            if self.next_id <= max_id {
-                self.next_id = max_id.saturating_add(1);
-            }
-        }
         if self.next_id == 0 {
             self.next_id = 1;
         }
@@ -1233,7 +1300,10 @@ impl Library {
         } else {
             path_key(path)
         };
-        if self.roots.iter().any(|r| path_key(r) == root) {
+        if remote {
+            self.remote_roots.insert(root.clone());
+        }
+        if self.roots.iter().any(|r| r == &root) {
             return false;
         }
         self.roots.push(root);
@@ -1252,22 +1322,11 @@ impl Library {
     /// Remove a library root together with its tracks (and playlist entries)
     /// that are not covered by another remaining root. Returns removed track ids.
     pub fn remove_root(&mut self, root: &Path) -> Vec<u64> {
-        let remote = is_remote_or_fuse_path(root);
-        let key = if remote {
-            root.to_path_buf()
-        } else {
-            path_key(root)
-        };
-        let Some(pos) = self.roots.iter().position(|r| {
-            if remote {
-                r == root
-            } else {
-                path_key(r) == key
-            }
-        }) else {
+        let Some(pos) = self.roots.iter().position(|r| r == root) else {
             return Vec::new();
         };
         let removed_root = self.roots.remove(pos);
+        self.remote_roots.remove(&removed_root);
         self.invalidate_caches();
         let remaining = self.roots.clone();
         let mut removed_ids = Vec::new();
@@ -1535,6 +1594,12 @@ pub struct ScanReport {
 }
 
 impl ScanReport {
+    pub(crate) fn has_scan_result(&self) -> bool {
+        !self.cancelled
+            && (!self.tracks.is_empty()
+                || self.unchanged_files > 0
+                || !self.complete_roots.is_empty())
+    }
     pub fn merge(&mut self, other: ScanReport) {
         self.tracks.extend(other.tracks);
         self.scanned_files += other.scanned_files;
@@ -1645,6 +1710,12 @@ fn is_windows_remote_drive(path: &Path) -> bool {
 }
 
 pub(crate) fn is_remote_or_fuse_path(path: &Path) -> bool {
+    #[cfg(windows)]
+    if let Some(std::path::Component::Prefix(prefix)) = path.components().next() {
+        if let std::path::Prefix::VerbatimDisk(letter) = prefix.kind() {
+            return is_windows_remote_drive(Path::new(&format!("{}:\\", char::from(letter))));
+        }
+    }
     let text = path.to_string_lossy();
     let lower = text.to_ascii_lowercase();
     const NETWORK_SCHEMES: &[&str] = &[
@@ -1743,6 +1814,7 @@ fn scan_worker_count(file_count: usize) -> usize {
 
 #[derive(Clone, Debug, Default)]
 pub struct ScanUpdate {
+    pub identities_added: bool,
     pub added_ids: Vec<u64>,
     pub updated_ids: Vec<u64>,
     pub moved_ids: Vec<u64>,
@@ -2255,7 +2327,7 @@ pub fn scan_paths_incremental(
             report.cancelled = true;
         }
         if plan.is_dir {
-            if plan.complete && !report.cancelled {
+            if plan.complete && !report.cancelled && (!plan.remote || root_has_files) {
                 report.complete_roots.push(plan.root);
             } else {
                 report.incomplete_roots.push(plan.root);
@@ -2343,6 +2415,7 @@ fn demo_track(
         file_size: 0,
         file_mtime_secs: 0,
         file_mtime_nanos: 0,
+        file_identity: None,
     }
 }
 
@@ -2380,16 +2453,11 @@ fn path_key(path: &Path) -> PathBuf {
 }
 
 fn path_under_root(path: &Path, root: &Path) -> bool {
-    path.starts_with(root) || path_key(path).starts_with(path_key(root))
+    path.starts_with(root)
 }
 
 fn relative_under_root(path: &Path, root: &Path) -> Option<PathBuf> {
-    if let Ok(rel) = path.strip_prefix(root) {
-        return Some(rel.to_path_buf());
-    }
-    let path_c = path_key(path);
-    let root_c = path_key(root);
-    path_c.strip_prefix(&root_c).ok().map(Path::to_path_buf)
+    path.strip_prefix(root).ok().map(Path::to_path_buf)
 }
 
 fn folder_display_name(path: &Path) -> String {
@@ -2634,6 +2702,8 @@ fn collect_files(
         if file_type.is_dir() {
             if depth < MAX_SCAN_DEPTH {
                 subdirs.push(entry.path());
+            } else {
+                complete = false;
             }
         } else if file_type.is_file() {
             *files_seen += 1;
@@ -2695,8 +2765,8 @@ fn scan_file(path: &Path, known: &HashMap<PathBuf, FileStamp>) -> FileScan {
     if ext == "dsf" || ext == "dff" {
         result.dsd = true;
     }
-    let stamp = match fs::metadata(path) {
-        Ok(meta) => metadata_stamp(&meta),
+    let (stamp, metadata) = match fs::metadata(path) {
+        Ok(meta) => (metadata_stamp(&meta), meta),
         Err(_) => {
             result.skipped = true;
             return result;
@@ -2709,7 +2779,10 @@ fn scan_file(path: &Path, known: &HashMap<PathBuf, FileStamp>) -> FileScan {
         }
     }
     match read_track_with_stamp(path, &ext, stamp) {
-        Some(track) => result.track = Some(track),
+        Some(mut track) => {
+            track.file_identity = file_identity(path, &metadata);
+            result.track = Some(track)
+        }
         None => result.skipped = true,
     }
     result
@@ -2895,6 +2968,7 @@ fn read_track_with_stamp(path: &Path, ext: &str, stamp: FileStamp) -> Option<Tra
         file_size: stamp.size,
         file_mtime_secs: stamp.mtime_secs,
         file_mtime_nanos: stamp.mtime_nanos,
+        file_identity: None,
     })
 }
 
@@ -2973,6 +3047,7 @@ mod tests {
             file_size: 0,
             file_mtime_secs: 0,
             file_mtime_nanos: 0,
+            file_identity: None,
         }
     }
 
@@ -3985,5 +4060,87 @@ mod tests {
         assert!(library.roots.is_empty());
         assert!(a.is_file(), "library removal must not delete files");
         assert!(b.is_file(), "library removal must not delete files");
+    }
+
+    #[test]
+    fn empty_scan_prunes_last_file_but_unavailable_scan_does_not() {
+        let temp = TempDirGuard::new("last_wav");
+        let root = fs::canonicalize(temp.path()).unwrap();
+        let wav = root.join("only.wav");
+        write_silent_wav(&wav, 44100, 2, 16, 441);
+        let mut l = Library::default();
+        l.add_root(&root);
+        let id = l
+            .apply_scan(&mut scan_path_incremental(&root, &HashMap::new(), None))
+            .added_ids[0];
+        fs::remove_file(wav).unwrap();
+        assert!(
+            !scan_path_incremental(&root.join("offline"), &known_map(&l), None).has_scan_result()
+        );
+        let mut report = scan_path_incremental(&root, &known_map(&l), None);
+        assert!(report.has_scan_result());
+        assert_eq!(l.apply_scan(&mut report).removed_ids, vec![id]);
+        assert!(l.tracks.is_empty());
+    }
+
+    #[test]
+    fn move_requires_unique_filesystem_identity() {
+        for (identity, copies) in [(None, 1), (Some((1, 2, 3)), 1), (Some((1, 1, 1)), 2)] {
+            let mut l = Library::default();
+            let mut old = make_track(Some("music/old.wav"), false);
+            old.id = 9;
+            old.file_size = 42;
+            old.favorite = true;
+            old.file_identity = Some((1, 1, 1));
+            l.tracks.push(old);
+            let mut report = ScanReport::default();
+            report.complete_roots.push("music".into());
+            for i in 0..copies {
+                let mut new = make_track(Some(&format!("music/new{i}.wav")), false);
+                new.file_size = 42;
+                new.file_identity = identity;
+                report.tracks.push(new);
+            }
+            let update = l.apply_scan(&mut report);
+            assert!(update.moved_ids.is_empty());
+            assert_eq!(update.removed_ids, vec![9]);
+            assert!(l.tracks.iter().all(|t| !t.favorite && t.id != 9));
+        }
+    }
+
+    #[test]
+    fn depth_limit_prevents_pruning_unvisited_files() {
+        let temp = TempDirGuard::new("depth");
+        let mut path = temp.path().to_path_buf();
+        for _ in 0..=MAX_SCAN_DEPTH {
+            path.push("d");
+        }
+        fs::create_dir_all(path).unwrap();
+        let report = scan_path_incremental(temp.path(), &HashMap::new(), None);
+        assert!(report.complete_roots.is_empty());
+        assert_eq!(report.incomplete_roots.len(), 1);
+    }
+
+    #[test]
+    fn backfill_preserves_analysis_and_empty_mount_preserves_library() {
+        let mut l = Library::default();
+        let mut track = make_track(Some("music/a.wav"), false);
+        track.id = 1;
+        track.loudness_lufs = Some(-15.);
+        track.favorite = true;
+        l.tracks.push(track.clone());
+        track.file_identity = Some((1, 10, 20));
+        let mut r = ScanReport::default();
+        r.tracks.push(track);
+        let u = l.apply_scan(&mut r);
+        assert!(u.identities_added && u.updated_ids.is_empty());
+        l.remote_roots.insert("music".into());
+        let mut empty = ScanReport::default();
+        empty.complete_roots.push("music".into());
+        assert!(l.apply_scan(&mut empty).removed_ids.is_empty());
+        let t = l.track(1).unwrap();
+        assert!(t.favorite);
+        assert_eq!(t.loudness_lufs, Some(-15.));
+        assert_eq!(t.file_identity, Some((1, 10, 20)));
     }
 }

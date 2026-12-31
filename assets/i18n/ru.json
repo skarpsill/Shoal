@@ -536,5 +536,21 @@
   "scanner.no": "нет",
   "scanner.devices_count": "Устройств: {count}",
   "scanner.updated_secs": "обновлено {secs} с назад",
-  "scanner.no_path_report": "Нет данных сканирования для этого пути (отчёт есть только для другого пути); нажмите «Сканировать»"
+  "scanner.no_path_report": "Нет данных сканирования для этого пути (отчёт есть только для другого пути); нажмите «Сканировать»",
+  "audio.waiting_for_reads": "Дождитесь завершения чтения файлов",
+  "scanner.busy": "Устройство занято или недоступно",
+  "scanner.open_failed": "Не удалось открыть выход PCM",
+  "scanner.quirk": "SPECIAL + DSD raw. Ядру нужен quirk для подтверждения native DSD",
+  "scanner.nonstandard": "Нестандартный формат ALSA DSD",
+  "scanner.dop_candidate": "Возможен DoP через 24-битный PCM на частоте DSD/16. Проверьте на ЦАП",
+  "scanner.mixer_hidden": "Микшер скрывает возможности устройства",
+  "scanner.mixer_dsd": "Через микшер поддержка native DSD и DoP не подтверждена",
+  "scanner.no_dop": "Микшер не поддерживает DoP",
+  "scanner.no_formats": "Не удалось подтвердить форматы и частоты",
+  "scanner.asio_driver": "Поддержка native DSD и разрядность зависят от драйвера ASIO",
+  "scanner.wasapi": "WASAPI не поддерживает native DSD. Требуется ASIO или драйвер производителя",
+  "scanner.no_asio": "WASAPI не поддерживает native DSD. ASIO не включён в сборку",
+  "scanner.coreaudio": "CoreAudio не поддерживает native DSD. Используйте DoP",
+  "scanner.denied": "Монопольный режим запрещён",
+  "scanner.failed": "Не удалось проверить аудиоустройства"
 }

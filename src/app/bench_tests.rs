@@ -97,6 +97,7 @@ fn synth_track(i: usize, root: &Path) -> Track {
         file_size: 0,
         file_mtime_secs: 0,
         file_mtime_nanos: 0,
+        file_identity: None,
     }
 }
 

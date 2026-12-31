@@ -329,17 +329,13 @@ pub(crate) fn scan_output_interfaces() -> Vec<AudioInterfaceReport> {
         let pcm = build_pcm(formats, rates, channels);
         let mut warnings = Vec::new();
         if !read_any || !pcm.has_data() {
-            warnings.push(
-                "CoreAudio: не удалось прочитать физические форматы потока (AvailablePhysicalFormats)"
-                    .to_string(),
-            );
+            warnings.push(crate::i18n::t("scanner.no_formats").to_string());
         }
         let dop_rates = coreaudio_dop_rates_from_pcm(&pcm);
-        let mut note = "CoreAudio не предоставляет native DSD; используйте DoP".to_string();
+        let mut note = crate::i18n::t("scanner.coreaudio").to_string();
         if !dop_rates.is_empty() {
-            note.push_str(
-                "; DoP: кандидат по 24-bit PCM и частоте DSD/16, поддержку ЦАП проверить на устройстве",
-            );
+            note.push_str(". ");
+            note.push_str(crate::i18n::t("scanner.dop_candidate"));
         }
         let confidence = if read_any && pcm.has_data() {
             ProbeConfidence::Exact
@@ -374,10 +370,7 @@ pub(crate) fn scan_output_interfaces() -> Vec<AudioInterfaceReport> {
             dsd: DsdCapabilities {
                 native: Vec::new(),
                 dop_rates: Vec::new(),
-                note: Some(
-                    "CoreAudio shared: маршрут через микшер, физические возможности скрыты; DoP недоступен через микшер"
-                        .to_string(),
-                ),
+                note: Some(crate::i18n::t("scanner.no_dop").to_string()),
             },
             warnings: Vec::new(),
             scanned_at: now,

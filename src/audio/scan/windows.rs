@@ -221,7 +221,11 @@ unsafe fn probe_shared(client: &IAudioClient) -> Result<PcmCapabilities, String>
     // copy and free exactly once.
     let ptr = unsafe { client.GetMixFormat() }.map_err(|e| format!("GetMixFormat: {e}"))?;
     if ptr.is_null() {
-        return Err("GetMixFormat вернул пустой указатель".to_string());
+        return Err(format!(
+            "GetMixFormat (NULL) — {}",
+            crate::i18n::t("scanner.no_formats")
+        )
+        .to_string());
     }
     let out = unsafe {
         let base = *ptr;
@@ -272,15 +276,21 @@ unsafe fn probe_exclusive(client: &IAudioClient) -> ExclusiveProbe {
                 rates.insert(*rate);
             } else if hr == AUDCLNT_E_EXCLUSIVE_MODE_NOT_ALLOWED {
                 warnings.push(
-                    "WASAPI exclusive запрещён (AUDCLNT_E_EXCLUSIVE_MODE_NOT_ALLOWED): физические форматы недоступны"
-                        .to_string(),
+                    format!(
+                        "AUDCLNT_E_EXCLUSIVE_MODE_NOT_ALLOWED — {}",
+                        crate::i18n::t("scanner.denied")
+                    )
+                    .to_string(),
                 );
                 blocked = true;
                 break 'outer;
             } else if hr == AUDCLNT_E_DEVICE_IN_USE {
                 warnings.push(
-                    "WASAPI exclusive: устройство занято другим приложением (AUDCLNT_E_DEVICE_IN_USE)"
-                        .to_string(),
+                    format!(
+                        "AUDCLNT_E_DEVICE_IN_USE — {}",
+                        crate::i18n::t("scanner.busy")
+                    )
+                    .to_string(),
                 );
                 blocked = true;
                 break 'outer;
@@ -317,9 +327,7 @@ unsafe fn probe_exclusive(client: &IAudioClient) -> ExclusiveProbe {
         ProbeConfidence::DriverReported
     };
     if formats.is_empty() && !blocked {
-        warnings.push(
-            "WASAPI exclusive: ни один из тестовых форматов/частот не подтверждён".to_string(),
-        );
+        warnings.push(crate::i18n::t("scanner.no_formats").to_string());
     }
     ExclusiveProbe {
         pcm: PcmCapabilities {
@@ -362,10 +370,7 @@ fn asio_reports(now: Instant) -> Vec<AudioInterfaceReport> {
                 dsd: DsdCapabilities {
                     native: Vec::new(),
                     dop_rates: Vec::new(),
-                    note: Some(
-                        "ASIO: универсального списка форматов нет; native DSD/битность не заявляются без данных драйвера"
-                            .to_string(),
-                    ),
+                    note: Some(crate::i18n::t("scanner.asio_driver").to_string()),
                 },
                 warnings: Vec::new(),
                 scanned_at: now,
@@ -446,7 +451,7 @@ pub(crate) fn scan_output_interfaces() -> Vec<AudioInterfaceReport> {
                 // SAFETY: client is live; shared probe only reads the mix format.
                 unsafe { probe_shared(client) }
             }
-            None => Err("не удалось активировать IAudioClient: endpoint недоступен".to_string()),
+            None => Err(format!("IAudioClient — {}", crate::i18n::t("scanner.busy")).to_string()),
         };
         let shared = match shared {
             Ok(pcm) => pcm,
@@ -487,10 +492,11 @@ pub(crate) fn scan_output_interfaces() -> Vec<AudioInterfaceReport> {
             }
         };
 
-        let mut shared_warnings =
-            vec!["WASAPI shared: маршрут через микшер, физические возможности скрыты".to_string()];
+        let mut shared_warnings = vec![crate::i18n::t("scanner.mixer_hidden").to_string()];
         if shared.max_rate == 0 {
-            shared_warnings.push("GetMixFormat не сообщил частоту/формат".to_string());
+            shared_warnings.push(
+                format!("GetMixFormat — {}", crate::i18n::t("scanner.no_formats")).to_string(),
+            );
         }
         out.push(AudioInterfaceReport {
             handle: handle.clone(),
@@ -504,8 +510,9 @@ pub(crate) fn scan_output_interfaces() -> Vec<AudioInterfaceReport> {
                 native: Vec::new(),
                 dop_rates: Vec::new(),
                 note: Some(format!(
-                    "{}; WASAPI shared: DoP недоступен через микшер",
-                    dsd_note_windows(has_asio)
+                    "{}. {}",
+                    dsd_note_windows(has_asio),
+                    crate::i18n::t("scanner.no_dop")
                 )),
             },
             warnings: shared_warnings,
@@ -520,22 +527,20 @@ pub(crate) fn scan_output_interfaces() -> Vec<AudioInterfaceReport> {
             None => ExclusiveProbe {
                 pcm: PcmCapabilities::default(),
                 confidence: ProbeConfidence::Unavailable,
-                warnings: vec!["IAudioClient недоступен".to_string()],
+                warnings: vec![
+                    format!("IAudioClient — {}", crate::i18n::t("scanner.busy")).to_string()
+                ],
             },
         };
         let mut warnings = exclusive.warnings;
         if !has_asio {
-            warnings.push(
-                "ASIO не включён в сборку: native DSD через ASIO/вендорский драйвер недоступен"
-                    .to_string(),
-            );
+            warnings.push(crate::i18n::t("scanner.no_asio").to_string());
         }
         let dop_rates = super::parse::dop_rates_from_pcm(&exclusive.pcm);
         let mut note = dsd_note_windows(has_asio);
         if !dop_rates.is_empty() {
-            note.push_str(
-                "; WASAPI exclusive DoP: кандидат по 24-bit PCM и частоте DSD/16, поддержку ЦАП проверить на устройстве",
-            );
+            note.push_str(". ");
+            note.push_str(crate::i18n::t("scanner.dop_candidate"));
         }
         out.push(AudioInterfaceReport {
             handle,

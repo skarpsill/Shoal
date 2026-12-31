@@ -123,24 +123,24 @@ pub(crate) fn fallback_scan_output_interfaces() -> Vec<AudioInterfaceReport> {
         };
         let (native_note, dop_note) = if device.path == OutputPath::Asio {
             (
-                Some("ASIO: native DSD не подтверждён драйвером".to_string()),
-                Some("DoP: проверяется драйвером".to_string()),
+                Some(crate::i18n::t("scanner.asio_driver").to_string()),
+                Some(crate::i18n::t("scanner.dop_candidate").to_string()),
             )
         } else if device.path == OutputPath::WasapiShared
             || device.path == OutputPath::WasapiExclusive
         {
             (
-                Some("WASAPI не предоставляет native DSD; проверяется только через ASIO/вендорский драйвер".to_string()),
+                Some(crate::i18n::t("scanner.wasapi").to_string()),
                 if device.path == OutputPath::WasapiExclusive {
-                    Some("WASAPI exclusive: DoP — кандидат по 24-bit PCM и частоте DSD/16, проверить на ЦАП".to_string())
+                    Some(crate::i18n::t("scanner.dop_candidate").to_string())
                 } else {
-                    Some("WASAPI shared: DoP недоступен через микшер".to_string())
+                    Some(crate::i18n::t("scanner.no_dop").to_string())
                 },
             )
         } else {
             (
-                Some("CoreAudio не предоставляет native DSD; используйте DoP".to_string()),
-                Some("DoP: 24-bit PCM на частоте DSD/16, проверить на ЦАП".to_string()),
+                Some(crate::i18n::t("scanner.coreaudio").to_string()),
+                Some(crate::i18n::t("scanner.dop_candidate").to_string()),
             )
         };
         out.push(AudioInterfaceReport {

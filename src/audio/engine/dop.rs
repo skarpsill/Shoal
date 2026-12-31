@@ -95,22 +95,24 @@ pub(crate) struct DopWorker {
 }
 
 impl DopWorker {
-    fn stop(&mut self) {
-        if let Some(thread) = self.thread.take() {
-            let mut commands = self
-                .commands
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            commands.stop = true;
-            drop(commands);
-            let _ = thread.join();
-        }
+    pub(super) fn request_stop(&mut self) -> Option<JoinHandle<()>> {
+        let thread = self.thread.take()?;
+        let mut commands = self
+            .commands
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        commands.stop = true;
+        drop(commands);
+        thread.thread().unpark();
+        Some(thread)
     }
 }
 
 impl Drop for DopWorker {
     fn drop(&mut self) {
-        self.stop();
+        if let Some(thread) = self.request_stop() {
+            let _ = thread.join();
+        }
     }
 }
 
@@ -446,14 +448,7 @@ pub(super) fn renderer<T: DopSample>(shared: Arc<DopShared>) -> impl FnMut(&mut 
             played_frames = shared.frames.load(Ordering::Relaxed);
             current_track_seq = None;
         }
-        loop {
-            match consumer.peek() {
-                Ok(frame) if frame.generation != generation => {
-                    let _ = consumer.pop();
-                }
-                _ => break,
-            }
-        }
+        super::discard_stale(&mut consumer, generation, |frame| frame.generation);
 
         let playing = shared.playing.load(Ordering::Relaxed);
         let muted = shared.muted.load(Ordering::Relaxed);
@@ -945,6 +940,7 @@ mod tests {
             file_size: 0,
             file_mtime_secs: 0,
             file_mtime_nanos: 0,
+            file_identity: None,
         }
     }
 

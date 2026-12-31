@@ -760,8 +760,10 @@ impl ShoalApp {
         self.engine_prepared_next = None;
         self.gapless_prepare_failed_for = None;
         self.md5_warn_id = None;
+        let gain = self.current_leveling_gain();
         if let Some(engine) = &mut self.engine {
             engine.set_duration(track.duration);
+            engine.set_leveling_gain_db(gain);
         }
         self.persist_session();
     }
@@ -1105,6 +1107,7 @@ mod tests {
             file_size: 0,
             file_mtime_secs: 0,
             file_mtime_nanos: 0,
+            file_identity: None,
         }
     }
 

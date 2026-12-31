@@ -119,17 +119,16 @@ pub(super) struct RenderedFrame {
     data: FrameData,
 }
 
-fn ring_capacity(_sample_rate: u32, buffer_mb: u32) -> usize {
-    let bytes = (buffer_mb.max(1) as usize).saturating_mul(1024 * 1024);
-    let frames = bytes.div_ceil(std::mem::size_of::<RenderedFrame>());
-    frames.max(RING_CHUNK_FRAMES * 4)
+// Only keep about 80 ms of already processed audio. The decoder owns
+// the user-configured read-ahead budget before EQ and preamp.
+fn ring_capacity(sample_rate: u32) -> usize {
+    (sample_rate as usize * 80 / 1000)
+        .max(RING_CHUNK_FRAMES * 4)
+        .next_multiple_of(RING_CHUNK_FRAMES)
 }
 
-pub(super) fn new_ring(
-    sample_rate: u32,
-    buffer_mb: u32,
-) -> (Producer<RenderedFrame>, Consumer<RenderedFrame>) {
-    RingBuffer::new(ring_capacity(sample_rate, buffer_mb))
+pub(super) fn new_ring(sample_rate: u32) -> (Producer<RenderedFrame>, Consumer<RenderedFrame>) {
+    RingBuffer::new(ring_capacity(sample_rate))
 }
 
 pub(super) struct PrepareNext {
@@ -155,22 +154,24 @@ pub(crate) struct PcmWorker {
 }
 
 impl PcmWorker {
-    fn stop(&mut self) {
-        if let Some(thread) = self.thread.take() {
-            let mut commands = self
-                .commands
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            commands.stop = true;
-            drop(commands);
-            let _ = thread.join();
-        }
+    pub(super) fn request_stop(&mut self) -> Option<JoinHandle<()>> {
+        let thread = self.thread.take()?;
+        let mut commands = self
+            .commands
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        commands.stop = true;
+        drop(commands);
+        thread.thread().unpark();
+        Some(thread)
     }
 }
 
 impl Drop for PcmWorker {
     fn drop(&mut self) {
-        self.stop();
+        if let Some(thread) = self.request_stop() {
+            let _ = thread.join();
+        }
     }
 }
 
@@ -388,7 +389,6 @@ impl EngineShared {
             .commands
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        self.generation.fetch_add(1, Ordering::AcqRel);
         self.anchor_secs.store(target.to_bits(), Ordering::Release);
         self.position.store(target.to_bits(), Ordering::Relaxed);
         self.finished.store(false, Ordering::Relaxed);
@@ -398,6 +398,7 @@ impl EngineShared {
         commands.prepare_next = None;
         commands.cancel_next = true;
         commands.seek = Some(target);
+        self.generation.fetch_add(1, Ordering::AcqRel);
     }
 
     pub(super) fn prepare_next(
@@ -622,7 +623,17 @@ pub(super) fn spawn_worker(
                         continue;
                     }
                     if producer.slots() < RING_CHUNK_FRAMES {
-                        thread::park_timeout(RING_POLL);
+                        let started = Instant::now();
+                        let advanced = player.read_ahead_block();
+                        if let Some(err) = player.decode_error() {
+                            shared.record_decoder_error(err);
+                            break;
+                        }
+                        if advanced {
+                            shared.decode_timing.record(elapsed_ns(started));
+                        } else {
+                            thread::park_timeout(RING_POLL);
+                        }
                         continue;
                     }
                     let exact = exact_output_bits.is_some_and(|bits| {
@@ -900,14 +911,7 @@ pub(super) fn renderer<T: SizedSample + FromSample<f64> + FromSample<i32>>(
             started = false;
             stage.reset_after_seek();
         }
-        loop {
-            match consumer.peek() {
-                Ok(frame) if frame.generation != generation => {
-                    let _ = consumer.pop();
-                }
-                _ => break,
-            }
-        }
+        super::discard_stale(&mut consumer, generation, |frame| frame.generation);
 
         stage.reset_block();
         let mut written = 0usize;
@@ -1160,7 +1164,7 @@ mod tests {
     {
         player.defer_output_gain();
         let commands = Arc::new(Mutex::new(RenderCommands::default()));
-        let (producer, consumer) = RingBuffer::new(ring_capacity(rate, 1));
+        let (producer, consumer) = RingBuffer::new(ring_capacity(rate));
         let position = player.position();
         let md5 = md5_code(player.md5_status());
         let shared = Arc::new(EngineShared::new(
@@ -1324,45 +1328,45 @@ mod tests {
 
     #[test]
     fn settings_update_applies_with_full_ring() {
-        let mut rig = make_rig::<f32>(
-            SourcePlayer::new(
+        for mb in [50, 100, 500] {
+            let mut settings = AudioSettings::default();
+            settings.readahead_mb = mb;
+            let player = SourcePlayer::with_audio(
                 Box::new(ConstantSource::new(0.25, 0.5)),
                 48000,
-                EqSettings::default(),
+                &settings,
                 0.,
-            ),
-            48000,
-            None,
-            None,
-            false,
-        );
-        std::thread::sleep(Duration::from_millis(50));
-        let mut settings = AudioSettings::default();
-        settings.volume.level_db = 0.0;
-        settings.volume.startup_db = 0.0;
-        settings.volume.muted = false;
-        settings.preamp_db = 6.0;
-        settings.auto_headroom = false;
-        rig.shared.update_audio_settings(&settings);
-        rig.shared.playing.store(true, Ordering::Relaxed);
-        let preamp = 10f64.powf(6.0 / 20.0);
-        let expected_l = (0.25 * preamp) as f32;
-        let expected_r = (0.5 * preamp) as f32;
-        let deadline = Instant::now() + Duration::from_secs(2);
-        let mut buf = vec![0.0f32; 128 * 2];
-        loop {
-            (rig.render)(&mut buf);
-            if buf
-                .chunks_exact(2)
-                .any(|p| (p[0] - expected_l).abs() < 1e-3 && (p[1] - expected_r).abs() < 1e-3)
-            {
-                break;
+            );
+            let mut rig = make_rig::<f32>(player, 48000, None, None, false);
+            std::thread::sleep(Duration::from_millis(50));
+            settings.volume.level_db = 0.0;
+            settings.volume.startup_db = 0.0;
+            settings.volume.muted = false;
+            settings.preamp_db = 6.0;
+            settings.auto_headroom = false;
+            rig.shared.update_audio_settings(&settings);
+            rig.shared.playing.store(true, Ordering::Relaxed);
+            let preamp = 10f64.powf(6.0 / 20.0);
+            let expected_l = (0.25 * preamp) as f32;
+            let expected_r = (0.5 * preamp) as f32;
+            let deadline = Instant::now() + Duration::from_secs(2);
+            let mut buf = vec![0.0f32; 128 * 2];
+            let mut old_frames = 0;
+            loop {
+                (rig.render)(&mut buf);
+                if buf
+                    .chunks_exact(2)
+                    .any(|p| (p[0] - expected_l).abs() < 1e-3 && (p[1] - expected_r).abs() < 1e-3)
+                {
+                    break;
+                }
+                old_frames += buf.chunks_exact(2).filter(|f| f[0] != 0.0).count();
+                assert!(old_frames <= 4800, "preamp delayed by {old_frames} frames");
+                assert!(Instant::now() < deadline, "EQ preamp update never applied");
+                std::thread::sleep(Duration::from_millis(1));
             }
-            assert!(Instant::now() < deadline, "EQ preamp update never applied");
-            std::thread::sleep(Duration::from_millis(1));
         }
     }
-
     #[test]
     fn callback_applies_clip_protection_and_peak_meter() {
         let mut settings = AudioSettings::default();
@@ -1461,7 +1465,7 @@ mod tests {
                 0.,
             );
             let commands = Arc::new(Mutex::new(RenderCommands::default()));
-            let (producer, consumer) = new_ring(48000, 1);
+            let (producer, consumer) = new_ring(48000);
             let shared = Arc::new(EngineShared::new(
                 0.,
                 0,
@@ -1507,6 +1511,7 @@ mod tests {
             file_size: 0,
             file_mtime_secs: 0,
             file_mtime_nanos: 0,
+            file_identity: None,
         }
     }
 
@@ -1775,6 +1780,7 @@ mod tests {
                     file_size: 0,
                     file_mtime_secs: 0,
                     file_mtime_nanos: 0,
+                    file_identity: None,
                 })
                 .collect();
             let mut library = Library {
@@ -1828,14 +1834,9 @@ mod tests {
         assert!(stats.callbacks >= 100);
     }
     #[test]
-    fn ring_capacity_scales_with_configured_megabytes() {
-        let small = ring_capacity(48_000, 50);
-        let large = ring_capacity(48_000, 500);
-        let frame = std::mem::size_of::<RenderedFrame>();
-        assert!(large > small);
-        assert!(small * frame >= 50 * 1024 * 1024);
-        assert!(small * frame < 50 * 1024 * 1024 + frame);
-        assert!(large * frame <= 500 * 1024 * 1024 + frame);
-        assert!(large * frame > 499 * 1024 * 1024);
+    fn rendered_queue_is_bounded_in_time() {
+        for rate in [44100, 48000, 96000, 192000, 352800] {
+            assert!(ring_capacity(rate) <= rate as usize / 10);
+        }
     }
 }

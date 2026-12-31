@@ -4361,12 +4361,16 @@ fn flac_corrupt_frame_is_error_not_panic() {
     );
     let _ = std::fs::remove_file(&broken);
 
-    let truncated = write_temp_file("flac_truncated", "flac", &bytes[..bytes.len() / 2]);
-    let mut src = FlacRawSource::open(&truncated).expect("metadata still present");
-    let mut out = Vec::new();
-    src.read(&mut out, 10_000);
-    assert!(out.iter().all(|v| v.is_finite()));
-    let _ = std::fs::remove_file(&truncated);
+    // Test both a partial frame and a clean boundary with missing audio.
+    for end in [bytes.len() / 2, info.audio_offset as usize] {
+        let truncated = write_temp_file("flac_truncated", "flac", &bytes[..end]);
+        let mut src = FlacRawSource::open(&truncated).expect("metadata still present");
+        let mut out = Vec::new();
+        src.read(&mut out, 10_000);
+        assert!(out.iter().all(|v| v.is_finite()));
+        assert!(src.decode_error().is_some());
+        let _ = std::fs::remove_file(&truncated);
+    }
 }
 
 #[test]

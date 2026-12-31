@@ -536,5 +536,21 @@
   "scanner.no": "none",
   "scanner.devices_count": "Devices: {count}",
   "scanner.updated_secs": "updated {secs} s ago",
-  "scanner.no_path_report": "No scan data for this route (a report exists for another route); press “Scan”"
+  "scanner.no_path_report": "No scan data for this route (a report exists for another route); press “Scan”",
+  "audio.waiting_for_reads": "بانتظار انتهاء قراءة الملفات",
+  "scanner.busy": "الجهاز مشغول أو غير متاح",
+  "scanner.open_failed": "تعذر فتح مخرج PCM",
+  "scanner.quirk": "SPECIAL + DSD raw. يلزم تعديل للنواة (quirk) لتأكيد دعم DSD الأصلي",
+  "scanner.nonstandard": "صيغة ALSA DSD غير قياسية",
+  "scanner.dop_candidate": "قد يعمل DoP عبر PCM بدقة 24 بت عند DSD/16. تحقق من المحول",
+  "scanner.mixer_hidden": "يخفي المازج قدرات الجهاز",
+  "scanner.mixer_dsd": "لم يتأكد دعم DSD الأصلي وDoP عبر المازج",
+  "scanner.no_dop": "المازج لا يدعم DoP",
+  "scanner.no_formats": "تعذر التحقق من الصيغ والمعدلات",
+  "scanner.asio_driver": "يعتمد دعم DSD الأصلي وعمق البت على برنامج تشغيل ASIO",
+  "scanner.wasapi": "لا يدعم WASAPI تشغيل DSD الأصلي. استخدم ASIO أو برنامج الشركة المصنعة",
+  "scanner.no_asio": "لا يدعم WASAPI تشغيل DSD الأصلي. تم تعطيل ASIO في هذا الإصدار",
+  "scanner.coreaudio": "لا يدعم CoreAudio تشغيل DSD الأصلي. استخدم DoP",
+  "scanner.denied": "تم رفض الوضع الحصري",
+  "scanner.failed": "فشل فحص أجهزة الصوت"
 }

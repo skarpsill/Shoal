@@ -135,12 +135,13 @@ pub(crate) fn parse_stream0_dsd(text: &str) -> DsdCapabilities {
                 }
             }
         } else if fmt == "SPECIAL" && has_raw {
-            note.get_or_insert_with(|| {
-                "SPECIAL + DSD raw: ядру не хватает quirk, native DSD не подтверждён".to_string()
-            });
+            note.get_or_insert_with(|| crate::i18n::t("scanner.quirk").to_string());
         } else if has_raw && !is_native {
             note.get_or_insert_with(|| {
-                format!("{fmt} + DSD raw: формат не является стандартным ALSA DSD_U32")
+                format!(
+                    "{fmt} + DSD raw — {}",
+                    crate::i18n::t("scanner.nonstandard")
+                )
             });
         }
     }
@@ -168,9 +169,9 @@ fn probe_pcm(pcm_id: &str) -> ProbeResult {
         Err(err) => {
             let busy = err.errno() == 16 || err.errno() == 11;
             let message = if busy {
-                format!("устройство занято или недоступно: {err}")
+                format!("{} — {err}", crate::i18n::t("scanner.busy"))
             } else {
-                format!("не удалось открыть playback PCM: {err}")
+                format!("{} — {err}", crate::i18n::t("scanner.open_failed"))
             };
             return ProbeResult {
                 pcm: PcmCapabilities::default(),
@@ -285,6 +286,15 @@ fn dop_rates_from_pcm(pcm: &PcmCapabilities) -> Vec<u32> {
         .collect()
 }
 
+fn read_stream_dsd(base: &std::path::Path, card: i32, device: u32) -> DsdCapabilities {
+    let path = base.join(format!("card{card}/stream{device}"));
+    fs::read_to_string(path)
+        .ok()
+        .as_deref()
+        .map(parse_stream0_dsd)
+        .unwrap_or_default()
+}
+
 pub(crate) fn scan_output_interfaces() -> Vec<AudioInterfaceReport> {
     let now = Instant::now();
     let mut out = Vec::new();
@@ -305,12 +315,6 @@ pub(crate) fn scan_output_interfaces() -> Vec<AudioInterfaceReport> {
             .and_then(|ci| ci.get_driver().ok().map(str::to_string))
             .or_else(|| sysfs_driver(idx));
         let transport = transport_from_linux_sysfs(driver.as_deref().unwrap_or(""), &card_name);
-        let stream0 = fs::read_to_string(format!("/proc/asound/card{idx}/stream0")).ok();
-        let base_dsd = stream0
-            .as_deref()
-            .map(parse_stream0_dsd)
-            .unwrap_or_default();
-
         for dev in DeviceIter::new(&ctl) {
             if dev < 0 {
                 continue;
@@ -329,10 +333,10 @@ pub(crate) fn scan_output_interfaces() -> Vec<AudioInterfaceReport> {
                 .map(str::to_string)
                 .unwrap_or_else(|_| format!("{card_name} #{dev}"));
             let probed = probe_pcm(&pcm_id);
-            let mut dsd = base_dsd.clone();
+            let mut dsd = read_stream_dsd(std::path::Path::new("/proc/asound"), idx, dev);
             dsd.dop_rates = dop_rates_from_pcm(&probed.pcm);
             if !dsd.dop_rates.is_empty() {
-                let note = "DoP: кандидат по 24-bit PCM и частоте DSD/16, поддержку ЦАП проверить на устройстве";
+                let note = crate::i18n::t("scanner.dop_candidate");
                 dsd.note = Some(match dsd.note.take() {
                     Some(existing) if !existing.is_empty() => format!("{existing}; {note}"),
                     _ => note.to_string(),
@@ -408,7 +412,9 @@ pub(crate) fn scan_output_interfaces() -> Vec<AudioInterfaceReport> {
             };
             let mut warnings = Vec::new();
             if lower.contains("pipewire") || lower.contains("pulse") || lower.contains("default") {
-                warnings.push("маршрут через микшер: физические возможности скрыты; выберите ALSA hw для точного сканирования".to_string());
+                warnings.push(
+                    format!("{} · ALSA hw", crate::i18n::t("scanner.mixer_hidden")).to_string(),
+                );
             }
             out.push(AudioInterfaceReport {
                 handle: name.clone(),
@@ -424,7 +430,7 @@ pub(crate) fn scan_output_interfaces() -> Vec<AudioInterfaceReport> {
                 dsd: DsdCapabilities {
                     native: Vec::new(),
                     dop_rates: Vec::new(),
-                    note: Some("через микшер; native DSD/DoP не заявляются".to_string()),
+                    note: Some(crate::i18n::t("scanner.mixer_dsd").to_string()),
                 },
                 warnings,
                 scanned_at: now,
@@ -505,5 +511,22 @@ mod tests {
             .map(|(name, _, _)| *name)
             .collect();
         assert_eq!(outputs, vec!["ALC897 Analog", "USB DAC duplex"]);
+    }
+
+    #[test]
+    fn stream_capabilities_are_per_device() {
+        let base = std::env::temp_dir().join(format!("shoal_stream_{}", std::process::id()));
+        let card = base.join("card8");
+        fs::create_dir_all(&card).unwrap();
+        fs::write(
+            card.join("stream0"),
+            "Playback:\n Format: DSD_U32_BE\n Rates: 88200\n DSD raw: DSD64\n",
+        )
+        .unwrap();
+        assert_eq!(read_stream_dsd(&base, 8, 0).native, vec![DsdRate::Dsd64]);
+        assert!(read_stream_dsd(&base, 8, 1).native.is_empty());
+        fs::remove_file(card.join("stream0")).unwrap();
+        fs::remove_dir(card).unwrap();
+        fs::remove_dir(base).unwrap();
     }
 }

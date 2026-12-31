@@ -88,9 +88,9 @@ pub(crate) fn dop_rates_from_pcm(pcm: &PcmCapabilities) -> Vec<u32> {
 /// vendor driver can. Keep the text honest for the UI/CLI.
 pub(crate) fn dsd_note_windows(has_asio: bool) -> String {
     if has_asio {
-        "WASAPI не предоставляет native DSD; native DSD возможен только через ASIO/вендорский драйвер".to_string()
+        crate::i18n::t("scanner.wasapi").to_string()
     } else {
-        "WASAPI не предоставляет native DSD; ASIO в этой сборке не включён".to_string()
+        crate::i18n::t("scanner.no_asio").to_string()
     }
 }
 
@@ -195,7 +195,7 @@ mod tests {
             .iter()
             .any(|c| c.bits == 24 && c.container_bits == 32 && !c.float));
         assert!(candidates.iter().any(|c| c.bits == 32 && c.float));
-        assert_eq!(dsd_note_windows(false).contains("не включён"), true);
+        assert_eq!(dsd_note_windows(false), crate::i18n::t("scanner.no_asio"));
         assert_eq!(dsd_note_windows(true).contains("ASIO"), true);
     }
 

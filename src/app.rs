@@ -919,7 +919,11 @@ impl ShoalApp {
         };
         let mut dirs: Vec<PathBuf> = Vec::new();
         for path in paths {
-            if path.is_dir() {
+            if crate::model::is_remote_or_fuse_path(&path) {
+                if !dirs.contains(&path) {
+                    dirs.push(path);
+                }
+            } else if path.is_dir() {
                 let canon = std::fs::canonicalize(&path).unwrap_or(path);
                 if !dirs.contains(&canon) {
                     dirs.push(canon);
@@ -944,6 +948,7 @@ impl ShoalApp {
     /// Remove a library root folder, its tracks and its folder-tree branch.
     pub(crate) fn remove_library_root(&mut self, root: &Path) {
         self.cancel_prepared_next();
+        self.cancel_scan();
         let removed = self.library.remove_root(root);
         let removed_set: HashSet<u64> = removed.iter().copied().collect();
         for id in &removed {

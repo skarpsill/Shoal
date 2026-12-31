@@ -536,5 +536,21 @@
   "scanner.no": "none",
   "scanner.devices_count": "Devices: {count}",
   "scanner.updated_secs": "updated {secs} s ago",
-  "scanner.no_path_report": "No scan data for this route (a report exists for another route); press “Scan”"
+  "scanner.no_path_report": "No scan data for this route (a report exists for another route); press “Scan”",
+  "audio.waiting_for_reads": "Aguardando a leitura dos arquivos",
+  "scanner.busy": "Dispositivo ocupado ou indisponível",
+  "scanner.open_failed": "Não foi possível abrir a saída PCM",
+  "scanner.quirk": "SPECIAL + DSD raw. É necessário um quirk do kernel para confirmar o DSD nativo",
+  "scanner.nonstandard": "Formato ALSA DSD fora do padrão",
+  "scanner.dop_candidate": "DoP possível com PCM de 24 bits a DSD/16. Verifique no DAC",
+  "scanner.mixer_hidden": "O mixer oculta os recursos do dispositivo",
+  "scanner.mixer_dsd": "DSD nativo e DoP não confirmados pelo mixer",
+  "scanner.no_dop": "O mixer não suporta DoP",
+  "scanner.no_formats": "Não foi possível verificar formatos e taxas",
+  "scanner.asio_driver": "O driver ASIO determina o suporte a DSD nativo e a profundidade de bits",
+  "scanner.wasapi": "WASAPI não suporta DSD nativo. Use ASIO ou o driver do fabricante",
+  "scanner.no_asio": "WASAPI não suporta DSD nativo. Esta versão não inclui ASIO",
+  "scanner.coreaudio": "CoreAudio não suporta DSD nativo. Use DoP",
+  "scanner.denied": "Modo exclusivo negado",
+  "scanner.failed": "Falha na busca de dispositivos de áudio"
 }

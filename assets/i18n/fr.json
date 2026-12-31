@@ -536,5 +536,21 @@
   "scanner.no": "none",
   "scanner.devices_count": "Devices: {count}",
   "scanner.updated_secs": "updated {secs} s ago",
-  "scanner.no_path_report": "No scan data for this route (a report exists for another route); press “Scan”"
+  "scanner.no_path_report": "No scan data for this route (a report exists for another route); press “Scan”",
+  "audio.waiting_for_reads": "Lecture des fichiers en attente",
+  "scanner.busy": "Périphérique occupé ou indisponible",
+  "scanner.open_failed": "Ouverture de la sortie PCM impossible",
+  "scanner.quirk": "SPECIAL + DSD raw. Un quirk du noyau est nécessaire pour confirmer le DSD natif",
+  "scanner.nonstandard": "Format ALSA DSD non standard",
+  "scanner.dop_candidate": "DoP possible en PCM 24 bits à DSD/16. Vérifiez sur le DAC",
+  "scanner.mixer_hidden": "Le mixeur masque les capacités matérielles",
+  "scanner.mixer_dsd": "DSD natif et DoP non confirmés via le mixeur",
+  "scanner.no_dop": "Le mixeur ne prend pas en charge DoP",
+  "scanner.no_formats": "Formats et fréquences non vérifiés",
+  "scanner.asio_driver": "Le pilote ASIO détermine la prise en charge du DSD natif et la résolution",
+  "scanner.wasapi": "WASAPI ne gère pas le DSD natif. Utilisez ASIO ou le pilote du fabricant",
+  "scanner.no_asio": "WASAPI ne gère pas le DSD natif. ASIO est désactivé dans cette version",
+  "scanner.coreaudio": "CoreAudio ne gère pas le DSD natif. Utilisez DoP",
+  "scanner.denied": "Mode exclusif refusé",
+  "scanner.failed": "Échec de la détection des périphériques audio"
 }

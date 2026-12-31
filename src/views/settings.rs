@@ -137,6 +137,7 @@ impl ShoalApp {
             });
         if let Some(code) = select {
             i18n::set(code);
+            self.invalidate_interface_scan();
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Title(
                 i18n::raw("app.window_title").into(),
             ));

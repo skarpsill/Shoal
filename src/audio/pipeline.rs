@@ -36,11 +36,11 @@ pub(crate) struct SourcePlayer {
     /// Source frames advanced per output frame.
     step: f64,
     /// Decoded stereo frames in f64; `buf[0]` is at absolute source frame `base_idx`.
-    buf: Vec<[f64; 2]>,
+    buf: VecDeque<[f64; 2]>,
     base_idx: u64,
     source_eof: bool,
     /// Exact integer frames (left-justified i32, stereo), used by bit-exact bypass.
-    exact_buf: Vec<[i32; 2]>,
+    exact_buf: VecDeque<[i32; 2]>,
     exact_base_idx: u64,
     exact_eof: bool,
     decode_mode: DecodeMode,
@@ -102,10 +102,10 @@ impl SourcePlayer {
             duration,
             pos: start_frame as f64,
             step,
-            buf: Vec::new(),
+            buf: VecDeque::new(),
             base_idx: start_frame,
             source_eof: false,
-            exact_buf: Vec::new(),
+            exact_buf: VecDeque::new(),
             exact_base_idx: start_frame,
             exact_eof: false,
             decode_mode: DecodeMode::Float,
@@ -328,9 +328,9 @@ impl SourcePlayer {
             (frame as f64 + 0.25) / self.src_rate as f64
         };
         self.raw.seek(secs);
-        self.buf.clear();
+        self.buf = VecDeque::new();
         self.tmp.clear();
-        self.exact_buf.clear();
+        self.exact_buf = VecDeque::new();
         self.tmp_exact.clear();
         self.base_idx = frame;
         self.exact_base_idx = frame;
@@ -346,6 +346,37 @@ impl SourcePlayer {
         self.tmp.reserve(DECODE_CHUNK_FRAMES * 2);
         self.buf.reserve(DECODE_CHUNK_FRAMES * 4);
         Ok(self)
+    }
+
+    /// Decode at most one block while the output queue is full. Keep the
+    /// large reservoir upstream of DSP so live settings affect buffered audio.
+    pub(crate) fn read_ahead_block(&mut self) -> bool {
+        if self.finished || self.has_pending_next() {
+            return false;
+        }
+        let bytes = self.settings.readahead_bytes();
+        match self.decode_mode {
+            DecodeMode::Float => {
+                let n = self.buf.len();
+                if self.source_eof
+                    || n + DECODE_CHUNK_FRAMES > bytes / std::mem::size_of::<[f64; 2]>()
+                {
+                    return false;
+                }
+                self.ensure(self.base_idx + n as u64);
+                self.buf.len() > n
+            }
+            DecodeMode::Exact => {
+                let n = self.exact_buf.len();
+                if self.exact_eof
+                    || n + DECODE_CHUNK_FRAMES > bytes / std::mem::size_of::<[i32; 2]>()
+                {
+                    return false;
+                }
+                self.ensure_exact(self.exact_base_idx + n as u64);
+                self.exact_buf.len() > n
+            }
+        }
     }
 
     fn ensure(&mut self, upto: u64) -> bool {
@@ -379,13 +410,13 @@ impl SourcePlayer {
             }
             self.buf.reserve(pairs);
             for i in 0..pairs {
-                self.buf.push([self.tmp[i * 2], self.tmp[i * 2 + 1]]);
+                self.buf.push_back([self.tmp[i * 2], self.tmp[i * 2 + 1]]);
             }
         }
         true
     }
 
-    fn ensure_exact(&mut self, upto: u64) {
+    fn ensure_exact(&mut self, upto: u64) -> bool {
         while !self.exact_eof {
             match self.exact_last_index() {
                 Some(last) if last >= upto => break,
@@ -399,6 +430,9 @@ impl SourcePlayer {
             self.decode_ns = self
                 .decode_ns
                 .saturating_add(started.elapsed().as_nanos().min(u64::MAX as u128) as u64);
+            if self.tmp_exact.is_empty() && self.raw.pending() {
+                return false;
+            }
             if !ok {
                 self.tmp_exact.clear();
                 if self.raw.decode_error().is_some() {
@@ -429,9 +463,10 @@ impl SourcePlayer {
             self.exact_buf.reserve(pairs);
             for i in 0..pairs {
                 self.exact_buf
-                    .push([self.tmp_exact[i * 2], self.tmp_exact[i * 2 + 1]]);
+                    .push_back([self.tmp_exact[i * 2], self.tmp_exact[i * 2 + 1]]);
             }
         }
+        true
     }
 
     fn sample_at(&self, idx: u64) -> [f64; 2] {
@@ -441,7 +476,7 @@ impl SourcePlayer {
         let rel = idx.saturating_sub(self.base_idx) as usize;
         if rel < self.buf.len() {
             self.buf[rel]
-        } else if let Some(last) = self.buf.last() {
+        } else if let Some(last) = self.buf.back() {
             *last
         } else {
             [0.0, 0.0]
@@ -455,7 +490,7 @@ impl SourcePlayer {
         let rel = idx.saturating_sub(self.exact_base_idx) as usize;
         if rel < self.exact_buf.len() {
             self.exact_buf[rel]
-        } else if let Some(last) = self.exact_buf.last() {
+        } else if let Some(last) = self.exact_buf.back() {
             *last
         } else {
             [0, 0]
@@ -478,7 +513,9 @@ impl SourcePlayer {
             } else {
                 self.pos.floor() as u64
             };
-            self.ensure_exact(i0.saturating_add(1));
+            if !self.ensure_exact(i0.saturating_add(1)) {
+                break;
+            }
             let last = match self.exact_last_index() {
                 Some(last) => last,
                 None => {
@@ -526,7 +563,9 @@ impl SourcePlayer {
             } else {
                 self.pos.floor() as u64
             };
-            self.ensure_exact(i0.saturating_add(1));
+            if !self.ensure_exact(i0.saturating_add(1)) {
+                break;
+            }
             let last = match self.exact_last_index() {
                 Some(last) => last,
                 None => {

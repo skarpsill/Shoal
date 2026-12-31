@@ -88,6 +88,7 @@ impl ShoalApp {
             .library
             .tracks
             .iter()
+            .filter(|t| t.file_identity.is_some())
             .filter_map(|t| t.path.as_ref().map(|path| (path.clone(), t.file_stamp())))
             .collect();
         let (tx, rx) = channel::<ScanReport>();
@@ -131,6 +132,15 @@ impl ShoalApp {
         }
     }
 
+    pub(crate) fn invalidate_interface_scan(&mut self) {
+        // Scanner reports contain translated diagnostics, including driver messages.
+        self.interface_scan_rx = None;
+        self.interface_scanning = false;
+        self.interface_scan_at = None;
+        self.interface_scan_error = None;
+        self.interface_reports.clear();
+    }
+
     pub(crate) fn start_interface_scan(&mut self) {
         if self.interface_scanning {
             return;
@@ -160,7 +170,7 @@ impl ShoalApp {
             Err(TryRecvError::Disconnected) => {
                 self.interface_scan_rx = None;
                 self.interface_scanning = false;
-                self.interface_scan_error = Some("interface scan failed".to_string());
+                self.interface_scan_error = Some(crate::i18n::t("scanner.failed").to_string());
             }
             Err(TryRecvError::Empty) => {}
         }
@@ -180,7 +190,7 @@ impl ShoalApp {
             format!(" {}", notes.join(", "))
         };
 
-        if report.tracks.is_empty() && report.unchanged_files == 0 {
+        if !report.has_scan_result() {
             let msg = if report.scanned_files == 0 {
                 crate::i18n::t("scan.no_audio_found").to_owned()
             } else {
@@ -204,9 +214,9 @@ impl ShoalApp {
             .chain(update.moved_ids.iter())
         {
             self.cover_cache.remove(*id);
-            if update.updated_ids.contains(id) {
-                crate::storage::remove_cached_cover(*id);
-            }
+        }
+        for id in update.updated_ids.iter().chain(&update.removed_ids) {
+            crate::storage::remove_cached_cover(*id);
         }
         let removed_set: HashSet<u64> = update.removed_ids.iter().copied().collect();
         if !removed_set.is_empty() {
@@ -258,7 +268,8 @@ impl ShoalApp {
             for id in &self.queue {
                 added_set.remove(id);
             }
-            self.queue.extend(added_ids.iter().copied());
+            self.queue
+                .extend(added_ids.iter().copied().filter(|id| added_set.remove(id)));
             if self.current_id.is_none() {
                 self.current_id = added_ids
                     .first()
@@ -275,7 +286,8 @@ impl ShoalApp {
                 );
             }
         }
-        let changed = update.had_demo
+        let changed = update.identities_added
+            || update.had_demo
             || !added_ids.is_empty()
             || !update.updated_ids.is_empty()
             || !update.moved_ids.is_empty()

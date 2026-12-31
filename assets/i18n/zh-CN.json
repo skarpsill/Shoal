@@ -536,5 +536,21 @@
   "scanner.no": "none",
   "scanner.devices_count": "Devices: {count}",
   "scanner.updated_secs": "updated {secs} s ago",
-  "scanner.no_path_report": "No scan data for this route (a report exists for another route); press “Scan”"
+  "scanner.no_path_report": "No scan data for this route (a report exists for another route); press “Scan”",
+  "audio.waiting_for_reads": "等待文件读取完成",
+  "scanner.busy": "设备忙或不可用",
+  "scanner.open_failed": "无法打开 PCM 输出",
+  "scanner.quirk": "SPECIAL + DSD raw。需要内核 quirk 才能确认原生 DSD",
+  "scanner.nonstandard": "非标准 ALSA DSD 格式",
+  "scanner.dop_candidate": "可尝试通过 DSD/16 采样率的 24 位 PCM 传输 DoP。请在 DAC 上验证",
+  "scanner.mixer_hidden": "混音器隐藏了硬件能力",
+  "scanner.mixer_dsd": "混音器下无法确认原生 DSD 和 DoP",
+  "scanner.no_dop": "混音器不支持 DoP",
+  "scanner.no_formats": "无法确认格式和采样率",
+  "scanner.asio_driver": "原生 DSD 支持和位深取决于 ASIO 驱动程序",
+  "scanner.wasapi": "WASAPI 不支持原生 DSD。请使用 ASIO 或厂商驱动",
+  "scanner.no_asio": "WASAPI 不支持原生 DSD。此版本未启用 ASIO",
+  "scanner.coreaudio": "CoreAudio 不支持原生 DSD。请使用 DoP",
+  "scanner.denied": "独占模式被拒绝",
+  "scanner.failed": "音频设备扫描失败"
 }

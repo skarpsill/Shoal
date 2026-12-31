@@ -1,4 +1,5 @@
 mod dop;
+mod network_flac;
 mod output;
 mod pcm;
 #[cfg(windows)]
@@ -51,8 +52,8 @@ enum EngineBackend {
 pub struct AudioEngine {
     backend: EngineBackend,
     stream: OutputStream,
-    _pcm_worker: Option<PcmWorker>,
-    _dop_worker: Option<DopWorker>,
+    pcm_worker: Option<PcmWorker>,
+    dop_worker: Option<DopWorker>,
     info: OutputInfo,
     duration: f64,
     /// Why DoP was skipped and playback fell back to PCM (when DoP was requested).
@@ -60,6 +61,36 @@ pub struct AudioEngine {
     settings: AudioSettings,
     leveling_gain_db: f64,
     source_exact_bits: Option<u8>,
+}
+
+// A decoder may be stuck inside a filesystem read. Signal it immediately,
+// but never wait for that read on the UI thread. Finished threads free their
+// sources themselves, even if no more tracks are opened.
+static STOPPING: Mutex<Vec<std::thread::JoinHandle<()>>> = Mutex::new(Vec::new());
+const MAX_STOPPING: usize = 4;
+
+fn retire_workers(stopping: &mut Vec<std::thread::JoinHandle<()>>) {
+    let mut i = 0;
+    while i < stopping.len() {
+        if stopping[i].is_finished() {
+            let _ = stopping.swap_remove(i).join();
+        } else {
+            i += 1;
+        }
+    }
+}
+
+impl Drop for AudioEngine {
+    fn drop(&mut self) {
+        let mut stopping = STOPPING.lock().unwrap_or_else(|e| e.into_inner());
+        retire_workers(&mut stopping);
+        if let Some(worker) = self.pcm_worker.as_mut() {
+            stopping.extend(worker.request_stop());
+        }
+        if let Some(worker) = self.dop_worker.as_mut() {
+            stopping.extend(worker.request_stop());
+        }
+    }
 }
 
 impl AudioEngine {
@@ -239,6 +270,13 @@ impl AudioEngine {
         playing: bool,
         leveling_gain_db: f64,
     ) -> Result<Self, String> {
+        {
+            let mut stopping = STOPPING.lock().unwrap_or_else(|e| e.into_inner());
+            retire_workers(&mut stopping);
+            if stopping.len() >= MAX_STOPPING {
+                return Err(crate::i18n::t("audio.waiting_for_reads").to_owned());
+            }
+        }
         let leveling_gain_db = if leveling_gain_db.is_finite() {
             leveling_gain_db.clamp(-36.0, 24.0)
         } else {
@@ -342,8 +380,8 @@ impl AudioEngine {
                                                 return Ok(Self {
                                                     backend,
                                                     stream,
-                                                    _pcm_worker: None,
-                                                    _dop_worker: Some(dop_worker),
+                                                    pcm_worker: None,
+                                                    dop_worker: Some(dop_worker),
                                                     info,
                                                     duration,
                                                     dop_fallback: None,
@@ -394,8 +432,7 @@ impl AudioEngine {
         let source_bit_depth = track.bit_depth;
         let resampled = out_rate != source_rate;
         let commands = Arc::new(Mutex::new(RenderCommands::default()));
-        let buffer_mb = settings.readahead_mb_clamped();
-        let (producer, consumer) = new_ring(out_rate, buffer_mb);
+        let (producer, consumer) = new_ring(out_rate);
         let shared = Arc::new(EngineShared::from_player(
             &player,
             settings.volume_linear(),
@@ -446,8 +483,8 @@ impl AudioEngine {
         Ok(Self {
             backend,
             stream,
-            _pcm_worker: Some(pcm_worker),
-            _dop_worker: None,
+            pcm_worker: Some(pcm_worker),
+            dop_worker: None,
             info,
             duration,
             dop_fallback,
@@ -709,6 +746,20 @@ pub(super) fn open_raw_source(
                 Box::new(source)
             }
         }
+        Some(path)
+            if is_flac_path
+                && track.sample_rate > 0
+                && matches!(track.channels, 1 | 2)
+                && (4..=32).contains(&track.bit_depth)
+                && crate::model::is_remote_or_fuse_path(path) =>
+        {
+            Box::new(network_flac::NetworkFlac::open(
+                path.clone(),
+                track.sample_rate,
+                track.bit_depth,
+                track.duration,
+            )?)
+        }
         Some(path) if is_flac_path => Box::new(FlacRawSource::open(path)?),
         Some(path) if is_aiff_path => Box::new(AiffRawSource::open(path)?),
         Some(path) if is_alac_container_path => match AlacRawSource::open(path) {
@@ -776,3 +827,57 @@ fn bit_perfect_flag(
 // wrapper in downstream refactors.
 #[allow(dead_code)]
 fn _legacy_settings_marker(_: OutputFormatSettings, _: VolumeSettings) {}
+
+// Generations are published in increasing order by a single producer.
+// Search both slices of the ring, then publish the new head only once.
+// A newer seek may already be queued while this callback is running.
+fn discard_stale<T: Copy>(
+    consumer: &mut rtrb::Consumer<T>,
+    generation: u64,
+    seq: impl Fn(&T) -> u64,
+) {
+    if !matches!(consumer.peek(),Ok(f) if seq(f)<generation) {
+        return;
+    }
+    let count = consumer.slots();
+    if let Ok(chunk) = consumer.read_chunk(count) {
+        let (a, b) = chunk.as_slices();
+        let mut n = a.partition_point(|f| seq(f) < generation);
+        if n == a.len() {
+            n += b.partition_point(|f| seq(f) < generation);
+        }
+        chunk.commit(n);
+    }
+}
+
+#[test]
+fn stale_seek_frames_across_wrap_preserve_later_generation() {
+    let (mut tx, mut rx) = rtrb::RingBuffer::new(6);
+    for _ in 0..5 {
+        tx.push(0u64).unwrap();
+    }
+    for _ in 0..4 {
+        rx.pop().unwrap();
+    }
+    for seq in [1, 1, 2, 2, 3] {
+        tx.push(seq).unwrap();
+    }
+    discard_stale(&mut rx, 2, |s| *s);
+    assert_eq!(rx.slots(), 3);
+    assert_eq!(rx.pop(), Ok(2));
+    discard_stale(&mut rx, 2, |s| *s);
+    assert_eq!(rx.pop(), Ok(2));
+    assert_eq!(rx.pop(), Ok(3));
+}
+
+#[test]
+fn pending_read_does_not_block_retirement() {
+    let (release, wait) = std::sync::mpsc::channel();
+    let mut stopping = vec![std::thread::spawn(move || {
+        let _ = wait.recv_timeout(std::time::Duration::from_secs(5));
+    })];
+    retire_workers(&mut stopping);
+    assert_eq!(stopping.len(), 1);
+    release.send(()).unwrap();
+    stopping.pop().unwrap().join().unwrap();
+}
