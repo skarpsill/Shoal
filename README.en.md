@@ -46,6 +46,9 @@ All Linux packages target x86_64. [SHA-256 checksums](https://github.com/skarpsi
 | Lossless | FLAC, ALAC, WAV, AIFF, WavPack (hybrid files require a correction file for lossless playback) |
 | Lossy | MP3, AAC, Ogg Vorbis |
 | DSD | DSF, DFF without DST compression, WavPack DSD |
+| Playlists | CUE, M3U/M3U8, PLS, XSPF, WPL, ASX |
+
+During folder scans, a CUE sheet expands into individual tracks with CUE metadata and playback of the selected segment of the audio file; M3U, PLS, XSPF, WPL and ASX import referenced audio files as individual library tracks. When a folder contains a playlist, the folder view shows the expanded tracks instead of the underlying audio file.
 
 Playing DSD over **DoP** requires a compatible DAC and a direct output path. Use the DAC’s volume control in this mode because Shoal bypasses software volume and EQ. If DoP is unavailable, Shoal converts DSD to PCM.
 

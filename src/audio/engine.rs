@@ -26,6 +26,7 @@ use super::formats::aiff::AiffRawSource;
 use super::formats::alac::AlacRawSource;
 use super::formats::dsd::{DsdDopSource, DsdNativeSource, DsdRawSource};
 use super::formats::flac::FlacRawSource;
+use super::formats::segment::SegmentRawSource;
 use super::formats::symphonia::SymphoniaRawSource;
 use super::formats::synth::SynthRawSource;
 use super::formats::wav::WavRawSource;
@@ -333,7 +334,7 @@ impl AudioEngine {
         let mut fallback_notes: Vec<String> = Vec::new();
         let wants_native = settings.dsd_mode == DsdMode::Native;
         let wants_dop = matches!(settings.dsd_mode, DsdMode::Dop | DsdMode::Native);
-        if track.is_dsd() && wants_native {
+        if track.is_dsd() && wants_native && !track.is_segment() {
             if processing_requested && settings.dop_dsp_policy == DopDspPolicy::AutoPcm {
                 fallback_notes.push(format!(
                     "Native DSD: {}",
@@ -424,6 +425,7 @@ impl AudioEngine {
         let mut dop_error: Option<String> = None;
         let dop_allowed = wants_dop
             && track.is_dsd()
+            && !track.is_segment()
             && !(processing_requested && settings.dop_dsp_policy == DopDspPolicy::AutoPcm);
         if !dop_allowed
             && wants_dop
@@ -876,6 +878,11 @@ pub(super) fn open_raw_source(
     track: &Track,
     settings: &AudioSettings,
 ) -> Result<Box<dyn RawSource>, String> {
+    let source_duration_hint = if track.is_cue_track() {
+        track.start_secs.max(0.0) + track.duration.max(0.0)
+    } else {
+        track.duration
+    };
     let is_dsd_path = track
         .path
         .as_deref()
@@ -954,7 +961,7 @@ pub(super) fn open_raw_source(
                 path.clone(),
                 track.sample_rate,
                 track.bit_depth,
-                track.duration,
+                source_duration_hint,
             )?)
         }
         Some(path) if is_flac_path => Box::new(FlacRawSource::open(path)?),
@@ -963,7 +970,7 @@ pub(super) fn open_raw_source(
             Ok(source) => Box::new(source),
             Err(_) => Box::new(SymphoniaRawSource::open(
                 path,
-                track.duration,
+                source_duration_hint,
                 track.sample_rate,
             )?),
         },
@@ -971,17 +978,25 @@ pub(super) fn open_raw_source(
             Ok(source) => Box::new(source),
             Err(_) => Box::new(SymphoniaRawSource::open(
                 path,
-                track.duration,
+                source_duration_hint,
                 track.sample_rate,
             )?),
         },
         Some(path) => Box::new(SymphoniaRawSource::open(
             path,
-            track.duration,
+            source_duration_hint,
             track.sample_rate,
         )?),
     };
-    Ok(raw)
+    if track.is_cue_track() {
+        Ok(Box::new(SegmentRawSource::new(
+            raw,
+            track.start_secs,
+            track.duration,
+        )?))
+    } else {
+        Ok(raw)
+    }
 }
 
 fn clamp_start_secs(start_secs: f64, duration: f64) -> f64 {
@@ -1102,6 +1117,8 @@ mod tests {
             lossless: None,
             bitrate_kbps: 0,
             path: Some(std::path::PathBuf::from(path)),
+            start_secs: 0.0,
+            playlist_path: None,
             art: None,
             is_demo: false,
             favorite: false,

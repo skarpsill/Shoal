@@ -5,6 +5,7 @@ pub(crate) mod alac;
 pub(crate) mod dsd;
 pub(crate) mod dsd_fir;
 pub(crate) mod flac;
+pub(crate) mod segment;
 pub(crate) mod symphonia;
 pub(crate) mod synth;
 pub(crate) mod wav;

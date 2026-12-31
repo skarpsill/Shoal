@@ -1139,6 +1139,8 @@ mod tests {
             lossless: Some(true),
             bitrate_kbps: 0,
             path: None,
+            start_secs: 0.0,
+            playlist_path: None,
             art: None,
             is_demo: false,
             favorite: false,

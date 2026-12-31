@@ -88,6 +88,7 @@ impl ShoalApp {
             .library
             .tracks
             .iter()
+            .filter(|t| t.playlist_path.is_none())
             .filter(|t| t.file_identity.is_some())
             .filter_map(|t| t.path.as_ref().map(|path| (path.clone(), t.file_stamp())))
             .collect();

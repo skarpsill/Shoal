@@ -5,6 +5,7 @@ use super::formats::aiff::AiffRawSource;
 use super::formats::alac::AlacRawSource;
 use super::formats::dsd::DsdRawSource;
 use super::formats::flac::FlacRawSource;
+use super::formats::segment::SegmentRawSource;
 use super::formats::symphonia::SymphoniaRawSource;
 use super::formats::wav::WavRawSource;
 use super::formats::wavpack::WavPackRawSource;
@@ -236,41 +237,52 @@ pub(crate) fn open_track_source(
             )
         })
         .unwrap_or(false);
-    if track.is_dsd() {
-        Ok(Box::new(DsdRawSource::open(path, dsd_pcm_ratio)?))
+    let source_duration_hint = if track.is_cue_track() {
+        track.start_secs.max(0.0) + track.duration.max(0.0)
+    } else {
+        track.duration
+    };
+    let raw: Box<dyn RawSource> = if track.is_dsd() {
+        Box::new(DsdRawSource::open(path, dsd_pcm_ratio)?)
     } else if is_wv {
-        Ok(Box::new(WavPackRawSource::open_with_ratio(
-            path,
-            dsd_pcm_ratio,
-        )?))
+        Box::new(WavPackRawSource::open_with_ratio(path, dsd_pcm_ratio)?)
     } else if is_flac {
-        Ok(Box::new(FlacRawSource::open(path)?))
+        Box::new(FlacRawSource::open(path)?)
     } else if is_aiff {
-        Ok(Box::new(AiffRawSource::open(path)?))
+        Box::new(AiffRawSource::open(path)?)
     } else if is_alac_container {
         match AlacRawSource::open(path) {
-            Ok(source) => Ok(Box::new(source)),
-            Err(_) => Ok(Box::new(SymphoniaRawSource::open(
+            Ok(source) => Box::new(source),
+            Err(_) => Box::new(SymphoniaRawSource::open(
                 path,
-                track.duration,
+                source_duration_hint,
                 track.sample_rate,
-            )?)),
+            )?),
         }
     } else if is_wav {
         match WavRawSource::open(path) {
-            Ok(source) => Ok(Box::new(source)),
-            Err(_) => Ok(Box::new(SymphoniaRawSource::open(
+            Ok(source) => Box::new(source),
+            Err(_) => Box::new(SymphoniaRawSource::open(
                 path,
-                track.duration,
+                source_duration_hint,
                 track.sample_rate,
-            )?)),
+            )?),
         }
     } else {
-        Ok(Box::new(SymphoniaRawSource::open(
+        Box::new(SymphoniaRawSource::open(
             path,
-            track.duration,
+            source_duration_hint,
             track.sample_rate,
+        )?)
+    };
+    if track.is_cue_track() {
+        Ok(Box::new(SegmentRawSource::new(
+            raw,
+            track.start_secs,
+            track.duration,
         )?))
+    } else {
+        Ok(raw)
     }
 }
 

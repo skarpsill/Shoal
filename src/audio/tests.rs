@@ -31,6 +31,7 @@ mod test_mp3;
 mod test_output;
 mod test_pipeline;
 mod test_playback;
+mod test_playlists;
 mod test_settings;
 mod test_symphonia;
 mod test_wav;

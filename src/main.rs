@@ -7,6 +7,7 @@ mod art;
 mod audio;
 mod media_io;
 mod model;
+mod playlists;
 mod settings;
 mod storage;
 mod theme;

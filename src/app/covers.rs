@@ -355,6 +355,8 @@ mod tests {
             lossless: Some(true),
             bitrate_kbps: 0,
             path: None,
+            start_secs: 0.0,
+            playlist_path: None,
             art: Some(CoverArt {
                 rgba: Arc::new(rgba),
                 size: [side, side],

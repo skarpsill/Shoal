@@ -22,6 +22,7 @@ use serde::{Deserialize, Serialize};
 use crate::audio::formats::{
     format_from_extension, format_is_dsd, format_is_lossless, is_supported_extension,
 };
+use crate::playlists;
 
 const DEFAULT_TITLE: &str = "Без названия";
 const DEFAULT_ARTIST: &str = "Неизвестный исполнитель";
@@ -66,6 +67,12 @@ pub struct Track {
     pub lossless: Option<bool>,
     pub bitrate_kbps: u32,     // 0 if unknown
     pub path: Option<PathBuf>, // None for built-in demo/synth tracks
+    /// Start offset in seconds for a virtual track produced by a CUE sheet.
+    #[serde(default)]
+    pub start_secs: f64,
+    /// Playlist/CUE file that produced this track, when it was expanded from one.
+    #[serde(default)]
+    pub playlist_path: Option<PathBuf>,
     #[serde(skip)]
     pub art: Option<CoverArt>,
     pub is_demo: bool,
@@ -132,11 +139,44 @@ fn file_identity(_path: &Path, _meta: &fs::Metadata) -> Option<(u64, u64, u64)> 
 }
 
 fn move_key(track: &Track) -> Option<(FileStamp, String, (u64, u64, u64))> {
+    if track.playlist_path.is_some() {
+        return None;
+    }
     Some((
         track.file_stamp(),
         track.format.to_ascii_uppercase(),
         track.file_identity?,
     ))
+}
+
+fn track_location_key(track: &Track) -> Option<(PathBuf, i64)> {
+    let path = track.path.clone()?;
+    let start_ms = if track.start_secs.is_finite() {
+        (track.start_secs.max(0.0) * 1000.0).round() as i64
+    } else {
+        0
+    };
+    Some((path, start_ms))
+}
+
+fn track_same_content(a: &Track, b: &Track) -> bool {
+    a.path == b.path
+        && a.start_secs.to_bits() == b.start_secs.to_bits()
+        && a.playlist_path == b.playlist_path
+        && a.title == b.title
+        && a.artist == b.artist
+        && a.album == b.album
+        && a.genre == b.genre
+        && a.year == b.year
+        && a.track_no == b.track_no
+        && a.duration.to_bits() == b.duration.to_bits()
+        && a.sample_rate == b.sample_rate
+        && a.bit_depth == b.bit_depth
+        && a.channels == b.channels
+        && a.format == b.format
+        && a.lossless == b.lossless
+        && a.bitrate_kbps == b.bitrate_kbps
+        && a.file_stamp() == b.file_stamp()
 }
 
 fn metadata_stamp(meta: &fs::Metadata) -> FileStamp {
@@ -161,6 +201,20 @@ impl Track {
                 .and_then(|p| p.extension())
                 .and_then(|e| e.to_str())
                 .is_some_and(|e| e.eq_ignore_ascii_case("mp3"))
+    }
+
+    /// True when this track is a virtual segment from a CUE sheet.
+    pub fn is_cue_track(&self) -> bool {
+        self.playlist_path
+            .as_deref()
+            .and_then(|p| p.extension())
+            .and_then(|e| e.to_str())
+            .is_some_and(playlists::is_cue_extension)
+    }
+
+    /// True when playback must be limited to a slice of `path`.
+    pub fn is_segment(&self) -> bool {
+        self.is_cue_track() || self.start_secs > 0.0
     }
 
     pub fn file_stamp(&self) -> FileStamp {
@@ -807,34 +861,37 @@ impl Library {
         }
         self.invalidate_caches();
 
-        let mut path_to_idx: HashMap<PathBuf, usize> = HashMap::new();
+        let mut path_to_idx: HashMap<(PathBuf, i64), usize> = HashMap::new();
         for (idx, track) in self.tracks.iter().enumerate() {
-            if let Some(path) = &track.path {
-                path_to_idx.entry(path.clone()).or_insert(idx);
+            if let Some(key) = track_location_key(track) {
+                path_to_idx.entry(key).or_insert(idx);
             }
         }
 
         let mut fresh: Vec<Track> = Vec::new();
-        let mut seen_incoming: HashSet<PathBuf> = HashSet::new();
+        let mut seen_incoming: HashSet<(PathBuf, i64)> = HashSet::new();
+        let mut matched_existing: HashSet<u64> = HashSet::new();
         for mut track in incoming {
-            let Some(path) = track.path.clone() else {
+            let Some(key) = track_location_key(&track) else {
                 continue;
             };
-            if !seen_incoming.insert(path.clone()) {
+            if !seen_incoming.insert(key.clone()) {
                 continue;
             }
-            if let Some(&idx) = path_to_idx.get(&path) {
+            if let Some(&idx) = path_to_idx.get(&key) {
                 if let Some(existing) = self.tracks.get_mut(idx) {
                     // Old snapshots predate file IDs. A metadata-only backfill
                     // must not invalidate loudness, artwork or playlist membership.
-                    if existing.file_identity.is_none()
-                        && existing.file_stamp() == track.file_stamp()
-                    {
-                        existing.file_identity = track.file_identity;
-                        update.identities_added |= track.file_identity.is_some();
+                    if track_same_content(existing, &track) {
+                        matched_existing.insert(existing.id);
+                        if existing.file_identity.is_none() {
+                            existing.file_identity = track.file_identity;
+                            update.identities_added |= track.file_identity.is_some();
+                        }
                         continue;
                     }
                     let id = existing.id;
+                    matched_existing.insert(id);
                     let favorite = existing.favorite;
                     track.id = id;
                     track.favorite = favorite;
@@ -873,29 +930,32 @@ impl Library {
         }
         if !report.complete_roots.is_empty() {
             for track in &self.tracks {
-                if track.is_demo {
+                if track.is_demo || matched_existing.contains(&track.id) {
                     continue;
                 }
                 let Some(path) = track.path.as_deref() else {
                     continue;
                 };
+                let source = track.playlist_path.as_deref().unwrap_or(path);
                 let under_complete = report
                     .complete_roots
                     .iter()
-                    .any(|root| path.starts_with(root));
+                    .any(|root| path.starts_with(root) || source.starts_with(root));
                 if !under_complete {
                     continue;
                 }
-                if report.seen_paths.contains(path) {
+                if track.playlist_path.is_none() && report.seen_paths.contains(path) {
                     continue;
                 }
+                // Playlist-expanded tracks are emitted on every scan of their
+                // playlist file; an unmatched old entry is stale.
                 // A track may also be covered by another library root that was
                 // not part of this scan (for example a temporarily absent drive).
                 // Compare stored absolute paths without touching the filesystem:
                 // canonicalizing a missing path on SMB/FUSE could block the UI thread.
                 let other_library_root = self.roots.iter().any(|root| {
                     let complete = report.complete_roots.iter().any(|scanned| scanned == root);
-                    !complete && path.starts_with(root)
+                    !complete && (path.starts_with(root) || source.starts_with(root))
                 });
                 if other_library_root {
                     continue;
@@ -1050,10 +1110,18 @@ impl Library {
             self.tracks.retain(|t| !t.is_demo);
         }
 
-        let mut known_paths: BTreeSet<PathBuf> = self
+        let mut known_paths: BTreeSet<(PathBuf, i64)> = self
             .tracks
             .iter()
-            .filter_map(|t| t.path.as_deref().map(path_key))
+            .filter_map(|t| {
+                let path = t.path.as_deref().map(path_key)?;
+                let start_ms = if t.start_secs.is_finite() {
+                    (t.start_secs.max(0.0) * 1000.0).round() as i64
+                } else {
+                    0
+                };
+                Some((path, start_ms))
+            })
             .collect();
 
         let mut added_ids: Vec<u64> = Vec::new();
@@ -1069,7 +1137,12 @@ impl Library {
 
         for mut track in tracks {
             if let Some(path) = track.path.as_deref() {
-                if !known_paths.insert(path_key(path)) {
+                let start_ms = if track.start_secs.is_finite() {
+                    (track.start_secs.max(0.0) * 1000.0).round() as i64
+                } else {
+                    0
+                };
+                if !known_paths.insert((path_key(path), start_ms)) {
                     continue;
                 }
             }
@@ -1349,8 +1422,12 @@ impl Library {
             let Some(path) = track.path.as_deref() else {
                 return true;
             };
-            let under_removed = path_under_root(path, &removed_root);
-            let under_remaining = remaining.iter().any(|r| path_under_root(path, r));
+            let source = track.playlist_path.as_deref().unwrap_or(path);
+            let under_removed =
+                path_under_root(path, &removed_root) || path_under_root(source, &removed_root);
+            let under_remaining = remaining
+                .iter()
+                .any(|r| path_under_root(path, r) || path_under_root(source, r));
             if under_removed && !under_remaining {
                 removed_ids.push(track.id);
                 false
@@ -1396,7 +1473,8 @@ impl Library {
                 if rel.as_os_str().is_empty() {
                     continue;
                 }
-                insert_into_folder(&mut node, root, &rel, path, track.id);
+                let display_name = folder_track_name(track, path);
+                insert_into_folder(&mut node, root, &rel, path, display_name, track.id);
                 assigned.insert(idx);
             }
             sort_folder_node(&mut node);
@@ -1414,10 +1492,7 @@ impl Library {
             let Some(parent) = path.parent() else {
                 continue;
             };
-            let name = path
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_else(|| path.display().to_string());
+            let name = folder_track_name(track, path);
             outside.entry(parent.to_path_buf()).or_default().push((
                 name,
                 path.to_path_buf(),
@@ -1490,7 +1565,11 @@ impl Library {
                         .and_then(|p| p.file_name())
                         .map(|n| n.to_string_lossy().into_owned())
                         .unwrap_or_default();
-                    natural_cmp(&an, &bn).then_with(|| a.id.cmp(&b.id))
+                    natural_cmp(&an, &bn)
+                        .then_with(|| a.track_no.cmp(&b.track_no))
+                        .then_with(|| a.title.cmp(&b.title))
+                        .then_with(|| a.start_secs.total_cmp(&b.start_secs))
+                        .then_with(|| a.id.cmp(&b.id))
                 });
                 let name = path
                     .file_name()
@@ -1996,7 +2075,7 @@ fn collect_remote_root(
         let mut files = Vec::new();
         let mut seen_paths = HashSet::new();
         if let Some(ext) = extension_lower(path) {
-            if is_supported_extension(&ext) {
+            if is_scan_supported_extension(&ext) {
                 if let Some(progress) = &progress {
                     progress.note_discovered();
                 }
@@ -2076,9 +2155,7 @@ fn run_remote_worker(
                     } else if file_scan.skipped {
                         local.skipped_files += 1;
                     }
-                    if let Some(track) = file_scan.track {
-                        local.tracks.push(track);
-                    }
+                    local.tracks.extend(file_scan.tracks);
                 }
                 Err(_) => {
                     local.scanned_files += 1;
@@ -2215,7 +2292,7 @@ pub fn scan_paths_incremental(
         if metadata.is_file() {
             let mut files = Vec::new();
             if let Some(ext) = extension_lower(path) {
-                if is_supported_extension(&ext) {
+                if is_scan_supported_extension(&ext) {
                     if let Some(progress) = progress {
                         progress.note_discovered();
                     }
@@ -2395,9 +2472,7 @@ pub fn scan_paths_incremental(
                                         } else if file_scan.skipped {
                                             local.skipped_files += 1;
                                         }
-                                        if let Some(track) = file_scan.track {
-                                            local.tracks.push(track);
-                                        }
+                                        local.tracks.extend(file_scan.tracks);
                                     }
                                     Err(_) => {
                                         local.scanned_files += 1;
@@ -2446,6 +2521,7 @@ pub fn scan_paths_incremental(
     if cancelled() {
         report.cancelled = true;
     }
+    postprocess_playlist_tracks(&mut report.tracks);
     if had_dir && !report.cancelled {
         report.tracks.sort_by(|a, b| compare_scanned_tracks(a, b));
     }
@@ -2512,6 +2588,8 @@ fn demo_track(
         lossless: None,
         bitrate_kbps,
         path: None,
+        start_secs: 0.0,
+        playlist_path: None,
         art: None,
         is_demo: true,
         favorite,
@@ -2573,21 +2651,43 @@ fn folder_display_name(path: &Path) -> String {
         .unwrap_or_else(|| path.display().to_string())
 }
 
+fn folder_track_name(track: &Track, path: &Path) -> String {
+    let file_name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.display().to_string());
+    let Some(playlist_path) = track.playlist_path.as_deref() else {
+        return file_name;
+    };
+    if !track.is_cue_track() && playlist_path.parent() != path.parent() {
+        return file_name;
+    }
+    let title = track.title.trim();
+    if title.is_empty() || title == DEFAULT_TITLE {
+        return file_name;
+    }
+    if track.track_no > 0 {
+        format!("{:02} - {title}", track.track_no)
+    } else {
+        title.to_string()
+    }
+}
+
 fn insert_into_folder(
     node: &mut FolderNode,
     root: &Path,
     rel: &Path,
     abs_path: &Path,
+    menu_name: String,
     track_id: u64,
 ) {
     let components: Vec<_> = rel.components().collect();
-    let Some((file_comp, dir_comps)) = components.split_last() else {
+    let Some((_file_comp, dir_comps)) = components.split_last() else {
         return;
     };
-    let file_name = file_comp.as_os_str().to_string_lossy().into_owned();
     if dir_comps.is_empty() {
         node.files.push(FolderFile {
-            name: file_name,
+            name: menu_name,
             path: abs_path.to_path_buf(),
             track_id,
         });
@@ -2617,7 +2717,7 @@ fn insert_into_folder(
         current = &mut current.dirs[idx];
     }
     current.files.push(FolderFile {
-        name: file_name,
+        name: menu_name,
         path: abs_path.to_path_buf(),
         track_id,
     });
@@ -2752,6 +2852,10 @@ fn extension_lower(path: &Path) -> Option<String> {
         .map(|ext| ext.trim().to_ascii_lowercase())
 }
 
+fn is_scan_supported_extension(ext: &str) -> bool {
+    is_supported_extension(ext) || playlists::is_playlist_extension(ext)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn collect_files(
     dir: &Path,
@@ -2827,7 +2931,7 @@ fn collect_files(
             *files_seen += 1;
             let path = entry.path();
             if let Some(ext) = extension_lower(&path) {
-                if is_supported_extension(&ext) {
+                if is_scan_supported_extension(&ext) {
                     if let Some(progress) = progress {
                         progress.note_discovered();
                     }
@@ -2866,7 +2970,7 @@ fn collect_files(
 
 #[derive(Default)]
 struct FileScan {
-    track: Option<Track>,
+    tracks: Vec<Track>,
     dsd: bool,
     unchanged: bool,
     skipped: bool,
@@ -2877,6 +2981,18 @@ fn scan_file(path: &Path, known: &HashMap<PathBuf, FileStamp>) -> FileScan {
     let Some(ext) = extension_lower(path) else {
         return result;
     };
+    if playlists::is_playlist_extension(&ext) {
+        let mut visited = HashSet::new();
+        visited.insert(path.to_path_buf());
+        match scan_playlist_file(path, &ext, &mut visited, 0) {
+            Ok(tracks) => {
+                result.dsd = tracks.iter().any(|t| t.is_dsd());
+                result.tracks = tracks;
+            }
+            Err(_) => result.skipped = true,
+        }
+        return result;
+    }
     if !is_supported_extension(&ext) {
         return result;
     }
@@ -2899,11 +3015,200 @@ fn scan_file(path: &Path, known: &HashMap<PathBuf, FileStamp>) -> FileScan {
     match read_track_with_stamp(path, &ext, stamp) {
         Some(mut track) => {
             track.file_identity = file_identity(path, &metadata);
-            result.track = Some(track)
+            result.tracks.push(track);
         }
         None => result.skipped = true,
     }
     result
+}
+
+fn normalize_playlist_target(path: PathBuf) -> PathBuf {
+    if is_remote_or_fuse_path(&path) {
+        path
+    } else {
+        fs::canonicalize(&path).unwrap_or(path)
+    }
+}
+
+fn read_playlist_text(path: &Path) -> Result<String, String> {
+    let bytes = fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(playlists::decode_text(&bytes))
+}
+
+fn scan_playlist_file(
+    path: &Path,
+    ext: &str,
+    visited: &mut HashSet<PathBuf>,
+    depth: u8,
+) -> Result<Vec<Track>, String> {
+    if depth > 8 {
+        return Ok(Vec::new());
+    }
+    let text = read_playlist_text(path)?;
+    if playlists::is_cue_extension(ext) {
+        return scan_cue_file(path, &text);
+    }
+    let entries = playlists::parse_playlist(path, &text);
+    let mut out = Vec::new();
+    for entry in entries {
+        let target = normalize_playlist_target(entry.path);
+        let Some(ext) = extension_lower(&target) else {
+            continue;
+        };
+        if playlists::is_playlist_extension(&ext) {
+            if visited.insert(target.clone()) {
+                if let Ok(tracks) = scan_playlist_file(&target, &ext, visited, depth + 1) {
+                    out.extend(tracks);
+                }
+            }
+            continue;
+        }
+        if !is_supported_extension(&ext) {
+            continue;
+        }
+        let (stamp, metadata) = match fs::metadata(&target) {
+            Ok(meta) => (metadata_stamp(&meta), meta),
+            Err(_) => continue,
+        };
+        let Some(mut track) = read_track_with_stamp(&target, &ext, stamp) else {
+            continue;
+        };
+        track.file_identity = file_identity(&target, &metadata);
+        track.playlist_path = Some(path.to_path_buf());
+        if track.title == DEFAULT_TITLE {
+            if let Some(title) = entry.title {
+                track.title = title;
+            }
+        }
+        if track.artist == DEFAULT_ARTIST {
+            if let Some(artist) = entry.artist {
+                track.artist = artist;
+            }
+        }
+        if track.duration <= 0.0 {
+            if let Some(duration) = entry.duration {
+                track.duration = duration;
+            }
+        }
+        out.push(track);
+    }
+    Ok(out)
+}
+
+fn scan_cue_file(path: &Path, text: &str) -> Result<Vec<Track>, String> {
+    let cue_tracks = playlists::parse_cue(path, text);
+    if cue_tracks.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut by_file: BTreeMap<PathBuf, Vec<playlists::CueTrack>> = BTreeMap::new();
+    for track in cue_tracks {
+        let target = normalize_playlist_target(track.file.clone());
+        let mut track = track;
+        track.file = target.clone();
+        by_file.entry(target).or_default().push(track);
+    }
+    let mut out = Vec::new();
+    for (audio_path, mut tracks) in by_file {
+        let Some(ext) = extension_lower(&audio_path) else {
+            continue;
+        };
+        if !is_supported_extension(&ext) || playlists::is_playlist_extension(&ext) {
+            continue;
+        }
+        let (stamp, metadata) = match fs::metadata(&audio_path) {
+            Ok(meta) => (metadata_stamp(&meta), meta),
+            Err(_) => continue,
+        };
+        let Some(base) = read_track_with_stamp(&audio_path, &ext, stamp) else {
+            continue;
+        };
+        let full_duration = base.duration.max(0.0);
+        let identity = file_identity(&audio_path, &metadata);
+        tracks.sort_by(|a, b| {
+            a.start_secs
+                .total_cmp(&b.start_secs)
+                .then_with(|| a.track_no.cmp(&b.track_no))
+        });
+        // Drop duplicate starts from malformed CUE sheets.
+        tracks.dedup_by(|a, b| (a.start_secs - b.start_secs).abs() < 1e-6);
+        for i in 0..tracks.len() {
+            let start = tracks[i].start_secs.max(0.0);
+            if full_duration > 0.0 && start >= full_duration - 1e-6 {
+                continue;
+            }
+            let next = tracks
+                .get(i + 1)
+                .map(|t| t.start_secs.max(0.0))
+                .unwrap_or(full_duration);
+            let end = if full_duration > 0.0 {
+                next.min(full_duration)
+            } else {
+                next
+            };
+            let duration = end - start;
+            if !duration.is_finite() || duration <= 1e-6 {
+                continue;
+            }
+            let mut track = base.clone();
+            track.start_secs = start;
+            track.duration = duration;
+            track.playlist_path = Some(path.to_path_buf());
+            track.track_no = tracks[i].track_no;
+            track.title = tracks[i]
+                .title
+                .clone()
+                .filter(|t| !t.trim().is_empty())
+                .unwrap_or_else(|| format!("Track {:02}", tracks[i].track_no));
+            if let Some(artist) = tracks[i].artist.clone().filter(|a| !a.trim().is_empty()) {
+                track.artist = artist;
+            }
+            if let Some(album) = tracks[i].album.clone().filter(|a| !a.trim().is_empty()) {
+                track.album = album;
+            }
+            if let Some(genre) = tracks[i].genre.clone().filter(|g| !g.trim().is_empty()) {
+                track.genre = genre;
+            }
+            if let Some(year) = tracks[i].year {
+                track.year = year;
+            }
+            track.file_identity = identity;
+            track.loudness_lufs = None;
+            track.peak_level = None;
+            out.push(track);
+        }
+    }
+    Ok(out)
+}
+
+fn postprocess_playlist_tracks(tracks: &mut Vec<Track>) {
+    let cue_images: HashSet<PathBuf> = tracks
+        .iter()
+        .filter(|t| t.is_cue_track())
+        .filter_map(|t| t.path.clone())
+        .collect();
+    if !cue_images.is_empty() {
+        tracks.retain(|t| {
+            t.is_cue_track()
+                || t.path
+                    .as_ref()
+                    .is_none_or(|path| !cue_images.contains(path))
+        });
+    }
+    let mut seen: HashMap<(PathBuf, i64), usize> = HashMap::new();
+    let mut out: Vec<Track> = Vec::with_capacity(tracks.len());
+    for track in tracks.drain(..) {
+        if let Some(key) = track_location_key(&track) {
+            if let Some(&idx) = seen.get(&key) {
+                if out[idx].playlist_path.is_none() && track.playlist_path.is_some() {
+                    out[idx] = track;
+                }
+                continue;
+            }
+            seen.insert(key, out.len());
+        }
+        out.push(track);
+    }
+    *tracks = out;
 }
 
 fn clean_tag(value: Option<std::borrow::Cow<'_, str>>) -> Option<String> {
@@ -3077,6 +3382,8 @@ fn read_track_with_stamp(path: &Path, ext: &str, stamp: FileStamp) -> Option<Tra
         lossless: lossless_override,
         bitrate_kbps,
         path: Some(path.to_path_buf()),
+        start_secs: 0.0,
+        playlist_path: None,
         art,
         is_demo: false,
         favorite: false,
@@ -3156,6 +3463,8 @@ mod tests {
             lossless: None,
             bitrate_kbps: 1000,
             path: path.map(PathBuf::from),
+            start_secs: 0.0,
+            playlist_path: None,
             art: None,
             is_demo: false,
             favorite: false,
@@ -4023,6 +4332,149 @@ mod tests {
         assert!(update.added_ids.is_empty() && update.removed_ids.is_empty());
         assert_eq!(library.tracks.len(), 2);
     }
+    #[test]
+    fn scan_cue_expands_album_into_tracks_and_folder_view() {
+        let temp = TempDirGuard::new("cue_album");
+        let root = fs::canonicalize(temp.path()).unwrap();
+        let wav = root.join("album.wav");
+        write_silent_wav(&wav, 8_000, 2, 16, 80_000); // 10 s
+        let cue = root.join("album.cue");
+        fs::write(
+            &cue,
+            concat!(
+                "REM GENRE Jazz\nREM DATE 2024\n",
+                "PERFORMER \"Album Artist\"\nTITLE \"Cue Album\"\n",
+                "FILE \"album.wav\" WAVE\n",
+                "  TRACK 01 AUDIO\n    TITLE \"Opening\"\n    INDEX 01 00:00:00\n",
+                "  TRACK 02 AUDIO\n    TITLE \"Middle\"\n    INDEX 01 00:03:00\n",
+                "  TRACK 03 AUDIO\n    TITLE \"Ending\"\n    INDEX 01 00:07:30\n"
+            ),
+        )
+        .unwrap();
+
+        let mut library = Library::default();
+        assert!(library.add_root(&root));
+        let mut report = scan_paths_incremental(&[root.clone()], &HashMap::new(), None, None);
+        assert_eq!(
+            report.tracks.len(),
+            3,
+            "raw image must be replaced by CUE tracks"
+        );
+        let update = library.apply_scan(&mut report);
+        assert_eq!(update.added_ids.len(), 3);
+        assert_eq!(library.tracks.len(), 3);
+        let tracks: Vec<&Track> = library.tracks.iter().collect();
+        assert_eq!(tracks[0].title, "Opening");
+        assert_eq!(tracks[1].title, "Middle");
+        assert_eq!(tracks[2].title, "Ending");
+        assert_eq!(tracks[0].artist, "Album Artist");
+        assert_eq!(tracks[0].album, "Cue Album");
+        assert_eq!(tracks[0].genre, "Jazz");
+        assert_eq!(tracks[0].year, 2024);
+        assert_eq!(tracks[0].track_no, 1);
+        assert_eq!(tracks[1].track_no, 2);
+        assert_eq!(tracks[2].track_no, 3);
+        assert!(!tracks[0].is_segment() || tracks[0].is_cue_track());
+        assert!(tracks[0].is_cue_track());
+        assert!(tracks[1].is_segment());
+        assert!((tracks[0].start_secs - 0.0).abs() < 1e-9);
+        assert!((tracks[1].start_secs - 3.0).abs() < 1e-9);
+        assert!((tracks[2].start_secs - 7.4).abs() < 1e-9);
+        assert!((tracks[0].duration - 3.0).abs() < 1e-6);
+        assert!((tracks[1].duration - 4.4).abs() < 1e-6);
+        assert!((tracks[2].duration - 2.6).abs() < 1e-6);
+        assert!(tracks
+            .iter()
+            .all(|t| t.path.as_deref() == Some(wav.as_path())));
+        assert!(tracks
+            .iter()
+            .all(|t| t.playlist_path.as_deref() == Some(cue.as_path())));
+
+        let first_id = tracks[0].id;
+        assert!(library.set_favorite(first_id, true));
+        assert!(library.set_analysis(first_id, -18.0, 0.5));
+
+        // Re-scan: playlist-derived tracks are emitted again but preserve ids/analysis.
+        let mut repeat = scan_paths_incremental(&[root.clone()], &HashMap::new(), None, None);
+        let repeat_update = library.apply_scan(&mut repeat);
+        assert!(repeat_update.added_ids.is_empty());
+        assert!(repeat_update.updated_ids.is_empty());
+        assert!(repeat_update.removed_ids.is_empty());
+        assert_eq!(library.tracks.len(), 3);
+        let kept = library.track(first_id).unwrap();
+        assert!(kept.favorite);
+        assert_eq!(kept.loudness_lufs, Some(-18.0));
+
+        library.rebuild_folder_tree();
+        let node = &library.folder_tree[0];
+        assert_eq!(node.files.len(), 3);
+        assert!(node.files.iter().all(|f| f.name != "album.wav"));
+        assert!(node.files.iter().any(|f| f.name == "01 - Opening"));
+        assert!(node.files.iter().any(|f| f.name == "02 - Middle"));
+        assert!(node.files.iter().any(|f| f.name == "03 - Ending"));
+
+        // Removing the CUE restores the normal full-file track in one scan.
+        fs::remove_file(&cue).unwrap();
+        let mut plain = scan_paths_incremental(&[root.clone()], &HashMap::new(), None, None);
+        assert_eq!(plain.tracks.len(), 1);
+        assert!(plain.tracks[0].playlist_path.is_none());
+        let plain_update = library.apply_scan(&mut plain);
+        assert_eq!(plain_update.removed_ids.len(), 2);
+        assert_eq!(library.tracks.len(), 1);
+        assert!(library.tracks.iter().all(|t| !t.is_cue_track()));
+        library.rebuild_folder_tree();
+        assert_eq!(library.folder_tree[0].files.len(), 1);
+        assert_eq!(library.folder_tree[0].files[0].name, "album.wav");
+    }
+
+    #[test]
+    fn scan_m3u_imports_tracks_and_displays_playlist_tracks_in_folder() {
+        let temp = TempDirGuard::new("m3u_list");
+        let root = fs::canonicalize(temp.path()).unwrap();
+        let one = root.join("one.wav");
+        let two = root.join("two.wav");
+        write_silent_wav(&one, 8_000, 2, 16, 4_000);
+        write_silent_wav(&two, 8_000, 2, 16, 8_000);
+        let m3u = root.join("mix.m3u");
+        fs::write(
+            &m3u,
+            "#EXTM3U\n#EXTINF:0.5,one\none.wav\n#EXTINF:1,two\ntwo.wav\n",
+        )
+        .unwrap();
+
+        let mut library = Library::default();
+        assert!(library.add_root(&root));
+        let mut report = scan_paths_incremental(&[root.clone()], &HashMap::new(), None, None);
+        assert_eq!(report.tracks.len(), 2);
+        assert!(report.tracks.iter().all(|t| t.playlist_path.is_some()));
+        let update = library.apply_scan(&mut report);
+        assert_eq!(update.added_ids.len(), 2);
+        library.rebuild_folder_tree();
+        let files: Vec<&str> = library.folder_tree[0]
+            .files
+            .iter()
+            .map(|f| f.name.as_str())
+            .collect();
+        assert!(files.contains(&"one"));
+        assert!(files.contains(&"two"));
+        assert!(!files.contains(&"one.wav"));
+
+        // Without the playlist, ordinary file names and non-playlist tracks remain.
+        fs::remove_file(&m3u).unwrap();
+        let mut report = scan_paths_incremental(&[root.clone()], &HashMap::new(), None, None);
+        assert_eq!(report.tracks.len(), 2);
+        assert!(report.tracks.iter().all(|t| t.playlist_path.is_none()));
+        library.apply_scan(&mut report);
+        library.rebuild_folder_tree();
+        let files: Vec<&str> = library.folder_tree[0]
+            .files
+            .iter()
+            .map(|f| f.name.as_str())
+            .collect();
+        assert!(files.contains(&"one.wav"));
+        assert!(files.contains(&"two.wav"));
+    }
+
     #[test]
     fn scan_progress_reports_discovery_total_and_processed() {
         let temp = TempDirGuard::new("progress");

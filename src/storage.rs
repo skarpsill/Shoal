@@ -481,6 +481,8 @@ mod tests {
             lossless: None,
             bitrate_kbps: 2500,
             path: Some(PathBuf::from(path)),
+            start_secs: 0.0,
+            playlist_path: None,
             art: None,
             is_demo: false,
             favorite: id == 1,

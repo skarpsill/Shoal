@@ -84,6 +84,8 @@ fn synth_track(i: usize, root: &Path) -> Track {
         lossless: Some(true),
         bitrate_kbps: 900 + (i % 1500) as u32,
         path: Some(path),
+        start_secs: 0.0,
+        playlist_path: None,
         art: None,
         is_demo: false,
         favorite: i % 9 == 0,
