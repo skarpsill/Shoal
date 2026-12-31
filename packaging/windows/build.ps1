@@ -55,6 +55,10 @@ try {
     $version = (& $packageVersionScript).Trim()
     if ($version -notmatch '^(\d+\.\d+\.\d+)$') { throw "Unsupported package version: $version" }
     $numericVersion = $Matches[1]
+    # Link the CRT statically so the installer does not require a separate
+    # Microsoft Visual C++ Redistributable x64 installation.
+    $env:RUSTFLAGS = (@($env:RUSTFLAGS, '-C target-feature=+crt-static') |
+        Where-Object { $_ }) -join ' '
     & cargo @buildArgs
     Assert-ExitCode 'cargo build'
 

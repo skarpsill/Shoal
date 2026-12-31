@@ -9,8 +9,6 @@
 use super::eq::BiquadCoeffs;
 use crate::audio::types::Mp3EnhanceSettings;
 
-const PI: f64 = std::f64::consts::PI;
-
 /// 31-tap Kaiser (beta = 6) half-band FIR, DC gain 1.0.
 /// Only even taps and the odd centre tap are non-zero. Stop-band attenuation
 /// is about -62 dB at the 2x sample rate, which keeps exciter aliases out of
@@ -316,6 +314,7 @@ impl LookaheadLimiter {
     }
 
     /// Appends the remaining delay line to a vector (test/diagnostic helper).
+    #[cfg(test)]
     fn flush_to_vec(&mut self, out: &mut Vec<(f64, f64)>) {
         while let Some(sample) = self.pop_tail() {
             out.push(sample);
@@ -450,8 +449,12 @@ impl Mp3Enhancer {
         self.air_hp_state = [[0.0; 2]; 2];
         self.air_lp_state = [[0.0; 2]; 2];
         self.air_env.reset();
-        self.air_up = [HalfBandUp::new(), HalfBandUp::new()];
-        self.air_down = [HalfBandDown::new(), HalfBandDown::new()];
+        for up in &mut self.air_up {
+            up.reset();
+        }
+        for down in &mut self.air_down {
+            down.reset();
+        }
         self.air_out_hp1_state = [[0.0; 2]; 2];
         self.air_out_hp2_state = [[0.0; 2]; 2];
         self.air_out_lp_state = [[0.0; 2]; 2];
@@ -631,8 +634,12 @@ impl Mp3Enhancer {
             self.air_hp_state = [[0.0; 2]; 2];
             self.air_lp_state = [[0.0; 2]; 2];
             self.air_env.reset();
-            self.air_up = [HalfBandUp::new(), HalfBandUp::new()];
-            self.air_down = [HalfBandDown::new(), HalfBandDown::new()];
+            for up in &mut self.air_up {
+                up.reset();
+            }
+            for down in &mut self.air_down {
+                down.reset();
+            }
             self.air_out_hp1_state = [[0.0; 2]; 2];
             self.air_out_hp2_state = [[0.0; 2]; 2];
             self.air_out_lp_state = [[0.0; 2]; 2];
@@ -660,6 +667,7 @@ impl Mp3Enhancer {
     }
 
     /// Compatibility helper: appends delayed samples to a vector.
+    #[cfg(test)]
     pub(crate) fn flush_tail(&mut self, out: &mut Vec<(f64, f64)>) {
         if self.limiter.filled > 0 {
             self.limiter.flush_to_vec(out);
@@ -670,6 +678,7 @@ impl Mp3Enhancer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::f64::consts::PI;
 
     fn tone(sr: f64, freq: f64, amp: f64, n: usize) -> Vec<f64> {
         (0..n)

@@ -19,6 +19,8 @@ prepare() {
 }
 build() {
     cd "$srcdir/shoal-$pkgver"
+    # Keep the private build directory out of panic/string paths in the binary.
+    export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=$srcdir/$pkgname-$pkgver=/usr/src/debug/$pkgname-$pkgver"
     cargo build --offline --locked --release
 }
 package() {

@@ -6,7 +6,9 @@
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::thread::{self, JoinHandle};
+#[cfg(target_os = "linux")]
+use std::thread;
+use std::thread::JoinHandle;
 
 use crate::audio::formats::dsd::DsdNativeSource;
 
@@ -14,6 +16,7 @@ use crate::audio::formats::dsd::DsdNativeSource;
 pub(crate) struct StreamErrorSlot(Mutex<Option<String>>);
 
 impl StreamErrorSlot {
+    #[cfg(any(target_os = "linux", test))]
     pub(crate) fn set(&self, err: String) {
         let mut slot = self
             .0
@@ -29,6 +32,7 @@ impl StreamErrorSlot {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clone()
     }
+    #[cfg(test)]
     pub(crate) fn take(&self) -> Option<String> {
         self.0
             .lock()
@@ -252,6 +256,7 @@ pub(crate) fn build_native_dsd_output(
     Err("Native DSD поддерживается только на Linux/ALSA".into())
 }
 
+#[cfg(test)]
 pub(crate) fn dsd_attempt_order(mode: crate::audio::DsdMode) -> &'static [crate::audio::DsdMode] {
     use crate::audio::DsdMode::*;
     match mode {

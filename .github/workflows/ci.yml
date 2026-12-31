@@ -35,7 +35,7 @@ jobs:
           - os: macos-latest
             target: x86_64-apple-darwin
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - name: Install Linux dependencies
@@ -49,7 +49,7 @@ jobs:
           cp .github/rust-toolchain.toml rust-toolchain.toml
           rustc -Vv
           rustup target add "${{ matrix.target }}"
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/registry
@@ -80,7 +80,7 @@ jobs:
           }
           ./packaging/windows/build.ps1 -SkipAsio
           Get-Content target/packages/*-wasapi-unsigned/dependencies.txt
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: runner.os == 'Windows'
         with:
           name: Shoal-windows-x64-wasapi-unsigned
@@ -117,7 +117,7 @@ jobs:
         if: runner.os == 'Linux'
         working-directory: target/packages
         run: sha256sum *.rpm *.deb *.AppImage >SHA256SUMS
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: runner.os == 'Linux'
         with:
           name: Shoal-linux-x64
@@ -129,7 +129,7 @@ jobs:
         run: |
           rustup target add x86_64-apple-darwin
           packaging/macos/build-dmg.sh
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: startsWith(matrix.target, 'aarch64-apple-')
         with:
           name: Shoal-macos-universal-adhoc
@@ -140,7 +140,7 @@ jobs:
   arch:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - name: Build and test in Arch Linux
@@ -159,7 +159,7 @@ jobs:
             namcap target/packages/*.pkg.tar.zst | tee namcap.log
             if grep -q " E: " namcap.log; then exit 1; fi
             cp target/packages/*.pkg.tar.zst /out/'
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: Shoal-arch-x64
           path: target/packages/*.pkg.tar.zst
@@ -169,7 +169,7 @@ jobs:
   flatpak:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - name: Install Flatpak SDK
@@ -186,7 +186,7 @@ jobs:
           packaging/flathub/build.sh
           flatpak install --user --noninteractive -y target/packages/Shoal-*-x86_64.flatpak
           flatpak run app.shoal.Shoal --help
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: Shoal-flatpak-x64
           path: target/packages/*.flatpak
@@ -198,7 +198,7 @@ jobs:
     runs-on: windows-latest
     environment: asio
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - name: Select pinned Rust
@@ -246,14 +246,14 @@ jobs:
       actions: read
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - name: Verify tag against package version
         run: |
           version=$(packaging/package-version.sh)
           [[ "$GITHUB_REF_NAME" == "v$version" ]] || { echo "Expected tag v$version"; exit 1; }
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           pattern: Shoal-*
           path: artifacts
@@ -269,7 +269,11 @@ jobs:
             if [[ "$suffix" == wasapi-unsigned.exe ]]; then
               files=(artifacts/Shoal-windows-x64-wasapi-unsigned/**/*-"$suffix")
             fi
-            [[ ${#files[@]} == 1 ]] || { echo "Expected one $suffix installer"; exit 1; }
+            if [[ ${#files[@]} != 1 ]]; then
+              echo "Expected one $suffix installer, found ${#files[@]}:" >&2
+              printf '  %s\n' "${files[@]}" >&2
+              exit 1
+            fi
             cp -- "${files[0]}" release/
           done
           cd release

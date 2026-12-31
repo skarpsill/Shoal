@@ -1953,6 +1953,7 @@ impl ScanProgress {
 }
 
 /// Scan a single audio file or a directory recursively for audio metadata.
+#[cfg(test)]
 pub fn scan_path(path: &Path) -> ScanReport {
     let known = HashMap::new();
     scan_path_incremental(path, &known, None)
@@ -1960,6 +1961,7 @@ pub fn scan_path(path: &Path) -> ScanReport {
 
 /// Incremental scan: files whose path, size and mtime match `known` are not
 /// re-read with lofty; their paths are still reported in `seen_paths`.
+#[cfg(test)]
 pub fn scan_path_incremental(
     path: &Path,
     known: &HashMap<PathBuf, FileStamp>,

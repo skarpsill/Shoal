@@ -79,7 +79,6 @@ impl Prefetch {
                             if !samples.is_empty() {
                                 let _ = tx.push_entire_slice(&samples);
                             }
-                            output = None;
                             break;
                         }
                         if samples.is_empty() {
@@ -87,7 +86,6 @@ impl Prefetch {
                             output = None;
                         } else if tx.push_entire_slice(&samples).is_err() {
                             set_error(&worker_error, "DSD buffer overflow".into());
-                            output = None;
                             break;
                         }
                         if ready.is_some()

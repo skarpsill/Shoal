@@ -1547,7 +1547,7 @@ mod tests {
 
     #[test]
     fn worker_prepares_next_after_short_track_eof_without_gap() {
-        let mut player = SourcePlayer::new(
+        let player = SourcePlayer::new(
             Box::new(ConstantSource {
                 l: 0.25,
                 r: -0.25,
@@ -1582,7 +1582,7 @@ mod tests {
 
     #[test]
     fn worker_rejects_rate_change_without_breaking_current_track() {
-        let mut player = SourcePlayer::new(
+        let player = SourcePlayer::new(
             Box::new(ConstantSource::new(0.25, -0.25)),
             48000,
             EqSettings::default(),
@@ -1622,7 +1622,7 @@ mod tests {
 
     #[test]
     fn worker_prepare_error_keeps_current_track_playing() {
-        let mut player = SourcePlayer::new(
+        let player = SourcePlayer::new(
             Box::new(ConstantSource::new(0.25, -0.25)),
             48000,
             EqSettings::default(),
@@ -1813,7 +1813,7 @@ mod tests {
                     file_identity: None,
                 })
                 .collect();
-            let mut library = Library {
+            let library = Library {
                 tracks: std::mem::take(&mut tracks),
                 next_id: 15_001,
                 playlists: vec![Playlist {

@@ -369,6 +369,7 @@ fn parse_itunsmpb_text(text: &str) -> Option<GaplessInfo> {
 
 /// Parse an `iTunSMPB` freeform context (starting at the name bytes):
 /// `mean`, `name`, then a `data` atom containing the hex field string.
+#[cfg(test)]
 pub(crate) fn parse_itunsmpb_context(ctx: &[u8]) -> Option<GaplessInfo> {
     if !ctx.starts_with(b"iTunSMPB") {
         return None;

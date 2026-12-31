@@ -12,3 +12,5 @@ sed -i 's/^asio = .*/asio = []/' "$dest/Cargo.toml"
 if [[ -n ${FLATPAK_CARGO_GENERATOR:-} ]]; then
     python3 "$FLATPAK_CARGO_GENERATOR" "$dest/Cargo.lock" -o packaging/flathub/cargo-sources.json
 fi
+# Cargo 1.100 prefers config.toml; the generator still emits cargo/config.
+sed -i 's/"dest-filename": "config"/"dest-filename": "config.toml"/g' packaging/flathub/cargo-sources.json

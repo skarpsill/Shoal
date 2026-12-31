@@ -615,21 +615,7 @@ pub(crate) fn native_dsd_rates_from(
     out
 }
 
-pub(crate) fn supported_native_dsd_rates(device: &Device) -> Vec<crate::audio::DsdRate> {
-    let mut ranges = Vec::new();
-    if let Ok(configs) = device.supported_output_configs() {
-        for range in configs {
-            ranges.push((
-                range.sample_format(),
-                range.channels(),
-                range.min_sample_rate(),
-                range.max_sample_rate(),
-            ));
-        }
-    }
-    native_dsd_rates_from(&ranges)
-}
-
+#[cfg(any(target_os = "linux", test))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Stream0Dsd {
     NativeU32Be,
@@ -637,6 +623,7 @@ pub(crate) enum Stream0Dsd {
     NoRawDsd,
 }
 
+#[cfg(any(target_os = "linux", test))]
 pub(crate) fn classify_stream0(text: &str) -> Stream0Dsd {
     let mut has_u32 = false;
     let mut has_special = false;

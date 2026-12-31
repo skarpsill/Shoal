@@ -8,6 +8,9 @@ id=app.shoal.Shoal
 version=$(packaging/package-version.sh)
 mkdir -p target/packages
 packaging/linux/install.sh "$stage/usr" "${1:-target/release/shoal}"
+# appimagetool looks for the legacy AppStream filename (.appdata.xml); keep
+# the canonical .metainfo.xml installed by install.sh and provide a copy.
+cp "$stage/usr/share/metainfo/$id.metainfo.xml" "$stage/usr/share/metainfo/$id.appdata.xml"
 cp "$stage/usr/share/applications/$id.desktop" "$stage/"
 cp "assets/icons/shoal-256.png" "$stage/$id.png"
 ln -s usr/bin/shoal "$stage/AppRun"

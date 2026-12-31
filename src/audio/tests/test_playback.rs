@@ -351,7 +351,7 @@ fn source_player_gapless_chain_float_resampled_state_is_continuous() {
         .unwrap();
     let (got, boundaries) = drain_float_chain(chained, 137);
 
-    let mut reference = SourcePlayer::new(
+    let reference = SourcePlayer::new(
         Box::new(OffsetRampSource::new(SRC, 0, total)),
         OUT,
         EqSettings::default(),
