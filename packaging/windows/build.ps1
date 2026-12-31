@@ -51,7 +51,8 @@ try {
     $project = $metadata | ConvertFrom-Json
     $baseVersion = ($project.packages | Where-Object name -eq 'shoal').version
     if ($baseVersion -notmatch '^(\d+\.\d+\.\d+)(?:-beta\.(\d+))?$') { throw "Unsupported version: $baseVersion" }
-    $version = (& (Join-Path $PSScriptRoot 'package-version.ps1')).Trim()
+    $packageVersionScript = Join-Path (Split-Path -Parent $PSScriptRoot) 'package-version.ps1'
+    $version = (& $packageVersionScript).Trim()
     if ($version -notmatch '^(\d+\.\d+\.\d+)$') { throw "Unsupported package version: $version" }
     $numericVersion = $Matches[1]
     & cargo @buildArgs

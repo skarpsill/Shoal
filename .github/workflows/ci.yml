@@ -143,7 +143,7 @@ jobs:
       - name: Build and test in Arch Linux
         run: |
           mkdir -p target/packages
-          docker run --rm -v "$PWD:/checkout:ro" -v "$PWD/target/packages:/out" archlinux:base-devel bash -eu -c '
+          docker run --rm -e SHOAL_BUILD_NUMBER="$SHOAL_BUILD_NUMBER" -v "$PWD:/checkout:ro" -v "$PWD/target/packages:/out" archlinux:base-devel bash -eu -c '
             pacman -Syu --noconfirm --needed rust pkgconf alsa-lib libx11 libxkbcommon wayland libglvnd hicolor-icon-theme namcap
             useradd -m builder
             cd /home/builder
