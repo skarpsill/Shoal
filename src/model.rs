@@ -153,6 +153,16 @@ fn metadata_stamp(meta: &fs::Metadata) -> FileStamp {
 }
 
 impl Track {
+    pub fn is_mp3(&self) -> bool {
+        self.format.eq_ignore_ascii_case("MP3")
+            || self
+                .path
+                .as_deref()
+                .and_then(|p| p.extension())
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("mp3"))
+    }
+
     pub fn file_stamp(&self) -> FileStamp {
         FileStamp {
             size: self.file_size,
@@ -1322,7 +1332,12 @@ impl Library {
     /// Remove a library root together with its tracks (and playlist entries)
     /// that are not covered by another remaining root. Returns removed track ids.
     pub fn remove_root(&mut self, root: &Path) -> Vec<u64> {
-        let Some(pos) = self.roots.iter().position(|r| r == root) else {
+        let key = if is_remote_or_fuse_path(root) {
+            root.to_path_buf()
+        } else {
+            path_key(root)
+        };
+        let Some(pos) = self.roots.iter().position(|r| r == &key || r == root) else {
             return Vec::new();
         };
         let removed_root = self.roots.remove(pos);
@@ -1759,7 +1774,8 @@ pub(crate) fn is_remote_or_fuse_path(path: &Path) -> bool {
             || ft.starts_with("nfs")
             || matches!(
                 ft.as_str(),
-                "cifs"
+                "autofs"
+                    | "cifs"
                     | "smb3"
                     | "sshfs"
                     | "davfs"
@@ -1825,6 +1841,8 @@ pub struct ScanUpdate {
 /// Shared live progress for a background scan (collected atomics, no locks).
 #[derive(Debug, Default)]
 struct ScanProgressInner {
+    storage_idle_since: std::sync::Mutex<Option<Instant>>,
+    activity: std::sync::atomic::AtomicU64,
     preparing: AtomicBool,
     discovered: AtomicUsize,
     total: AtomicUsize,
@@ -1844,6 +1862,34 @@ pub struct ScanProgressSnapshot {
     pub processed: usize,
 }
 
+fn remote_stalled(cold: bool, idle: Duration) -> bool {
+    idle >= if cold {
+        crate::media_io::WAKE
+    } else {
+        Duration::from_secs(10)
+    }
+}
+
+#[test]
+fn remote_scan_grants_extra_time_only_until_progress() {
+    assert!(!remote_stalled(true, Duration::from_secs(25)));
+    assert!(remote_stalled(true, Duration::from_secs(45)));
+    assert!(remote_stalled(false, Duration::from_secs(10)));
+}
+
+#[test]
+fn scan_activity_counts_non_audio_tree_entries() {
+    let progress = ScanProgress::new();
+    progress.begin_collection();
+    assert_eq!(progress.activity(), 0);
+    progress.note_activity();
+    progress.note_activity();
+    assert_eq!(progress.activity(), 2);
+    assert_eq!(progress.snapshot().discovered, 0);
+    progress.begin_collection();
+    assert_eq!(progress.activity(), 0);
+}
+
 impl ScanProgress {
     pub fn new() -> Self {
         Self::default()
@@ -1858,7 +1904,29 @@ impl ScanProgress {
         }
     }
 
+    pub(crate) fn storage_idle_since(&self) -> Option<Instant> {
+        *self
+            .inner
+            .storage_idle_since
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+    }
+    fn set_idle_since(&self, since: Option<Instant>) {
+        *self
+            .inner
+            .storage_idle_since
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = since;
+    }
+    pub(crate) fn activity(&self) -> u64 {
+        self.inner.activity.load(AtomicOrdering::Relaxed)
+    }
+    pub(crate) fn note_activity(&self) {
+        self.inner.activity.fetch_add(1, AtomicOrdering::Relaxed);
+    }
     fn begin_collection(&self) {
+        self.set_idle_since(None);
+        self.inner.activity.store(0, AtomicOrdering::Relaxed);
         self.inner.preparing.store(true, AtomicOrdering::Relaxed);
         self.inner.discovered.store(0, AtomicOrdering::Relaxed);
         self.inner.total.store(0, AtomicOrdering::Relaxed);
@@ -1879,6 +1947,7 @@ impl ScanProgress {
             self.inner
                 .processed
                 .fetch_add(count, AtomicOrdering::Relaxed);
+            self.note_activity();
         }
     }
 }
@@ -1909,8 +1978,15 @@ struct RemoteCollect {
 
 /// Must run on a helper thread: every filesystem call on a FUSE/SMB root can
 /// block indefinitely if the remote mount is unresponsive.
-fn collect_remote_root(path: &Path, progress: Option<ScanProgress>) -> Result<RemoteCollect, ()> {
-    let metadata = match fs::metadata(path) {
+fn collect_remote_root(
+    path: &Path,
+    progress: Option<ScanProgress>,
+    stop: &AtomicBool,
+) -> Result<RemoteCollect, ()> {
+    let metadata = match crate::media_io::open_with_retry(
+        || fs::metadata(path),
+        || stop.load(AtomicOrdering::Relaxed),
+    ) {
         Ok(meta) => meta,
         Err(_) => return Err(()),
     };
@@ -1946,7 +2022,7 @@ fn collect_remote_root(path: &Path, progress: Option<ScanProgress>) -> Result<Re
         &mut files,
         &mut files_seen,
         &mut report,
-        None,
+        Some(stop),
         progress.as_ref(),
     );
     Ok(RemoteCollect {
@@ -1980,6 +2056,9 @@ fn run_remote_worker(
         for path in &files[start..end] {
             if stop.load(AtomicOrdering::Relaxed) {
                 break;
+            }
+            if let Some(progress) = &progress {
+                progress.note_activity();
             }
             let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 scan_file(path, known.as_ref())
@@ -2056,13 +2135,16 @@ pub fn scan_paths_incremental(
             let (tx, rx) = mpsc::channel::<Result<RemoteCollect, ()>>();
             let probe_path = path.clone();
             let probe_progress = progress.cloned();
+            let stop = Arc::new(AtomicBool::new(false));
+            let probe_stop = stop.clone();
             let _ = std::thread::Builder::new()
                 .name("Shoal scan remote collect".into())
                 .spawn(move || {
-                    let result = collect_remote_root(&probe_path, probe_progress);
+                    let result = collect_remote_root(&probe_path, probe_progress, &probe_stop);
                     let _ = tx.send(result);
                 });
-            let mut last_discovered = progress.map(|p| p.snapshot().discovered).unwrap_or(0);
+            let mut cold = true;
+            let mut last_seen_activity = progress.map(|p| p.activity()).unwrap_or(0);
             let mut last_activity = Instant::now();
             let mut collected: Option<RemoteCollect> = None;
             loop {
@@ -2080,11 +2162,16 @@ pub fn scan_paths_incremental(
                         break;
                     }
                     Err(mpsc::RecvTimeoutError::Timeout) => {
-                        let discovered = progress.map(|p| p.snapshot().discovered).unwrap_or(0);
-                        if discovered != last_discovered {
-                            last_discovered = discovered;
+                        let activity = progress.map(|p| p.activity()).unwrap_or(0);
+                        if activity != last_seen_activity {
+                            cold = false;
+                            last_seen_activity = activity;
                             last_activity = Instant::now();
-                        } else if last_activity.elapsed() > Duration::from_secs(10) {
+                        }
+                        if let Some(p) = progress {
+                            p.set_idle_since(Some(last_activity));
+                        }
+                        if remote_stalled(cold, last_activity.elapsed()) {
                             report.incomplete_roots.push(path.clone());
                             break;
                         }
@@ -2094,6 +2181,10 @@ pub fn scan_paths_incremental(
                         break;
                     }
                 }
+            }
+            stop.store(true, AtomicOrdering::Relaxed);
+            if let Some(p) = progress {
+                p.set_idle_since(None);
             }
             if report.cancelled {
                 break;
@@ -2205,7 +2296,8 @@ pub fn scan_paths_incremental(
             }
             drop(tx);
             let mut received = 0usize;
-            let mut last_processed = progress.map(|p| p.snapshot().processed).unwrap_or(0);
+            let mut cold = true;
+            let mut last_seen_activity = progress.map(|p| p.activity()).unwrap_or(0);
             let mut last_activity = Instant::now();
             while received < worker_count {
                 if cancelled() {
@@ -2216,17 +2308,26 @@ pub fn scan_paths_incremental(
                 }
                 match rx.recv_timeout(Duration::from_millis(200)) {
                     Ok(local) => {
+                        cold = false;
+                        if let Some(p) = progress {
+                            p.set_idle_since(None);
+                        }
                         received += 1;
                         worker_merged.merge(local);
                         last_activity = Instant::now();
-                        last_processed = progress.map(|p| p.snapshot().processed).unwrap_or(0);
+                        last_seen_activity = progress.map(|p| p.activity()).unwrap_or(0);
                     }
                     Err(mpsc::RecvTimeoutError::Timeout) => {
-                        let processed = progress.map(|p| p.snapshot().processed).unwrap_or(0);
-                        if processed != last_processed {
-                            last_processed = processed;
+                        let activity = progress.map(|p| p.activity()).unwrap_or(0);
+                        if activity != last_seen_activity {
+                            cold = false;
+                            last_seen_activity = activity;
                             last_activity = Instant::now();
-                        } else if last_activity.elapsed() > Duration::from_secs(10) {
+                        }
+                        if let Some(p) = progress {
+                            p.set_idle_since(Some(last_activity));
+                        }
+                        if remote_stalled(cold, last_activity.elapsed()) {
                             stop.store(true, AtomicOrdering::Relaxed);
                             remote_abandoned = true;
                             break;
@@ -2237,6 +2338,9 @@ pub fn scan_paths_incremental(
                         break;
                     }
                 }
+            }
+            if let Some(p) = progress {
+                p.set_idle_since(None);
             }
             if remote_abandoned && !report.cancelled {
                 plan.complete = false;
@@ -2591,7 +2695,7 @@ fn dsd_format_name(sample_rate: u32) -> &'static str {
         r if r <= 6_000_000 => "DSD128",
         r if r <= 12_000_000 => "DSD256",
         r if r <= 24_000_000 => "DSD512",
-        _ => "DSD",
+        _ => "DSD1024",
     }
 }
 
@@ -2663,12 +2767,21 @@ fn collect_files(
     if *files_seen >= MAX_SCAN_FILES {
         return false;
     }
-    let read_dir = match fs::read_dir(dir) {
+    let read_dir = match crate::media_io::open_with_retry(
+        || fs::read_dir(dir),
+        || cancel.is_some_and(|flag| flag.load(AtomicOrdering::Relaxed)),
+    ) {
         Ok(rd) => rd,
         Err(_) => return false,
     };
+    if let Some(progress) = progress {
+        progress.note_activity();
+    }
     let mut entries: Vec<fs::DirEntry> = Vec::new();
     for entry in read_dir {
+        if let Some(progress) = progress {
+            progress.note_activity();
+        }
         match entry {
             Ok(entry) => entries.push(entry),
             Err(_) => return false,
@@ -2679,6 +2792,9 @@ fn collect_files(
     let mut complete = true;
     let mut subdirs: Vec<PathBuf> = Vec::new();
     for entry in entries {
+        if let Some(progress) = progress {
+            progress.note_activity();
+        }
         if cancel.is_some_and(|flag| flag.load(AtomicOrdering::Relaxed)) {
             report.cancelled = true;
             return false;
@@ -3142,6 +3258,15 @@ mod tests {
         assert_eq!(lossy.format_short(), "MP3 320");
         assert_eq!(lossy.bit_depth_label(), "—");
         assert!(!lossy.is_lossless());
+        assert!(lossy.is_mp3());
+        let mut mp3_ext = t1.clone();
+        mp3_ext.format = "OGG".to_string();
+        mp3_ext.path = Some(std::path::PathBuf::from("track.MP3"));
+        assert!(mp3_ext.is_mp3());
+        let mut flac = t1.clone();
+        flac.format = "FLAC".to_string();
+        flac.path = Some(std::path::PathBuf::from("track.flac"));
+        assert!(!flac.is_mp3());
 
         let mut mono = t1.clone();
         mono.channels = 1;

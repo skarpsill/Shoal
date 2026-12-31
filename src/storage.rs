@@ -186,6 +186,8 @@ pub(crate) struct SessionSnapshot {
     pub selected_smart_key: Option<String>,
     pub selected_folder: Option<PathBuf>,
     pub expanded_folders: Vec<PathBuf>,
+    #[serde(default)]
+    pub audio_tab: String,
 }
 
 pub(crate) fn load_session() -> Option<SessionSnapshot> {
@@ -601,6 +603,7 @@ mod tests {
             selected_smart_key: Some("Artist".to_string()),
             selected_folder: Some(PathBuf::from("/music/album")),
             expanded_folders: vec![PathBuf::from("/music"), PathBuf::from("/music/album")],
+            audio_tab: "mp3_experimental".to_string(),
         };
         save_session_to(&dir.0, &snapshot).expect("save session");
         let loaded = load_session_from(&dir.0).expect("load session");
@@ -610,6 +613,13 @@ mod tests {
         assert_eq!(loaded.queue_pos, 1);
         assert_eq!(loaded.selected_playlist, Some(2));
         assert_eq!(loaded.expanded_folders.len(), 2);
+        assert_eq!(loaded.audio_tab, "mp3_experimental");
+
+        // Legacy session JSON without audio_tab opens the default audio tab.
+        let legacy: SessionSnapshot =
+            serde_json::from_str(r#"{"view":"tracks","queue":[1]}"#).expect("legacy session");
+        assert_eq!(legacy.view, "tracks");
+        assert!(legacy.audio_tab.is_empty());
 
         fs::write(dir.0.join("session.json"), b"garbage").expect("corrupt session");
         assert!(load_session_from(&dir.0).is_none());

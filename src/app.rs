@@ -5,6 +5,7 @@ mod asio_manager;
 mod bench_tests;
 mod chrome;
 mod covers;
+mod disk_wait;
 mod import;
 mod input;
 mod overlays;
@@ -124,15 +125,17 @@ pub(crate) enum AudioTab {
     Volume,
     Processing,
     Room,
+    Mp3Experimental,
 }
 
 impl AudioTab {
-    pub(crate) const ALL: [Self; 5] = [
+    pub(crate) const ALL: [Self; 6] = [
         Self::Output,
         Self::Equalizer,
         Self::Volume,
         Self::Processing,
         Self::Room,
+        Self::Mp3Experimental,
     ];
     pub(crate) fn label(self) -> &'static str {
         match self {
@@ -141,6 +144,7 @@ impl AudioTab {
             Self::Volume => crate::i18n::t("audio.tab.volume"),
             Self::Processing => crate::i18n::t("audio.tab.processing"),
             Self::Room => crate::i18n::t("audio.tab.room"),
+            Self::Mp3Experimental => crate::i18n::t("audio.tab.mp3"),
         }
     }
     pub(crate) fn key(self) -> &'static str {
@@ -150,6 +154,7 @@ impl AudioTab {
             Self::Volume => "volume",
             Self::Processing => "processing",
             Self::Room => "room",
+            Self::Mp3Experimental => "mp3_experimental",
         }
     }
     pub(crate) fn from_key(key: &str) -> Option<Self> {
@@ -159,6 +164,7 @@ impl AudioTab {
             "volume" => Some(Self::Volume),
             "processing" | "effects" => Some(Self::Processing),
             "room" => Some(Self::Room),
+            "mp3" | "mp3_experimental" | "experimental" => Some(Self::Mp3Experimental),
             _ => None,
         }
     }
@@ -196,6 +202,8 @@ pub(crate) struct SignalView {
     pub eq_active: bool,
     pub fallback: bool,
     pub dop_active: bool,
+    pub native_dsd_active: bool,
+    pub mp3_enhance_active: bool,
 }
 
 pub struct ShoalApp {
@@ -257,6 +265,7 @@ pub struct ShoalApp {
     scan_rx: Option<Receiver<ScanReport>>,
     scan_cancel: Arc<AtomicBool>,
     scan_progress: Arc<ScanProgress>,
+    disk_wait: disk_wait::DiskWait,
     scan_started: Instant,
     pub(crate) scan_label: String,
     pub(crate) interface_reports: Vec<AudioInterfaceReport>,
@@ -381,8 +390,11 @@ impl ShoalApp {
             .iter()
             .position(|d| {
                 let raw = d.raw_name.to_lowercase();
-                d.path != crate::audio::OutputPath::WasapiExclusive
-                    && !raw.contains("discard")
+                !matches!(
+                    d.path,
+                    crate::audio::OutputPath::WasapiExclusive
+                        | crate::audio::OutputPath::CoreAudioHog
+                ) && !raw.contains("discard")
                     && !raw.contains("null")
                     && (raw == "default"
                         || raw.contains("pipewire")
@@ -392,8 +404,11 @@ impl ShoalApp {
             .or_else(|| {
                 output_devices.iter().position(|d| {
                     let raw = d.raw_name.to_lowercase();
-                    d.path != crate::audio::OutputPath::WasapiExclusive
-                        && !raw.contains("discard")
+                    !matches!(
+                        d.path,
+                        crate::audio::OutputPath::WasapiExclusive
+                            | crate::audio::OutputPath::CoreAudioHog
+                    ) && !raw.contains("discard")
                         && !raw.contains("null")
                 })
             })
@@ -492,6 +507,11 @@ impl ShoalApp {
         }
         let audio_tab = crate::env_first(&["SHOAL_AUDIO_TAB", "PLAYCRAFT_AUDIO_TAB"])
             .and_then(|v| AudioTab::from_key(&v))
+            .or_else(|| {
+                session
+                    .as_ref()
+                    .and_then(|s| AudioTab::from_key(&s.audio_tab))
+            })
             .unwrap_or(AudioTab::Output);
 
         Self {
@@ -549,6 +569,7 @@ impl ShoalApp {
             scan_rx: None,
             scan_cancel: Arc::new(AtomicBool::new(false)),
             scan_progress: Arc::new(ScanProgress::new()),
+            disk_wait: Default::default(),
             scan_started: Instant::now(),
             scan_label: String::new(),
             interface_reports: Vec::new(),
@@ -608,6 +629,8 @@ impl ShoalApp {
                 eq_active: dsp_active,
                 fallback: false,
                 dop_active: info.dop_active,
+                native_dsd_active: info.native_dsd_active,
+                mp3_enhance_active: info.mp3_enhance_active,
             }
         } else if let Some(track) = self.current_track() {
             let base_rate = if track.is_dsd() {
@@ -627,25 +650,43 @@ impl ShoalApp {
                 .output_devices
                 .get(self.selected_device)
                 .map_or(crate::audio::OutputPath::Unknown, |d| d.path);
+            let native_dsd_active = self.engine_error.is_none()
+                && track.is_dsd()
+                && path == crate::audio::OutputPath::AlsaHw
+                && matches!(self.audio.dsd_mode, DsdMode::Native)
+                && !resampled
+                && !dsp_active;
             let dop_active = self.engine_error.is_none()
+                && !native_dsd_active
                 && track.is_dsd()
                 && path.allows_dop()
                 && matches!(self.audio.dsd_mode, DsdMode::Dop)
                 && !resampled
                 && !dsp_active
                 && !self.audio.volume_active();
-            let bit_perfect = self.engine_error.is_none()
-                && !dop_active
-                && !resampled
-                && !dsp_active
-                && !self.audio.volume_active()
-                && path.is_direct()
-                && !self.audio.output_format.dither;
+            let mp3_bitrate = track.bitrate_kbps.min(u16::MAX as u32) as u16;
+            let mp3_enhance_active =
+                track.is_mp3() && self.audio.mp3_enhance.active_for(mp3_bitrate, out_rate);
+            let bit_perfect = !mp3_enhance_active
+                && (native_dsd_active
+                    || (self.engine_error.is_none()
+                        && !dop_active
+                        && !resampled
+                        && !dsp_active
+                        && !self.audio.volume_active()
+                        && path.is_direct()
+                        && !self.audio.output_format.dither));
             SignalView {
                 device_name: self.device_display_name(),
-                out_rate,
+                out_rate: if native_dsd_active {
+                    track.sample_rate / 32
+                } else {
+                    out_rate
+                },
                 channels: 2,
-                format_label: if dop_active {
+                format_label: if native_dsd_active {
+                    "Native DSD · DSD_U32_BE".to_owned()
+                } else if dop_active {
                     crate::i18n::t("common.dop_24bit").to_owned()
                 } else {
                     "PCM".to_owned()
@@ -656,6 +697,8 @@ impl ShoalApp {
                 eq_active: dsp_active,
                 fallback: self.engine_error.is_some() && !self.screenshot_mode,
                 dop_active,
+                native_dsd_active,
+                mp3_enhance_active,
             }
         } else {
             SignalView {
@@ -669,6 +712,8 @@ impl ShoalApp {
                 eq_active: dsp_active,
                 fallback: self.engine_error.is_some() && !self.screenshot_mode,
                 dop_active: false,
+                native_dsd_active: false,
+                mp3_enhance_active: false,
             }
         }
     }
@@ -733,10 +778,11 @@ impl ShoalApp {
             selected_smart_key: self.selected_smart.as_ref().map(|s| s.key.clone()),
             selected_folder: self.selected_folder.clone(),
             expanded_folders: self.expanded_folders.iter().cloned().collect(),
+            audio_tab: self.audio_tab.key().to_string(),
         }
     }
 
-    fn persist_session(&mut self) {
+    pub(crate) fn persist_session(&mut self) {
         if self.screenshot_mode {
             return;
         }
@@ -1293,7 +1339,7 @@ impl eframe::App for ShoalApp {
         if self.asio_confirm {
             self.confirm_asio(&ctx);
         }
-        self.draw_toast(&ctx);
+        self.draw_disk_wait(&ctx);
         self.draw_drop_overlay(&ctx);
         self.handle_screenshot(&ctx);
 

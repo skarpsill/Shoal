@@ -5,8 +5,7 @@ out=$PWD/target/packages
 mkdir -p "$out"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml)
-version=${version/-beta./~beta.}
+version=$(packaging/package-version.sh)
 mkdir -p "$work"/{BUILD,BUILDROOT,SOURCES,SPECS,RPMS,SRPMS}
 packaging/linux/install.sh "$work/stage/usr" "${1:-target/release/shoal}"
 tar -C "$work/stage" -czf "$work/SOURCES/payload.tar.gz" usr

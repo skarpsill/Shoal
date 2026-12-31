@@ -44,8 +44,8 @@
 //! validation, streaming and seeking. DSD is decoded by the separate DSD
 //! module. Fixtures are checked against WavPack 5.9.0.
 
-mod dsd;
 mod unpack;
+mod wavpack_dsd;
 mod words;
 
 use std::collections::VecDeque;
@@ -56,9 +56,9 @@ use std::path::{Path, PathBuf};
 use super::{Md5, Md5Status, RawSource};
 use crate::audio::dsp::channel::{downmix_frame, ChannelLayout};
 use crate::audio::types::DsdPcmRatio;
-use dsd::WavPackDsdPcmSource;
-pub(crate) use dsd::WavPackDsdReader;
 use unpack::decode_pcm_block;
+use wavpack_dsd::WavPackDsdPcmSource;
+pub(crate) use wavpack_dsd::WavPackDsdReader;
 
 pub(super) const ID_DECORR_TERMS: u8 = 0x2;
 pub(super) const ID_DECORR_WEIGHTS: u8 = 0x3;

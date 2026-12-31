@@ -27,7 +27,17 @@ fn decoded_source_rate(track: &Track, settings: &AudioSettings) -> u32 {
 /// Whether the next queue item can share the current output callback/stream.
 /// Mixed-format folders must classify each transition: different source rates,
 /// DoP-only stereo DSD or PCM↔DoP go through the reopen fallback instead.
-fn gapless_track_compatible(info: &OutputInfo, next: &Track, settings: &AudioSettings) -> bool {
+fn gapless_track_compatible(
+    info: &OutputInfo,
+    current: &Track,
+    next: &Track,
+    settings: &AudioSettings,
+) -> bool {
+    // The experimental MP3 enhancer is per-track (bitrate/cutoff/state) and
+    // must never leak across a gapless boundary in either direction.
+    if current.is_mp3() || next.is_mp3() {
+        return false;
+    }
     let current_source_rate = info.source_rate.max(1);
     if info.dop_active {
         next.is_dsd() && matches!(next.channels, 0 | 2) && next.sample_rate == current_source_rate
@@ -186,12 +196,16 @@ impl ShoalApp {
                 OutputPath::WasapiShared | OutputPath::WasapiExclusive
             )
         });
+        let coreaudio_hog = selected.is_some_and(|d| d.path == OutputPath::CoreAudioHog);
         // Release the previous client before trying to acquire the same endpoint.
         if wasapi
-            || self
-                .engine
-                .as_ref()
-                .is_some_and(|e| e.info().path == OutputPath::WasapiExclusive)
+            || coreaudio_hog
+            || self.engine.as_ref().is_some_and(|e| {
+                matches!(
+                    e.info().path,
+                    OutputPath::WasapiExclusive | OutputPath::CoreAudioHog
+                )
+            })
         {
             self.engine = None;
         }
@@ -212,7 +226,8 @@ impl ShoalApp {
         );
         let mut native_fallback = false;
         let selected_native = selected.is_some_and(OutputDevice::is_direct);
-        let dop_requested = track.is_dsd() && self.audio.dsd_mode == DsdMode::Dop;
+        let dop_requested =
+            track.is_dsd() && matches!(self.audio.dsd_mode, DsdMode::Dop | DsdMode::Native);
         // Do not silently move DoP playback onto a system mixer: markers and the
         // exact DoP carrier rate are destroyed there. Only non-DoP playback may
         // fall back to a non-native output.
@@ -239,20 +254,32 @@ impl ShoalApp {
         }
         match result {
             Ok(engine) => {
-                let dop_fallback = track.is_dsd()
-                    && self.audio.dsd_mode == DsdMode::Dop
-                    && !engine.info().dop_active;
-                let dop_reason = if dop_fallback {
-                    engine.dop_fallback().map(ToOwned::to_owned)
+                let dsd_fallback = track.is_dsd()
+                    && match self.audio.dsd_mode {
+                        DsdMode::Dop => !engine.info().dop_active,
+                        DsdMode::Native => !engine.info().native_dsd_active,
+                        DsdMode::Pcm => false,
+                    };
+                let dsd_reason = if dsd_fallback {
+                    engine.dsd_fallback().map(ToOwned::to_owned)
                 } else {
                     None
                 };
+                let dop_fallback = dsd_fallback;
                 let path_reason = engine.info().path_fallback.clone();
                 if path_reason.is_some() {
-                    if let Some(shared) = self
-                        .output_devices
-                        .get(self.selected_device)
-                        .and_then(|d| d.wasapi_variant(OutputPath::WasapiShared))
+                    if let Some(shared) =
+                        self.output_devices
+                            .get(self.selected_device)
+                            .and_then(|d| match d.path {
+                                OutputPath::WasapiExclusive => {
+                                    d.wasapi_variant(OutputPath::WasapiShared)
+                                }
+                                OutputPath::CoreAudioHog => {
+                                    d.coreaudio_variant(OutputPath::CoreAudioShared)
+                                }
+                                _ => None,
+                            })
                     {
                         if let Some(idx) = self
                             .output_devices
@@ -282,7 +309,7 @@ impl ShoalApp {
                         ToastKind::Warn,
                     );
                 } else if dop_fallback {
-                    let msg = match dop_reason {
+                    let msg = match dsd_reason {
                         Some(reason) => {
                             tr!("toast.dop_unavailable_reason", reason = reason)
                         }
@@ -317,6 +344,7 @@ impl ShoalApp {
         self.is_playing = false;
         self.using_fallback = false;
         self.engine_error = Some(err.clone());
+        self.refresh_output_devices();
         self.show_toast(
             format!("{}. {err}", crate::i18n::t("audio.stopped")),
             ToastKind::Error,
@@ -477,7 +505,10 @@ impl ShoalApp {
         let device = &self.output_devices[idx];
         self.audio.native_output = device.is_direct();
         self.audio.device_key = device.key();
-        if device.path == OutputPath::WasapiExclusive {
+        if matches!(
+            device.path,
+            OutputPath::WasapiExclusive | OutputPath::CoreAudioHog
+        ) {
             self.show_toast(
                 crate::i18n::t("audio.output.exclusive_warning"),
                 ToastKind::Warn,
@@ -527,14 +558,18 @@ impl ShoalApp {
         }
     }
 
-    pub(crate) fn set_dsd_dop(&mut self, value: bool) {
-        let mode = if value { DsdMode::Dop } else { DsdMode::Pcm };
+    pub(crate) fn set_dsd_mode(&mut self, mode: DsdMode) {
         if mode == self.audio.dsd_mode {
             return;
         }
         self.audio.dsd_mode = mode;
         self.mark_settings_dirty();
         self.restart_current_if_active();
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn set_dsd_dop(&mut self, value: bool) {
+        self.set_dsd_mode(if value { DsdMode::Dop } else { DsdMode::Pcm });
     }
 
     pub(crate) fn set_dsd_pcm_ratio(&mut self, ratio: DsdPcmRatio) {
@@ -698,7 +733,10 @@ impl ShoalApp {
         let Some(next_track) = self.library.track(next_id).cloned() else {
             return;
         };
-        if !gapless_track_compatible(&info, &next_track, &self.audio) {
+        let Some(current_track) = self.current_track().cloned() else {
+            return;
+        };
+        if !gapless_track_compatible(&info, &current_track, &next_track, &self.audio) {
             self.gapless_prepare_failed_for = Some(current);
             return;
         }
@@ -865,6 +903,9 @@ impl ShoalApp {
 
     pub(super) fn poll_playback(&mut self, ctx: &Context) {
         self.poll_loudness_analysis();
+        if let Some(engine) = &mut self.engine {
+            engine.trace_pcm(false);
+        }
         if let Some(err) = self.engine.as_ref().and_then(AudioEngine::stream_failure) {
             self.stop_output_error(err);
             self.persist_session();
@@ -1127,6 +1168,8 @@ mod tests {
             resampled: false,
             bit_perfect: false,
             dop_active,
+            native_dsd_active: false,
+            mp3_enhance_active: false,
             path: OutputPath::AlsaHw,
             path_fallback: None,
             integer_format: true,
@@ -1136,20 +1179,24 @@ mod tests {
     #[test]
     fn gapless_compatibility_classifies_mixed_folder_transitions() {
         let settings = AudioSettings::default();
+        let flac = compat_track("FLAC", 48_000, 2);
         // PCM output at 48 kHz accepts same-rate PCM files of any format.
         let pcm48 = compat_info(false, 48_000);
         assert!(gapless_track_compatible(
             &pcm48,
+            &flac,
             &compat_track("FLAC", 48_000, 2),
             &settings
         ));
         assert!(gapless_track_compatible(
             &pcm48,
+            &flac,
             &compat_track("WAV", 48_000, 6),
             &settings
         ));
         assert!(!gapless_track_compatible(
             &pcm48,
+            &flac,
             &compat_track("ALAC", 44_100, 2),
             &settings
         ));
@@ -1157,17 +1204,20 @@ mod tests {
         // compatible, while a 176.4 kHz PCM file shares the same callback.
         assert!(!gapless_track_compatible(
             &pcm48,
+            &flac,
             &compat_track("DSD64", 2_822_400, 2),
             &settings
         ));
         let pcm176 = compat_info(false, 176_400);
         assert!(gapless_track_compatible(
             &pcm176,
+            &flac,
             &compat_track("DSD64", 2_822_400, 2),
             &settings
         ));
         assert!(gapless_track_compatible(
             &pcm176,
+            &flac,
             &compat_track("FLAC", 176_400, 2),
             &settings
         ));
@@ -1175,23 +1225,33 @@ mod tests {
         let dop = compat_info(true, 2_822_400);
         assert!(gapless_track_compatible(
             &dop,
+            &flac,
             &compat_track("DSD64", 2_822_400, 2),
             &settings
         ));
         assert!(!gapless_track_compatible(
             &dop,
+            &flac,
             &compat_track("DSD128", 5_644_800, 2),
             &settings
         ));
         assert!(!gapless_track_compatible(
             &dop,
+            &flac,
             &compat_track("DSD64", 2_822_400, 1),
             &settings
         ));
         assert!(!gapless_track_compatible(
             &dop,
+            &flac,
             &compat_track("FLAC", 176_400, 2),
             &settings
         ));
+        // MP3 transitions reopen the engine so the per-track enhancer is
+        // created/removed with the right bitrate, cutoff and clean state.
+        let mp3 = compat_track("MP3", 48_000, 2);
+        assert!(!gapless_track_compatible(&pcm48, &mp3, &flac, &settings));
+        assert!(!gapless_track_compatible(&pcm48, &flac, &mp3, &settings));
+        assert!(!gapless_track_compatible(&pcm48, &mp3, &mp3, &settings));
     }
 }

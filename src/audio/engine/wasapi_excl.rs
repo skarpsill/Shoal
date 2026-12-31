@@ -1,6 +1,6 @@
 //! One COM apartment per active exclusive render client. Only owned audio
 //! state, a stop flag and status messages cross the apartment boundary.
-use super::{dop, pcm, wasapi_format::Format, EngineBackend};
+use super::{dop_worker as dop, pcm, wasapi_format::Format, EngineBackend};
 use crate::audio::OutputBitDepth;
 use cpal::SampleFormat;
 use std::sync::{
@@ -233,6 +233,7 @@ fn renderer(
             ))
         }
         EngineBackend::Dop(shared) => Box::new(dop::renderer::<i32>(shared)),
+        EngineBackend::NativeDsd(_) => Box::new(|samples: &mut [i32]| samples.fill(0)),
     };
     Box::new(move |bytes| {
         render(&mut samples);

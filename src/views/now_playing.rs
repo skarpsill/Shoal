@@ -489,7 +489,8 @@ impl ShoalApp {
         let sv = self.signal_view();
         let track = self.current_track();
         let dsd_source = track.map(|t| t.is_dsd()).unwrap_or(false);
-        let dsd_pcm = dsd_source && !sv.dop_active && !sv.fallback;
+        let dsd_pcm = dsd_source && !sv.dop_active && !sv.native_dsd_active && !sv.fallback;
+        let mp3_active = sv.mp3_enhance_active;
         let state_good = sv.bit_perfect && !dsd_pcm;
         gradient_round_rect(
             p,
@@ -530,10 +531,14 @@ impl ShoalApp {
             1.6,
         );
         // badge
-        let (badge_text, badge_col) = if sv.dop_active {
+        let (badge_text, badge_col) = if sv.native_dsd_active {
+            (crate::i18n::t("signal.badge_dsd_native"), MINT)
+        } else if sv.dop_active {
             (crate::i18n::t("signal.badge_dsd_dop"), MINT)
         } else if dsd_pcm {
             (crate::i18n::t("signal.badge_dsd_pcm"), GOLD)
+        } else if mp3_active {
+            (crate::i18n::t("signal.badge_mp3"), GOLD)
         } else if sv.bit_perfect {
             (crate::i18n::t("signal.badge_bit_perfect"), MINT)
         } else if sv.resampled {
@@ -585,7 +590,7 @@ impl ShoalApp {
         let nodes: [(Icon, String, String, Color32); 4] = [
             (Icon::Disc, src_title, src_sub, GOLD),
             (
-                if dsd_pcm {
+                if dsd_pcm || mp3_active {
                     Icon::Wave
                 } else if eq_active {
                     Icon::Equalizer
@@ -594,6 +599,8 @@ impl ShoalApp {
                 },
                 if dsd_pcm {
                     crate::i18n::t("signal.badge_dsd_pcm").to_owned()
+                } else if mp3_active {
+                    crate::i18n::t("signal.badge_mp3").to_owned()
                 } else if eq_active {
                     crate::i18n::t("signal.eq_15_bands").to_owned()
                 } else {
@@ -601,12 +608,18 @@ impl ShoalApp {
                 },
                 if dsd_pcm {
                     crate::i18n::t("signal.fir_filter").to_owned()
+                } else if mp3_active {
+                    crate::i18n::t("audio.mp3.node_sub").to_owned()
                 } else if eq_active {
                     crate::i18n::t("signal.dsp_enabled").to_owned()
                 } else {
                     crate::i18n::t("signal.direct_signal").to_owned()
                 },
-                if dsd_pcm || eq_active { GOLD } else { MINT },
+                if dsd_pcm || mp3_active || eq_active {
+                    GOLD
+                } else {
+                    MINT
+                },
             ),
             (
                 Icon::Device,
@@ -634,7 +647,7 @@ impl ShoalApp {
         for (i, (icon, title, sub, accent)) in nodes.iter().enumerate() {
             let x = rect.left() + 18.0 + (node_w + conn) * i as f32;
             let nr = Rect::from_min_size(Pos2::new(x, nodes_top), Vec2::new(node_w, nodes_h));
-            let node_fill = if i == 1 && (eq_active || dsd_pcm) {
+            let node_fill = if i == 1 && (eq_active || dsd_pcm || mp3_active) {
                 Color32::from_rgb(24, 30, 38)
             } else {
                 Color32::from_rgb(14, 21, 32)

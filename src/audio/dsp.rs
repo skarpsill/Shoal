@@ -4,6 +4,7 @@ pub(crate) mod convolution;
 pub(crate) mod crossfeed;
 pub(crate) mod dither;
 pub(crate) mod eq;
+pub(crate) mod mp3_enhance;
 pub(crate) mod resample;
 
 pub(crate) fn clamp_volume(volume: f32) -> f32 {

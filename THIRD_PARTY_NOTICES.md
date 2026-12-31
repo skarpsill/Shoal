@@ -2,7 +2,7 @@
 
 ## WavPack decoding algorithms
 
-`src/audio/formats/wavpack/` (`mod.rs`, `words.rs`, `unpack.rs`, `dsd.rs`) is a
+`src/audio/formats/wavpack.rs` and `src/audio/formats/wavpack/` (`words.rs`, `unpack.rs`, `wavpack_dsd.rs`) form a
 Rust port of portions of the WavPack 5 reference decoder: entropy decoding and
 log/exp tables (`read_words.c`, `entropy_utils.c`), decorrelation/unpack, hybrid
 lossy and hybrid lossless `.wvc` reconstruction with shaping weights, cross

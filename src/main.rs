@@ -5,6 +5,7 @@ mod i18n;
 mod app;
 mod art;
 mod audio;
+mod media_io;
 mod model;
 mod settings;
 mod storage;

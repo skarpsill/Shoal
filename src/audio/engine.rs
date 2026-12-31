@@ -1,12 +1,16 @@
-mod dop;
+#[cfg(target_os = "macos")]
+mod coreaudio_hog;
+mod diagnostics;
+mod dop_worker;
+mod native_dsd;
 mod network_flac;
-mod output;
+mod output_stream;
 mod pcm;
 #[cfg(windows)]
 mod wasapi_excl;
 #[cfg(any(windows, test))]
 mod wasapi_format;
-use output::{OutputStream, Plan};
+use output_stream::{OutputStream, Plan};
 
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
@@ -20,7 +24,7 @@ use super::device::{
 };
 use super::formats::aiff::AiffRawSource;
 use super::formats::alac::AlacRawSource;
-use super::formats::dsd::{DsdDopSource, DsdRawSource};
+use super::formats::dsd::{DsdDopSource, DsdNativeSource, DsdRawSource};
 use super::formats::flac::FlacRawSource;
 use super::formats::symphonia::SymphoniaRawSource;
 use super::formats::synth::SynthRawSource;
@@ -30,26 +34,30 @@ use super::formats::{Md5Status, RawSource};
 use super::pipeline::SourcePlayer;
 use super::prefetch::Prefetch;
 use super::types::{
-    AudioSettings, DopDspPolicy, DsdMode, DsdPcmRatio, EqSettings, OutputFormatSettings,
+    AudioSettings, DopDspPolicy, DsdMode, DsdPcmRatio, DsdRate, EqSettings, OutputFormatSettings,
     OutputInfo, OutputRatePolicy, VolumeSettings,
 };
 
-use self::dop::{
+use self::dop_worker::{
     build_dop_stream, new_dop_ring, spawn_dop_worker, DopCommands, DopShared, DopWorker,
 };
+use self::native_dsd::{build_native_dsd_output, NativeDsdShared};
 pub(crate) use self::pcm::EngineStats;
 use self::pcm::{
     build_stream, exact_output_bits, new_ring, spawn_worker, EngineShared, PcmWorker,
     RenderCommands,
 };
+use super::OutputPath;
 
 #[derive(Clone)]
 enum EngineBackend {
     Pcm(Arc<EngineShared>),
     Dop(Arc<DopShared>),
+    NativeDsd(Arc<NativeDsdShared>),
 }
 
 pub struct AudioEngine {
+    trace: Option<diagnostics::Trace>,
     backend: EngineBackend,
     stream: OutputStream,
     pcm_worker: Option<PcmWorker>,
@@ -61,6 +69,7 @@ pub struct AudioEngine {
     settings: AudioSettings,
     leveling_gain_db: f64,
     source_exact_bits: Option<u8>,
+    mp3_bitrate_kbps: Option<u16>,
 }
 
 // A decoder may be stuck inside a filesystem read. Signal it immediately,
@@ -68,6 +77,16 @@ pub struct AudioEngine {
 // sources themselves, even if no more tracks are opened.
 static STOPPING: Mutex<Vec<std::thread::JoinHandle<()>>> = Mutex::new(Vec::new());
 const MAX_STOPPING: usize = 4;
+
+/// A stuck read on a remote mount must not lock out local playback. Only
+/// additional remote tracks wait for one of the bounded `STOPPING` slots.
+fn stopping_limits_start(pending: usize, track: &Track) -> bool {
+    pending >= MAX_STOPPING
+        && track
+            .path
+            .as_deref()
+            .is_some_and(crate::model::is_remote_or_fuse_path)
+}
 
 fn retire_workers(stopping: &mut Vec<std::thread::JoinHandle<()>>) {
     let mut i = 0;
@@ -82,6 +101,7 @@ fn retire_workers(stopping: &mut Vec<std::thread::JoinHandle<()>>) {
 
 impl Drop for AudioEngine {
     fn drop(&mut self) {
+        self.trace_pcm(true);
         let mut stopping = STOPPING.lock().unwrap_or_else(|e| e.into_inner());
         retire_workers(&mut stopping);
         if let Some(worker) = self.pcm_worker.as_mut() {
@@ -190,8 +210,21 @@ impl AudioEngine {
                 engine.info.path_fallback = Some(reason);
                 Ok(engine)
             }
+            (Some(d), Err(reason)) if d.path == super::OutputPath::CoreAudioHog => {
+                let shared = d
+                    .coreaudio_variant(super::OutputPath::CoreAudioShared)
+                    .ok_or_else(|| reason.clone())?;
+                let mut engine = open(Some(&shared))
+                    .map_err(|e| format!("CoreAudio hog: {reason}. Shared: {e}"))?;
+                engine.info.path_fallback = Some(reason);
+                Ok(engine)
+            }
             (_, result) => result,
         }
+    }
+
+    pub(crate) fn waiting_for_storage(&self) -> bool {
+        matches!(&self.backend,EngineBackend::Pcm(shared) if shared.storage_wait.load(Ordering::Relaxed))
     }
 
     pub fn stream_failure(&self) -> Option<String> {
@@ -201,6 +234,7 @@ impl AudioEngine {
         match &self.backend {
             EngineBackend::Pcm(shared) => shared.device_error(),
             EngineBackend::Dop(shared) => shared.device_error(),
+            EngineBackend::NativeDsd(shared) => shared.error.get(),
         }
     }
 
@@ -208,6 +242,7 @@ impl AudioEngine {
         match &self.backend {
             EngineBackend::Pcm(shared) => shared.decoder_error(),
             EngineBackend::Dop(shared) => shared.decoder_error(),
+            EngineBackend::NativeDsd(_) => None,
         }
     }
 
@@ -230,6 +265,9 @@ impl AudioEngine {
                     Err("gapless: DoP next track is not DSD".into())
                 }
             }
+            EngineBackend::NativeDsd(_) => {
+                Err("gapless: Native DSD next track is not supported".into())
+            }
         }
     }
 
@@ -237,6 +275,7 @@ impl AudioEngine {
         match &self.backend {
             EngineBackend::Pcm(shared) => shared.cancel_prepared_next(),
             EngineBackend::Dop(shared) => shared.cancel_prepared_next(),
+            EngineBackend::NativeDsd(_) => {}
         }
     }
 
@@ -244,6 +283,7 @@ impl AudioEngine {
         match &self.backend {
             EngineBackend::Pcm(shared) => shared.take_prepare_error(),
             EngineBackend::Dop(shared) => shared.take_prepare_error(),
+            EngineBackend::NativeDsd(_) => None,
         }
     }
 
@@ -251,6 +291,7 @@ impl AudioEngine {
         match &self.backend {
             EngineBackend::Pcm(shared) => shared.take_track_transitions(),
             EngineBackend::Dop(shared) => shared.take_track_transitions(),
+            EngineBackend::NativeDsd(_) => 0,
         }
     }
 
@@ -273,7 +314,7 @@ impl AudioEngine {
         {
             let mut stopping = STOPPING.lock().unwrap_or_else(|e| e.into_inner());
             retire_workers(&mut stopping);
-            if stopping.len() >= MAX_STOPPING {
+            if stopping_limits_start(stopping.len(), track) {
                 return Err(crate::i18n::t("audio.waiting_for_reads").to_owned());
             }
         }
@@ -282,34 +323,124 @@ impl AudioEngine {
         } else {
             0.0
         };
-        let (device, raw_name, output_path) = resolve_device(selected)?;
+        let (device, raw_name, pcm_id, output_path) = resolve_device(selected)?;
         let device_name = host_display_name(output_path, &raw_name);
 
         let processing_requested =
             settings.dsp_active() || leveling_gain_db.abs() > 0.01 || settings.volume_active();
 
+        // DSD attempt order: Native (ALSA hw DSD_U32_BE) → DoP → PCM.
+        let mut fallback_notes: Vec<String> = Vec::new();
+        let wants_native = settings.dsd_mode == DsdMode::Native;
+        let wants_dop = matches!(settings.dsd_mode, DsdMode::Dop | DsdMode::Native);
+        if track.is_dsd() && wants_native {
+            if processing_requested && settings.dop_dsp_policy == DopDspPolicy::AutoPcm {
+                fallback_notes.push(format!(
+                    "Native DSD: {}",
+                    crate::i18n::t("error.dop_dsp_active")
+                ));
+            } else if let Some(path) = track.path.as_deref() {
+                if output_path != OutputPath::AlsaHw || !pcm_id.starts_with("hw:") {
+                    fallback_notes
+                        .push("Native DSD: нужен ALSA hw: (не микшер и не системный вывод)".into());
+                } else {
+                    match DsdNativeSource::open(path) {
+                        Err(err) => fallback_notes.push(format!("Native DSD: {err}")),
+                        Ok(mut source) => {
+                            let dsd_rate = source.dsd_rate;
+                            let word_rate = source.word_rate;
+                            if DsdRate::from_native_hz(dsd_rate).is_none() {
+                                fallback_notes.push(format!(
+                                    "Native DSD: неподдерживаемая частота DSD {dsd_rate} Гц"
+                                ));
+                            } else {
+                                let duration =
+                                    if source.duration.is_finite() && source.duration > 0.0 {
+                                        source.duration
+                                    } else {
+                                        track.duration.max(0.0)
+                                    };
+                                let start = clamp_start_secs(start_secs, duration);
+                                source.seek(start);
+                                let start_word = (start * word_rate as f64).floor() as u64;
+                                let muted = settings.volume.muted
+                                    || (settings.volume.mode == super::types::VolumeMode::Internal
+                                        && settings.volume.level_db <= -59.9);
+                                let shared =
+                                    Arc::new(NativeDsdShared::new(source, start_word, muted));
+                                match build_native_dsd_output(&pcm_id, word_rate, shared.clone()) {
+                                    Ok(handle) => {
+                                        shared.playing.store(playing, Ordering::Relaxed);
+                                        let info = OutputInfo {
+                                            device_name: device_name.clone(),
+                                            sample_rate: word_rate,
+                                            channels: 2,
+                                            format_label: "Native DSD · DSD_U32_BE".into(),
+                                            format_bits: 32,
+                                            source_rate: dsd_rate,
+                                            source_bit_depth: 1,
+                                            resampled: false,
+                                            bit_perfect: true,
+                                            dop_active: false,
+                                            native_dsd_active: true,
+                                            mp3_enhance_active: false,
+                                            path: output_path,
+                                            path_fallback: None,
+                                            integer_format: true,
+                                        };
+                                        return Ok(Self {
+                                            backend: EngineBackend::NativeDsd(shared),
+                                            stream: output_stream::OutputStream::NativeDsd(handle),
+                                            pcm_worker: None,
+                                            dop_worker: None,
+                                            info,
+                                            duration,
+                                            dop_fallback: None,
+                                            settings: settings.clone(),
+                                            leveling_gain_db,
+                                            source_exact_bits: None,
+                                            trace: None,
+                                            mp3_bitrate_kbps: None,
+                                        });
+                                    }
+                                    Err(err) => {
+                                        fallback_notes.push(format!("Native DSD: {err}"));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                fallback_notes.push(format!(
+                    "Native DSD: {}",
+                    crate::i18n::t("error.dop_no_dsd_file")
+                ));
+            }
+        }
+
         // DoP is a bit-exact DSD carrier. With active DSP/volume we either
         // fall back to DSD→PCM (AutoPcm policy) or keep DoP and bypass DSP.
-        let mut dop_fallback: Option<String> = None;
-        let dop_allowed = settings.dsd_mode == DsdMode::Dop
+        let mut dop_error: Option<String> = None;
+        let dop_allowed = wants_dop
             && track.is_dsd()
             && !(processing_requested && settings.dop_dsp_policy == DopDspPolicy::AutoPcm);
         if !dop_allowed
-            && settings.dsd_mode == DsdMode::Dop
+            && wants_dop
             && track.is_dsd()
             && processing_requested
             && settings.dop_dsp_policy == DopDspPolicy::AutoPcm
         {
-            dop_fallback = Some(crate::i18n::t("error.dop_dsp_active").to_string());
+            dop_error = Some(crate::i18n::t("error.dop_dsp_active").to_string());
         }
         if dop_allowed {
             match (track.path.as_deref(), output_path.dop_error()) {
                 (None, _) => {
-                    dop_fallback = Some(crate::i18n::t("error.dop_no_dsd_file").to_string());
+                    dop_error = Some(crate::i18n::t("error.dop_no_dsd_file").to_string());
                 }
-                (Some(_), Some(reason)) => dop_fallback = Some(reason.to_owned()),
+                (Some(_), Some(reason)) => dop_error = Some(reason.to_owned()),
                 (Some(path), None) => match DsdDopSource::open(path) {
-                    Err(err) => dop_fallback = Some(err),
+                    Err(err) => dop_error = Some(err),
                     Ok(mut source) => {
                         let dsd_rate = source.dsd_rate;
                         let dop_rate = source.sample_rate;
@@ -320,7 +451,7 @@ impl AudioEngine {
                             &settings.output_format,
                             true,
                         ) {
-                            Err(err) => dop_fallback = Some(err),
+                            Err(err) => dop_error = Some(err),
                             Ok(plan) => {
                                 let raw_duration = source.duration;
                                 let duration = if raw_duration.is_finite() && raw_duration > 0.0 {
@@ -373,6 +504,8 @@ impl AudioEngine {
                                                         || settings.dop_dsp_policy
                                                             == DopDspPolicy::BlockDsp,
                                                     dop_active: true,
+                                                    native_dsd_active: false,
+                                                    mp3_enhance_active: false,
                                                     path: output_path,
                                                     path_fallback: None,
                                                     integer_format: true,
@@ -388,12 +521,14 @@ impl AudioEngine {
                                                     settings: settings.clone(),
                                                     leveling_gain_db,
                                                     source_exact_bits: None,
+                                                    trace: None,
+                                                    mp3_bitrate_kbps: None,
                                                 });
                                             }
-                                            Err(err) => dop_fallback = Some(err),
+                                            Err(err) => dop_error = Some(err),
                                         }
                                     }
-                                    Err(err) => dop_fallback = Some(err),
+                                    Err(err) => dop_error = Some(err),
                                 }
                             }
                         }
@@ -401,6 +536,10 @@ impl AudioEngine {
                 },
             }
         }
+        if let Some(err) = dop_error {
+            fallback_notes.push(format!("DoP: {err}"));
+        }
+        let dop_fallback = (!fallback_notes.is_empty()).then(|| fallback_notes.join("; "));
 
         let raw = open_raw_source(track, settings)?;
 
@@ -425,7 +564,21 @@ impl AudioEngine {
         let (out_rate, out_channels) = plan.layout();
         let start = clamp_start_secs(start_secs, duration);
         let mut player = SourcePlayer::with_audio(raw, out_rate, settings, start);
-        player.defer_output_gain();
+        let is_mp3_track = track.is_mp3();
+        let mp3_bitrate = if is_mp3_track {
+            let b = track.bitrate_kbps.min(u16::MAX as u32) as u16;
+            player.set_mp3_enhancer(settings.mp3_enhance, b, out_rate);
+            Some(b)
+        } else {
+            None
+        };
+        let mp3_enhance_active =
+            mp3_bitrate.is_some_and(|b| settings.mp3_enhance.active_for(b, out_rate));
+        // For MP3 the final volume must run before the look-ahead limiter, so
+        // SourcePlayer owns output gain and the callback stays at unity.
+        if !is_mp3_track {
+            player.defer_output_gain();
+        }
         player.set_volume_now(settings.volume_linear() as f64);
         player.set_leveling_gain_db(leveling_gain_db);
 
@@ -440,6 +593,7 @@ impl AudioEngine {
             commands.clone(),
             consumer,
         ));
+        shared.set_inline_output_gain(is_mp3_track);
 
         let backend = EngineBackend::Pcm(shared.clone());
         let (stream, sample_format) =
@@ -471,8 +625,11 @@ impl AudioEngine {
                 source_exact_bits,
                 output_path.is_direct(),
                 integer_format,
+                mp3_enhance_active,
             ),
             dop_active: false,
+            native_dsd_active: false,
+            mp3_enhance_active,
             path: output_path,
             path_fallback: None,
             integer_format,
@@ -483,6 +640,7 @@ impl AudioEngine {
         Ok(Self {
             backend,
             stream,
+            trace: diagnostics::Trace::start(track, &info, settings),
             pcm_worker: Some(pcm_worker),
             dop_worker: None,
             info,
@@ -491,6 +649,7 @@ impl AudioEngine {
             settings: settings.clone(),
             leveling_gain_db,
             source_exact_bits,
+            mp3_bitrate_kbps: mp3_bitrate,
         })
     }
 
@@ -522,19 +681,34 @@ impl AudioEngine {
                     0.0
                 }
             }
+            EngineBackend::NativeDsd(shared) => {
+                let frames = shared.frames.load(Ordering::Relaxed) as f64;
+                let rate = self.info.sample_rate.max(1) as f64;
+                let pos = frames / rate;
+                if pos.is_finite() {
+                    if self.duration > 0.0 {
+                        pos.min(self.duration)
+                    } else {
+                        pos.max(0.0)
+                    }
+                } else {
+                    0.0
+                }
+            }
         }
     }
 
     pub(crate) fn pcm_stats(&self) -> Option<EngineStats> {
         match &self.backend {
             EngineBackend::Pcm(shared) => Some(shared.stats()),
-            EngineBackend::Dop(_) => None,
+            EngineBackend::Dop(_) | EngineBackend::NativeDsd(_) => None,
         }
     }
     pub fn is_finished(&self) -> bool {
         match &self.backend {
             EngineBackend::Pcm(shared) => shared.finished.load(Ordering::Relaxed),
             EngineBackend::Dop(shared) => shared.finished.load(Ordering::Relaxed),
+            EngineBackend::NativeDsd(shared) => shared.finished.load(Ordering::Relaxed),
         }
     }
 
@@ -544,6 +718,9 @@ impl AudioEngine {
                 shared.playing.store(playing, Ordering::Relaxed);
             }
             EngineBackend::Dop(shared) => {
+                shared.playing.store(playing, Ordering::Relaxed);
+            }
+            EngineBackend::NativeDsd(shared) => {
                 shared.playing.store(playing, Ordering::Relaxed);
             }
         }
@@ -563,6 +740,9 @@ impl AudioEngine {
                 shared.set_volume_linear(clamped);
             }
             EngineBackend::Dop(shared) => {
+                shared.muted.store(clamped <= 0.0001, Ordering::Relaxed);
+            }
+            EngineBackend::NativeDsd(shared) => {
                 shared.muted.store(clamped <= 0.0001, Ordering::Relaxed);
             }
         }
@@ -585,6 +765,9 @@ impl AudioEngine {
             EngineBackend::Dop(shared) => {
                 shared.request_seek(target, self.info.sample_rate.max(1));
             }
+            EngineBackend::NativeDsd(shared) => {
+                shared.request_seek(target, self.info.sample_rate.max(1));
+            }
         }
     }
 
@@ -601,9 +784,18 @@ impl AudioEngine {
         match &self.backend {
             EngineBackend::Pcm(shared) => {
                 shared.update_audio_settings(settings);
+                self.info.mp3_enhance_active = self
+                    .mp3_bitrate_kbps
+                    .is_some_and(|b| settings.mp3_enhance.active_for(b, self.info.sample_rate));
                 self.refresh_bit_perfect();
             }
             EngineBackend::Dop(shared) => {
+                let mute = settings.volume.muted
+                    || (settings.volume.mode == super::types::VolumeMode::Internal
+                        && settings.volume.level_db <= -59.9);
+                shared.muted.store(mute, Ordering::Relaxed);
+            }
+            EngineBackend::NativeDsd(shared) => {
                 let mute = settings.volume.muted
                     || (settings.volume.mode == super::types::VolumeMode::Internal
                         && settings.volume.level_db <= -59.9);
@@ -631,7 +823,7 @@ impl AudioEngine {
                 f32::from_bits(shared.peak_r_bits.load(Ordering::Relaxed)),
                 shared.clip_flag.load(Ordering::Relaxed),
             ),
-            EngineBackend::Dop(_) => (0.0, 0.0, false),
+            EngineBackend::Dop(_) | EngineBackend::NativeDsd(_) => (0.0, 0.0, false),
         }
     }
 
@@ -642,7 +834,7 @@ impl AudioEngine {
                 2 => Md5Status::Mismatch,
                 _ => Md5Status::NotVerified,
             },
-            EngineBackend::Dop(_) => Md5Status::NotVerified,
+            EngineBackend::Dop(_) | EngineBackend::NativeDsd(_) => Md5Status::NotVerified,
         }
     }
 
@@ -661,6 +853,7 @@ impl AudioEngine {
             self.source_exact_bits,
             self.info.path.is_direct(),
             self.info.integer_format,
+            self.info.mp3_enhance_active,
         );
     }
 
@@ -671,6 +864,10 @@ impl AudioEngine {
     /// When DoP was requested for a DSD track but playback fell back to PCM,
     /// returns the concrete reason (unsupported device, rate, format, etc.).
     pub fn dop_fallback(&self) -> Option<&str> {
+        self.dop_fallback.as_deref()
+    }
+
+    pub fn dsd_fallback(&self) -> Option<&str> {
         self.dop_fallback.as_deref()
     }
 }
@@ -805,7 +1002,7 @@ fn is_integer_format(format: SampleFormat) -> bool {
     !matches!(format, SampleFormat::F32 | SampleFormat::F64)
 }
 
-fn bit_perfect_flag(
+pub(crate) fn bit_perfect_flag(
     resampled: bool,
     settings: &AudioSettings,
     leveling_gain_db: f64,
@@ -813,6 +1010,7 @@ fn bit_perfect_flag(
     source_exact_bits: Option<u8>,
     direct: bool,
     integer_format: bool,
+    mp3_enhance_active: bool,
 ) -> bool {
     !resampled
         && !settings.dsp_active()
@@ -821,6 +1019,7 @@ fn bit_perfect_flag(
         && source_exact_bits.is_some_and(|bits| bits > 0 && bits <= format_bits)
         && direct
         && integer_format
+        && !mp3_enhance_active
 }
 
 // Silence unused import warning when compiling without the legacy start()
@@ -880,4 +1079,51 @@ fn pending_read_does_not_block_retirement() {
     assert_eq!(stopping.len(), 1);
     release.send(()).unwrap();
     stopping.pop().unwrap().join().unwrap();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn track_with_path(path: &str) -> Track {
+        Track {
+            id: 1,
+            title: String::new(),
+            artist: String::new(),
+            album: String::new(),
+            genre: String::new(),
+            year: 0,
+            track_no: 0,
+            duration: 1.0,
+            sample_rate: 44_100,
+            bit_depth: 16,
+            channels: 2,
+            format: "FLAC".into(),
+            lossless: None,
+            bitrate_kbps: 0,
+            path: Some(std::path::PathBuf::from(path)),
+            art: None,
+            is_demo: false,
+            favorite: false,
+            color_seed: 0,
+            loudness_lufs: None,
+            peak_level: None,
+            file_size: 0,
+            file_mtime_secs: 0,
+            file_mtime_nanos: 0,
+            file_identity: None,
+        }
+    }
+
+    #[test]
+    fn stuck_remote_reads_do_not_block_local_playback() {
+        let remote = track_with_path("smb://nas/music/a.flac");
+        let local = track_with_path("/music/a.flac");
+        assert!(stopping_limits_start(MAX_STOPPING, &remote));
+        assert!(!stopping_limits_start(MAX_STOPPING - 1, &remote));
+        assert!(!stopping_limits_start(MAX_STOPPING, &local));
+        let mut no_path = track_with_path("unused");
+        no_path.path = None;
+        assert!(!stopping_limits_start(MAX_STOPPING, &no_path));
+    }
 }

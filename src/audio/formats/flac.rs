@@ -265,6 +265,10 @@ struct DecodedFrame {
 impl FlacRawSource {
     pub(crate) fn open(path: &Path) -> Result<Self, String> {
         let file = File::open(path).map_err(|e| format!("FLAC: {e}"))?;
+        Self::from_file(file)
+    }
+
+    pub(crate) fn from_file(file: File) -> Result<Self, String> {
         let mut reader = BufReader::new(file);
         let parsed = parse_flac_metadata(&mut reader)?;
         reader

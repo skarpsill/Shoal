@@ -2,7 +2,7 @@ use cpal::traits::{DeviceTrait, HostTrait};
 use cpal::{BufferSize, Device, SampleFormat, StreamConfig};
 
 use super::types::{
-    OutputBitDepth, OutputDevice, OutputFormatSettings, OutputPath, OutputRatePolicy,
+    DsdRate, OutputBitDepth, OutputDevice, OutputFormatSettings, OutputPath, OutputRatePolicy,
 };
 
 #[derive(Clone)]
@@ -208,6 +208,16 @@ fn enumerate_devices() -> Vec<DeviceEntry> {
                     });
                 }
             }
+            #[cfg(target_os = "macos")]
+            if path == OutputPath::CoreAudioShared && !pcm_id.is_empty() {
+                let shared = local.last().unwrap();
+                if let Some(info) = shared.info.coreaudio_variant(OutputPath::CoreAudioHog) {
+                    local.push(DeviceEntry {
+                        device: shared.device.clone(),
+                        info,
+                    });
+                }
+            }
         }
         local.sort_by_key(|entry| {
             device_priority(&host_id, &entry.info.raw_name, entry.info.is_direct())
@@ -245,14 +255,19 @@ pub fn list_output_devices() -> Vec<OutputDevice> {
 /// Re-enumeration can change list order between display and playback.
 pub(crate) fn resolve_device(
     selected: Option<&OutputDevice>,
-) -> Result<(Device, String, OutputPath), String> {
+) -> Result<(Device, String, String, OutputPath), String> {
     if let Some(selected) = selected {
         let key = selected.key();
         let entry = enumerate_devices()
             .into_iter()
             .find(|e| e.info.key() == key)
             .ok_or_else(|| format!("Устройство недоступно: {}", selected.display_name))?;
-        return Ok((entry.device, entry.info.raw_name, entry.info.path));
+        return Ok((
+            entry.device,
+            entry.info.raw_name,
+            entry.info.interface_id,
+            entry.info.path,
+        ));
     }
     let host = cpal::default_host();
     let host_id = host.id().to_string();
@@ -264,7 +279,7 @@ pub(crate) fn resolve_device(
                 .map(|id| id.id().to_string())
                 .unwrap_or_default();
             let path = OutputPath::from_host(&host_id, &pcm_id, &raw_name);
-            Ok((device, raw_name, path))
+            Ok((device, raw_name, pcm_id, path))
         }
         None => Err(crate::i18n::t("error.no_output_device").to_string()),
     }
@@ -584,6 +599,107 @@ pub(crate) fn choose_dop_config(
     Err(tr!("error.dop_unsupported_rate", rate = dop_rate))
 }
 
+pub(crate) fn native_dsd_rates_from(
+    ranges: &[(SampleFormat, u16, u32, u32)],
+) -> Vec<crate::audio::DsdRate> {
+    use crate::audio::DsdRate;
+    let mut out = Vec::new();
+    for rate in DsdRate::ALL {
+        let word = rate.word_rate();
+        if ranges.iter().any(|(fmt, ch, min, max)| {
+            *fmt == SampleFormat::DsdU32 && *ch == 2 && *min <= word && word <= *max
+        }) {
+            out.push(rate);
+        }
+    }
+    out
+}
+
+pub(crate) fn supported_native_dsd_rates(device: &Device) -> Vec<crate::audio::DsdRate> {
+    let mut ranges = Vec::new();
+    if let Ok(configs) = device.supported_output_configs() {
+        for range in configs {
+            ranges.push((
+                range.sample_format(),
+                range.channels(),
+                range.min_sample_rate(),
+                range.max_sample_rate(),
+            ));
+        }
+    }
+    native_dsd_rates_from(&ranges)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Stream0Dsd {
+    NativeU32Be,
+    RawWithoutQuirk,
+    NoRawDsd,
+}
+
+pub(crate) fn classify_stream0(text: &str) -> Stream0Dsd {
+    let mut has_u32 = false;
+    let mut has_special = false;
+    let mut has_raw = false;
+    for line in text.lines() {
+        let lower = line.trim().to_ascii_lowercase();
+        if lower.contains("format:") && lower.contains("dsd_u32") {
+            has_u32 = true;
+        }
+        if lower.contains("format:") && lower.contains("special") {
+            has_special = true;
+        }
+        if lower.contains("dsd raw") {
+            has_raw = true;
+        }
+    }
+    if has_u32 {
+        Stream0Dsd::NativeU32Be
+    } else if has_special && has_raw {
+        Stream0Dsd::RawWithoutQuirk
+    } else {
+        Stream0Dsd::NoRawDsd
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn stream0_status(pcm_id: &str) -> String {
+    let token = if let Some(rest) = pcm_id.strip_prefix("hw:CARD=") {
+        rest.split(',').next().unwrap_or(rest).to_string()
+    } else if let Some(rest) = pcm_id.strip_prefix("hw:") {
+        rest.split(',').next().unwrap_or(rest).to_string()
+    } else {
+        return "недоступен".into();
+    };
+    for idx in 0..32 {
+        let id = std::fs::read_to_string(format!("/proc/asound/card{idx}/id"))
+            .map(|s| s.trim().to_string())
+            .unwrap_or_default();
+        if id != token && idx.to_string() != token {
+            continue;
+        }
+        let text = std::fs::read_to_string(format!("/proc/asound/card{idx}/stream0"))
+            .or_else(|_| std::fs::read_to_string(format!("/proc/asound/card{idx}/stream1")))
+            .unwrap_or_default();
+        if text.is_empty() {
+            return "недоступен".into();
+        }
+        return match classify_stream0(&text) {
+            Stream0Dsd::NativeU32Be => "DSD_U32_BE".into(),
+            Stream0Dsd::RawWithoutQuirk => {
+                "SPECIAL + DSD raw (нужен kernel quirk/обновление ядра)".into()
+            }
+            Stream0Dsd::NoRawDsd => "DSD raw отсутствует (только DoP/PCM)".into(),
+        };
+    }
+    "недоступен".into()
+}
+
+#[cfg(not(target_os = "linux"))]
+fn stream0_status(_pcm_id: &str) -> String {
+    "недоступен".into()
+}
+
 /// Human-readable audio device/capability report for `--audio-diag`.
 pub fn diagnostics_report() -> String {
     use std::fmt::Write;
@@ -606,6 +722,36 @@ pub fn diagnostics_report() -> String {
             let _ = writeln!(out, "    {}", d.label());
         }
     }
+    let mp3 = crate::settings::load_settings().audio.mp3_enhance;
+    let mp3_mode = if !mp3.enabled {
+        "выкл"
+    } else if mp3.cutoff_hz.is_none() {
+        "авто (гейт >160 кбит/с для MP3)"
+    } else {
+        "ручной срез"
+    };
+    let _ = writeln!(
+        out,
+        "MP3 DSP: {mp3_mode} · mix={:.2} air={:.2} softness={:.2} drive={:.2} cutoff={} ceiling={:.1} dB",
+        mp3.master_mix,
+        mp3.air,
+        mp3.softness,
+        mp3.drive,
+        mp3.cutoff_hz
+            .map(|hz| format!("{hz} Hz"))
+            .unwrap_or_else(|| "auto".to_string()),
+        mp3.limiter_ceiling_db
+    );
+    let _ = writeln!(
+        out,
+        "    оценка среза: 64k={} Hz, 96k={} Hz, 128k={} Hz, 160k={} Hz, 192k={} Hz, 320k={} Hz",
+        super::estimated_mp3_cutoff_hz(64),
+        super::estimated_mp3_cutoff_hz(96),
+        super::estimated_mp3_cutoff_hz(128),
+        super::estimated_mp3_cutoff_hz(160),
+        super::estimated_mp3_cutoff_hz(192),
+        super::estimated_mp3_cutoff_hz(320),
+    );
     if devices.is_empty() {
         let _ = writeln!(out, "Устройства вывода не найдены.");
         return out;
@@ -621,7 +767,13 @@ pub fn diagnostics_report() -> String {
             info.is_direct(),
             info.is_default
         );
-        let _ = writeln!(out, "    raw: {}", info.raw_name);
+        let _ = writeln!(
+            out,
+            "    raw: {} | key: {} | id: {}",
+            info.raw_name,
+            info.key(),
+            info.interface_id
+        );
         if let Some(report) = super::scan::report_for_device(info, &interface_reports) {
             let _ = writeln!(
                 out,
@@ -650,47 +802,72 @@ pub fn diagnostics_report() -> String {
             );
             continue;
         }
+        let mut range_tuples: Vec<(SampleFormat, u16, u32, u32)> = Vec::new();
         match entry.device.supported_output_configs() {
             Ok(ranges) => {
                 let mut shown = 0usize;
                 for range in ranges {
-                    if shown >= 24 {
-                        let _ = writeln!(out, "    ... (ещё конфигурации)");
-                        break;
-                    }
-                    let _ = writeln!(
-                        out,
-                        "    {:?} ch={} {}..{} Hz",
+                    range_tuples.push((
                         range.sample_format(),
                         range.channels(),
                         range.min_sample_rate(),
-                        range.max_sample_rate()
-                    );
-                    shown += 1;
+                        range.max_sample_rate(),
+                    ));
+                    if shown < 24 {
+                        let _ = writeln!(
+                            out,
+                            "    {:?} ch={} {}..{} Hz",
+                            range.sample_format(),
+                            range.channels(),
+                            range.min_sample_rate(),
+                            range.max_sample_rate()
+                        );
+                        shown += 1;
+                    }
                 }
                 if shown == 0 {
                     let _ = writeln!(out, "    (нет поддерживаемых конфигураций)");
+                } else if range_tuples.len() > 24 {
+                    let _ = writeln!(
+                        out,
+                        "    ... (ещё {} конфигураций)",
+                        range_tuples.len() - 24
+                    );
                 }
             }
             Err(err) => {
                 let _ = writeln!(out, "    ошибка перечисления конфигураций: {err}");
             }
         }
+        let native = native_dsd_rates_from(&range_tuples);
+        let native_text = if native.is_empty() {
+            "нет".to_string()
+        } else {
+            native
+                .iter()
+                .map(|r| format!("{} ({} Hz)", r.label(), r.word_rate()))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let _ = writeln!(out, "    Native DSD (DsdU32): {native_text}");
+        if cfg!(target_os = "linux")
+            && info.host_id == "alsa"
+            && info.interface_id.starts_with("hw:")
+        {
+            let _ = writeln!(out, "    stream0: {}", stream0_status(&info.interface_id));
+        }
         if let Some(reason) = info.path.dop_error() {
             let _ = writeln!(out, "    DoP: нет — {reason}");
             continue;
         }
-        for (label, rate) in [
-            ("DSD64", 176_400u32),
-            ("DSD128", 352_800),
-            ("DSD256", 705_600),
-        ] {
-            match choose_dop_config(&entry.device, rate) {
+        for rate in DsdRate::ALL {
+            let dop_rate = rate.dop_rate();
+            match choose_dop_config(&entry.device, dop_rate) {
                 Ok((_, fmt)) => {
-                    let _ = writeln!(out, "    DoP {label} ({rate} Hz): доступен формат {fmt:?}, поддержка ЦАП не проверена");
+                    let _ = writeln!(out, "    DoP {} ({dop_rate} Hz): доступен формат {fmt:?}, поддержка ЦАП не проверена", rate.label());
                 }
                 Err(err) => {
-                    let _ = writeln!(out, "    DoP {label} ({rate} Hz): нет — {err}");
+                    let _ = writeln!(out, "    DoP {} ({dop_rate} Hz): нет — {err}", rate.label());
                 }
             }
         }

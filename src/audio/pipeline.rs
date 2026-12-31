@@ -3,9 +3,10 @@ use std::time::Instant;
 
 use super::dsp::chain::DspChain;
 use super::dsp::dither::GainRamp;
+use super::dsp::mp3_enhance::Mp3Enhancer;
 use super::dsp::resample::SincResampler;
 use super::formats::{Md5Status, RawSource};
-use super::types::{AudioSettings, EqSettings};
+use super::types::{AudioSettings, EqSettings, Mp3EnhanceSettings};
 
 const DECODE_CHUNK_FRAMES: usize = 2048;
 const EXACT_RAMP_MS: f64 = 20.0;
@@ -53,6 +54,10 @@ pub(crate) struct SourcePlayer {
     volume_ramp: GainRamp,
     volume_started: bool,
     defer_output_gain: bool,
+    mp3: Option<Mp3Enhancer>,
+    mp3_bitrate_kbps: u16,
+    mp3_skip: usize,
+    mp3_draining: bool,
     decode_ns: u64,
     next_sources: VecDeque<QueuedSource>,
     track_boundaries: VecDeque<TrackBoundary>,
@@ -122,6 +127,10 @@ impl SourcePlayer {
             volume_ramp: GainRamp::new(1.0, EXACT_RAMP_MS, target_rate),
             volume_started: false,
             defer_output_gain: false,
+            mp3: None,
+            mp3_bitrate_kbps: 0,
+            mp3_skip: 0,
+            mp3_draining: false,
             decode_ns: 0,
             next_sources: VecDeque::new(),
             track_boundaries: VecDeque::new(),
@@ -141,6 +150,10 @@ impl SourcePlayer {
         } else {
             t
         }
+    }
+
+    pub(crate) fn waiting_for_storage(&self) -> bool {
+        self.raw.waiting_for_storage()
     }
 
     /// Nanoseconds spent in raw source reads during the last fill call.
@@ -296,6 +309,9 @@ impl SourcePlayer {
             return None;
         }
         if !self.chain.is_bypass() {
+            return None;
+        }
+        if self.mp3.as_ref().is_some_and(|m| m.is_active()) {
             return None;
         }
         if !self.defer_output_gain {
@@ -639,6 +655,22 @@ impl SourcePlayer {
         self.chain.reset_block_stats();
 
         while written < max_frames {
+            if self.mp3_draining {
+                let pending = if let Some(mp3) = &mut self.mp3 {
+                    let n = mp3.drain_tail_into(&mut out[written * 2..], max_frames - written);
+                    written += n;
+                    mp3.has_tail()
+                } else {
+                    false
+                };
+                if pending {
+                    break;
+                }
+                self.mp3_draining = false;
+                if written >= max_frames {
+                    break;
+                }
+            }
             if self.finished {
                 break;
             }
@@ -660,7 +692,16 @@ impl SourcePlayer {
                 }
             };
             if self.source_eof && i0 > last {
-                self.finished = true;
+                let tail_pending = if let Some(mp3) = &mut self.mp3 {
+                    let n = mp3.drain_tail_into(&mut out[written * 2..], max_frames - written);
+                    written += n;
+                    mp3.has_tail()
+                } else {
+                    false
+                };
+                if !tail_pending {
+                    self.finished = true;
+                }
                 break;
             }
             while self
@@ -692,12 +733,30 @@ impl SourcePlayer {
                 (l, r)
             };
 
+            let (l, r) = if let Some(mp3) = &mut self.mp3 {
+                mp3.process_pre(l, r)
+            } else {
+                (l, r)
+            };
             let (ol, or) = if self.defer_output_gain {
                 self.chain.process_dsp(l, r, volume_db)
             } else {
                 let gain = self.volume_ramp.next();
                 self.chain.process(l, r, gain, volume_db)
             };
+            let (ol, or) = if let Some(mp3) = &mut self.mp3 {
+                mp3.process_post(ol, or)
+            } else {
+                (ol, or)
+            };
+            if self.mp3_skip > 0 {
+                // The look-ahead limiter's first L outputs are initial
+                // latency zeros; skip them so a file's total output length is
+                // preserved once the tail is flushed at EOF.
+                self.mp3_skip -= 1;
+                self.pos += self.step;
+                continue;
+            }
             out[written * 2] = ol;
             out[written * 2 + 1] = or;
             written += 1;
@@ -743,7 +802,44 @@ impl SourcePlayer {
         self.exact_eof = false;
         self.finished = false;
         self.chain.reset();
+        if let Some(mp3) = &mut self.mp3 {
+            mp3.reset();
+        }
+        self.mp3_skip = self.mp3.as_ref().map_or(0, |mp3| mp3.latency_frames());
+        self.mp3_draining = false;
         self.raw.seek(target);
+    }
+
+    pub(crate) fn set_mp3_enhancer(
+        &mut self,
+        settings: Mp3EnhanceSettings,
+        bitrate_kbps: u16,
+        sample_rate: u32,
+    ) {
+        self.mp3_bitrate_kbps = bitrate_kbps;
+        let cutoff = settings.cutoff_hz_or_auto(bitrate_kbps);
+        let mut effective = settings;
+        effective.enabled = settings.active_for(bitrate_kbps, sample_rate.max(1));
+        let was_active = self.mp3.as_ref().is_some_and(|mp3| mp3.is_active());
+        if let Some(mp3) = &mut self.mp3 {
+            mp3.set_settings(effective, cutoff);
+        } else {
+            self.mp3 = Some(Mp3Enhancer::new(sample_rate.max(1), cutoff, effective));
+        }
+        let now_active = self.mp3.as_ref().is_some_and(|mp3| mp3.is_active());
+        if was_active && !now_active {
+            self.mp3_skip = 0;
+            self.mp3_draining = self.mp3.as_ref().is_some_and(|mp3| mp3.has_tail());
+        } else {
+            self.mp3_skip = if now_active {
+                self.mp3.as_ref().map_or(0, |mp3| mp3.latency_frames())
+            } else {
+                0
+            };
+            if now_active {
+                self.mp3_draining = false;
+            }
+        }
     }
 
     pub(crate) fn set_eq(&mut self, eq: EqSettings, sample_rate: u32) {
@@ -764,6 +860,33 @@ impl SourcePlayer {
             );
         }
         self.chain.update(settings, sr);
+        let mp3_transition = if let Some(mp3) = &mut self.mp3 {
+            let cutoff = settings
+                .mp3_enhance
+                .cutoff_hz_or_auto(self.mp3_bitrate_kbps);
+            let mut effective = settings.mp3_enhance;
+            effective.enabled = effective.active_for(self.mp3_bitrate_kbps, sr);
+            let was_active = mp3.is_active();
+            mp3.set_settings(effective, cutoff);
+            let now_active = mp3.is_active();
+            Some((was_active, now_active, mp3.latency_frames(), mp3.has_tail()))
+        } else {
+            None
+        };
+        if let Some((was_active, now_active, latency, has_tail)) = mp3_transition {
+            if was_active && !now_active {
+                // Finish the already delayed limiter frames (catching up to the
+                // live bypass) and stop skipping startup latency.
+                self.mp3_skip = 0;
+                self.mp3_draining = has_tail;
+            } else if !was_active && now_active {
+                // Newly enabled live: discard the limiter's initial latency
+                // zeros just like at track start so output stays continuous
+                // and the total frame count stays unchanged.
+                self.mp3_skip = latency;
+                self.mp3_draining = false;
+            }
+        }
     }
 
     pub(crate) fn set_leveling_gain_db(&mut self, gain_db: f64) {

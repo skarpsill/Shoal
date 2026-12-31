@@ -239,6 +239,7 @@ fn bench_large_library() {
             selected_smart_key: None,
             selected_folder: None,
             expanded_folders: Vec::new(),
+            audio_tab: "output".to_string(),
         };
         storage::save_session(&session).expect("save synthetic session");
         let write_ms = t0.elapsed().as_secs_f64() * 1000.0;

@@ -5,7 +5,7 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 stage=$work/Shoal.AppDir
 id=app.shoal.Shoal
-version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml)
+version=$(packaging/package-version.sh)
 mkdir -p target/packages
 packaging/linux/install.sh "$stage/usr" "${1:-target/release/shoal}"
 cp "$stage/usr/share/applications/$id.desktop" "$stage/"

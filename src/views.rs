@@ -1,14 +1,14 @@
 //! Page bodies for each section of the Shoal window.
 
-mod audio;
+mod audio_view;
 mod equalizer;
 mod folders;
 mod library;
 mod now_playing;
-mod output;
+mod output_view;
 mod playlists;
 mod processing;
-mod settings;
+mod settings_view;
 mod volume;
 
 use std::collections::HashSet;
@@ -22,9 +22,10 @@ use egui::{
 use crate::app::{AudioTab, ShoalApp};
 use crate::art::{paint_cover, paint_icon, Icon};
 use crate::audio::{
-    effective_preamp_db, leveling_gain_db, CrossfeedPreset, DopDspPolicy, DsdMode, DsdPcmRatio,
-    EqPreset, EqSettings, LevelingMode, OutputBitDepth, OutputRatePolicy, PeqBand, PeqChannel,
-    PeqFilterKind, ResamplerQuality, VolumeMode, EQ_BAND_COUNT, EQ_PRESET_NAMES,
+    effective_preamp_db, estimated_mp3_cutoff_hz, leveling_gain_db, CrossfeedPreset, DopDspPolicy,
+    DsdMode, DsdPcmRatio, EqPreset, EqSettings, LevelingMode, Mp3EnhanceSettings, OutputBitDepth,
+    OutputRatePolicy, PeqBand, PeqChannel, PeqFilterKind, ResamplerQuality, VolumeMode,
+    EQ_BAND_COUNT, EQ_PRESET_NAMES,
 };
 use crate::model::{
     Album, Artist, FolderFile, FolderGroup, FolderNode, Library, SmartKind, SmartPlaylist,

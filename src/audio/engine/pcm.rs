@@ -27,6 +27,7 @@ pub(crate) struct TimingSummary {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct EngineStats {
     pub callbacks: u64,
+    pub last_block_frames: u64,
     pub lock_misses: u64,
     pub data_underruns: u64,
     pub device_errors: u64,
@@ -291,6 +292,7 @@ pub(crate) struct EngineShared {
     pub(super) position: AtomicU64,
     pub(super) md5: AtomicU32,
     pub(super) lock_misses: AtomicU64,
+    pub(super) storage_wait: AtomicBool,
     pub(super) data_underruns: AtomicU64,
     pub(super) device_errors: AtomicU64,
     pub(super) track_transitions: AtomicU64,
@@ -298,6 +300,7 @@ pub(crate) struct EngineShared {
     pub(super) max_render_permille: AtomicU64,
     decode_timing: TimingWindow,
     dsp_timing: TimingWindow,
+    last_block_frames: AtomicU64,
     render_timing: TimingWindow,
     device_error: Mutex<Option<String>>,
     decoder_error: Mutex<Option<String>>,
@@ -308,6 +311,9 @@ pub(crate) struct EngineShared {
     anchor_secs: AtomicU64,
     producer_eof: AtomicBool,
     pub(super) clip_protection: AtomicBool,
+    /// MP3 tracks apply final output gain inside SourcePlayer before the
+    /// look-ahead limiter; the callback must not apply it a second time.
+    pub(super) inline_output_gain: AtomicBool,
     pub(crate) playing: AtomicBool,
     pub(crate) finished: AtomicBool,
     pub(crate) volume_bits: AtomicU32,
@@ -329,6 +335,7 @@ impl EngineShared {
             position: AtomicU64::new(position.to_bits()),
             md5: AtomicU32::new(md5),
             lock_misses: AtomicU64::new(0),
+            storage_wait: AtomicBool::new(false),
             data_underruns: AtomicU64::new(0),
             device_errors: AtomicU64::new(0),
             track_transitions: AtomicU64::new(0),
@@ -336,6 +343,7 @@ impl EngineShared {
             max_render_permille: AtomicU64::new(0),
             decode_timing: TimingWindow::new(),
             dsp_timing: TimingWindow::new(),
+            last_block_frames: AtomicU64::new(0),
             render_timing: TimingWindow::new(),
             device_error: Mutex::new(None),
             decoder_error: Mutex::new(None),
@@ -346,6 +354,7 @@ impl EngineShared {
             anchor_secs: AtomicU64::new(position.to_bits()),
             producer_eof: AtomicBool::new(false),
             clip_protection: AtomicBool::new(clip_protection),
+            inline_output_gain: AtomicBool::new(false),
             playing: AtomicBool::new(false),
             finished: AtomicBool::new(false),
             volume_bits: AtomicU32::new(volume.to_bits()),
@@ -480,10 +489,15 @@ impl EngineShared {
         self.volume_bits.store(volume.to_bits(), Ordering::Relaxed);
     }
 
+    pub(super) fn set_inline_output_gain(&self, inline: bool) {
+        self.inline_output_gain.store(inline, Ordering::Relaxed);
+    }
+
     pub(super) fn stats(&self) -> EngineStats {
         let callbacks = self.render_timing.count();
         EngineStats {
             callbacks,
+            last_block_frames: self.last_block_frames.load(Ordering::Relaxed),
             lock_misses: self.lock_misses.load(Ordering::Relaxed),
             data_underruns: self.data_underruns.load(Ordering::Relaxed),
             device_errors: self.device_errors.load(Ordering::Relaxed),
@@ -654,6 +668,11 @@ pub(super) fn spawn_worker(
                         player.fill_stereo(&mut float_buf[..RING_CHUNK_FRAMES * 2], volume as f32)
                     };
                     let fill_ns = elapsed_ns(started);
+                    // Prefetch stalls alone do not imply a playback stall.
+                    shared.storage_wait.store(
+                        written == 0 && !fin && player.waiting_for_storage(),
+                        Ordering::Relaxed,
+                    );
                     let decode_ns = player.last_decode_ns().min(fill_ns);
                     shared.decode_timing.record(decode_ns);
                     shared.dsp_timing.record(fill_ns.saturating_sub(decode_ns));
@@ -917,7 +936,11 @@ pub(super) fn renderer<T: SizedSample + FromSample<f64> + FromSample<i32>>(
         let mut written = 0usize;
         let zero = T::from_sample(0i32);
         if active {
-            let volume = clamp_volume(f32::from_bits(shared.volume_bits.load(Ordering::Relaxed)));
+            let volume = if shared.inline_output_gain.load(Ordering::Relaxed) {
+                1.0
+            } else {
+                clamp_volume(f32::from_bits(shared.volume_bits.load(Ordering::Relaxed)))
+            };
             stage.set_volume(volume as f64);
             let clip_protection = shared.clip_protection.load(Ordering::Relaxed);
             let mut frames = data.chunks_mut(channels).take(frames_total);
@@ -980,7 +1003,11 @@ pub(super) fn renderer<T: SizedSample + FromSample<f64> + FromSample<i32>>(
                 }
             }
         } else {
-            let volume = clamp_volume(f32::from_bits(shared.volume_bits.load(Ordering::Relaxed)));
+            let volume = if shared.inline_output_gain.load(Ordering::Relaxed) {
+                1.0
+            } else {
+                clamp_volume(f32::from_bits(shared.volume_bits.load(Ordering::Relaxed)))
+            };
             stage.snap_volume(volume as f64);
             for sample in data.iter_mut() {
                 *sample = zero;
@@ -1027,6 +1054,9 @@ pub(super) fn renderer<T: SizedSample + FromSample<f64> + FromSample<i32>>(
                 }
             }
             let render_ns = elapsed_ns(callback_started);
+            shared
+                .last_block_frames
+                .store(frames_total as u64, Ordering::Relaxed);
             shared.render_timing.record(render_ns);
             let period_ns = (frames_total as u128 * 1_000_000_000u128) / sample_rate.max(1) as u128;
             if period_ns > 0 {

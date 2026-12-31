@@ -140,6 +140,25 @@ pub enum DsdRate {
 }
 
 impl DsdRate {
+    pub const ALL: [DsdRate; 5] = [
+        Self::Dsd64,
+        Self::Dsd128,
+        Self::Dsd256,
+        Self::Dsd512,
+        Self::Dsd1024,
+    ];
+    pub fn bit_rate(self) -> u32 {
+        self.native_hz()
+    }
+    pub fn word_rate(self) -> u32 {
+        self.native_hz() / 32
+    }
+    pub fn dop_rate(self) -> u32 {
+        self.native_hz() / 16
+    }
+    pub fn from_bit_rate(hz: u32) -> Option<Self> {
+        Self::from_native_hz(hz)
+    }
     pub fn native_hz(self) -> u32 {
         match self {
             Self::Dsd64 => 2_822_400,
@@ -266,6 +285,22 @@ impl OutputDevice {
         Some(d)
     }
 
+    pub(crate) fn coreaudio_variant(&self, path: OutputPath) -> Option<Self> {
+        if !matches!(
+            self.path,
+            OutputPath::CoreAudioShared | OutputPath::CoreAudioHog
+        ) || !matches!(path, OutputPath::CoreAudioShared | OutputPath::CoreAudioHog)
+            || self.interface_id.is_empty()
+        {
+            return None;
+        }
+        let mut d = self.clone();
+        d.path = path;
+        d.display_name = super::device::host_display_name(path, &self.raw_name);
+        d.is_default = self.is_default && path == OutputPath::CoreAudioShared;
+        Some(d)
+    }
+
     pub fn is_direct(&self) -> bool {
         self.path.is_direct()
     }
@@ -288,6 +323,25 @@ pub enum DsdMode {
     Pcm,
     /// Stream DSD over PCM (DoP) markers at DSD-rate/16 to DoP-capable DACs.
     Dop,
+    /// Stream raw DSD words via Linux ALSA `hw:` (DSD_U32_BE).
+    Native,
+}
+
+impl DsdMode {
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Pcm => "pcm",
+            Self::Dop => "dop",
+            Self::Native => "native",
+        }
+    }
+    pub fn from_key(key: &str) -> Self {
+        match key.trim().to_ascii_lowercase().as_str() {
+            "pcm" => Self::Pcm,
+            "native" => Self::Native,
+            _ => Self::Dop,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -303,10 +357,20 @@ pub struct OutputInfo {
     pub bit_perfect: bool,
     /// True when the stream uses DoP (DSD over PCM) to a compatible DAC.
     pub dop_active: bool,
+    /// True when raw DSD words are streamed via Linux ALSA `hw:`.
+    pub native_dsd_active: bool,
+    /// True when the experimental MP3 enhancer is active on this stream.
+    pub mp3_enhance_active: bool,
     pub path: OutputPath,
     pub path_fallback: Option<String>,
     /// True when the output stream uses an integer sample format.
     pub integer_format: bool,
+}
+
+impl OutputInfo {
+    pub fn is_direct_dsd(&self) -> bool {
+        self.dop_active || self.native_dsd_active
+    }
 }
 
 /// DSD→PCM decimation factor for the non-DoP fallback path.
@@ -812,6 +876,80 @@ impl Default for EqPreset {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Mp3EnhanceSettings {
+    pub enabled: bool,
+    pub master_mix: f32,
+    pub air: f32,
+    pub softness: f32,
+    pub drive: f32,
+    pub cutoff_hz: Option<u32>,
+    pub limiter_ceiling_db: f32,
+}
+
+impl Default for Mp3EnhanceSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            master_mix: 0.35,
+            air: 0.20,
+            softness: 0.20,
+            drive: 0.30,
+            cutoff_hz: None,
+            limiter_ceiling_db: -1.0,
+        }
+    }
+}
+
+impl Mp3EnhanceSettings {
+    pub fn soft() -> Self {
+        Self {
+            enabled: true,
+            ..Self::default()
+        }
+    }
+    pub fn medium() -> Self {
+        Self {
+            enabled: true,
+            master_mix: 0.60,
+            air: 0.40,
+            softness: 0.35,
+            drive: 0.45,
+            ..Self::default()
+        }
+    }
+    pub fn cutoff_hz_or_auto(self, bitrate_kbps: u16) -> u32 {
+        self.cutoff_hz
+            .unwrap_or_else(|| estimated_mp3_cutoff_hz(bitrate_kbps))
+            .clamp(8_000, 20_000)
+    }
+    pub fn active_for(self, bitrate_kbps: u16, sample_rate: u32) -> bool {
+        if !self.enabled || self.master_mix <= 0.0 {
+            return false;
+        }
+        let auto_gated = self.cutoff_hz.is_none() && bitrate_kbps > 160;
+        if auto_gated {
+            return false;
+        }
+        let cutoff = self.cutoff_hz_or_auto(bitrate_kbps);
+        let air_ok = self.air > 0.0 && (cutoff as f32) < 0.42 * sample_rate as f32;
+        self.softness > 0.0 || air_ok
+    }
+}
+
+pub fn estimated_mp3_cutoff_hz(bitrate_kbps: u16) -> u32 {
+    match bitrate_kbps {
+        0 => 16_000,
+        r if r <= 64 => 11_000,
+        r if r <= 96 => 14_500,
+        r if r <= 128 => 16_000,
+        r if r <= 160 => 17_500,
+        r if r <= 192 => 19_000,
+        _ => 20_000,
+    }
+}
+
 // ── Complete audio settings (persisted to settings.json) ───────────────────
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -824,6 +962,7 @@ pub struct AudioSettings {
     pub readahead_mb: u32,
     pub dsd_mode: DsdMode,
     pub dsd_pcm_ratio: DsdPcmRatio,
+    pub mp3_enhance: Mp3EnhanceSettings,
     pub dop_dsp_policy: DopDspPolicy,
     pub output_format: OutputFormatSettings,
     pub eq: EqSettings,
@@ -854,6 +993,7 @@ impl Default for AudioSettings {
             readahead_mb: default_readahead_mb(),
             dsd_mode: DsdMode::Dop,
             dsd_pcm_ratio: DsdPcmRatio::X16,
+            mp3_enhance: Mp3EnhanceSettings::default(),
             dop_dsp_policy: DopDspPolicy::AutoPcm,
             output_format: OutputFormatSettings::default(),
             eq: EqSettings::default(),

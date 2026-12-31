@@ -11,6 +11,9 @@ pub(super) enum OutputStream {
     },
     #[cfg(windows)]
     Exclusive(super::wasapi_excl::Stream),
+    #[cfg(target_os = "macos")]
+    CoreAudioHog(super::coreaudio_hog::Stream),
+    NativeDsd(super::native_dsd::NativeDsdHandle),
 }
 impl OutputStream {
     pub fn failure(&self) -> Option<String> {
@@ -18,6 +21,9 @@ impl OutputStream {
             Self::Cpal { .. } => None,
             #[cfg(windows)]
             Self::Exclusive(s) => s.failure(),
+            #[cfg(target_os = "macos")]
+            Self::CoreAudioHog(s) => s.failure(),
+            Self::NativeDsd(_) => None,
         }
     }
 }
@@ -27,6 +33,12 @@ pub(super) enum Plan {
     #[cfg(windows)]
     Exclusive {
         endpoint: String,
+        rate: u32,
+        depth: crate::audio::OutputBitDepth,
+    },
+    #[cfg(target_os = "macos")]
+    CoreAudioHog {
+        uid: String,
         rate: u32,
         depth: crate::audio::OutputBitDepth,
     },
@@ -58,6 +70,25 @@ impl Plan {
                 depth: settings.bit_depth,
             });
         }
+        #[cfg(target_os = "macos")]
+        if let Some(d) = _selected.filter(|d| d.path == crate::audio::OutputPath::CoreAudioHog) {
+            use crate::audio::OutputRatePolicy::*;
+            use cpal::traits::DeviceTrait;
+            let rate = match settings.rate_policy {
+                _ if dop => rate,
+                SourceRate => rate,
+                Fixed => settings.fixed_rate,
+                DeviceDefault => device
+                    .default_output_config()
+                    .map_err(|e| e.to_string())?
+                    .sample_rate(),
+            };
+            return Ok(Self::CoreAudioHog {
+                uid: d.interface_id.clone(),
+                rate,
+                depth: settings.bit_depth,
+            });
+        }
         let (config, format) = if dop {
             choose_dop_config(device, rate)?
         } else {
@@ -70,6 +101,8 @@ impl Plan {
             Self::Cpal(c, _) => (c.sample_rate.max(1), c.channels),
             #[cfg(windows)]
             Self::Exclusive { rate, .. } => (*rate, 2),
+            #[cfg(target_os = "macos")]
+            Self::CoreAudioHog { rate, .. } => (*rate, 2),
         }
     }
     pub fn start(
@@ -86,6 +119,9 @@ impl Plan {
                     }
                     EngineBackend::Pcm(shared) => {
                         build_stream(device, &config, format, shared.clone(), dither)?
+                    }
+                    EngineBackend::NativeDsd(_) => {
+                        return Err("Native DSD требует отдельного ALSA-потока".into());
                     }
                 };
                 Ok((OutputStream::Cpal { _stream: stream }, format))
@@ -104,6 +140,12 @@ impl Plan {
                     dither,
                 )?;
                 Ok((OutputStream::Exclusive(stream), format))
+            }
+            #[cfg(target_os = "macos")]
+            Self::CoreAudioHog { uid, rate, depth } => {
+                let (stream, format) =
+                    super::coreaudio_hog::Stream::open(uid, rate, depth, backend.clone(), dither)?;
+                Ok((OutputStream::CoreAudioHog(stream), format))
             }
         }
     }

@@ -27,9 +27,17 @@ pub(super) struct NetworkFlac {
     md5: Md5Status,
     ended: bool,
     waiting: Option<Instant>,
+    first_block: bool,
+    cancelled: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
-fn decode(path: PathBuf, rate: u32, bits: u8, requests: Receiver<Request>) {
+fn decode(
+    path: PathBuf,
+    rate: u32,
+    bits: u8,
+    requests: Receiver<Request>,
+    cancelled: std::sync::Arc<std::sync::atomic::AtomicBool>,
+) {
     let mut decoder = None;
     while let Ok(mut request) = requests.recv() {
         while let Ok(newer) = requests.try_recv() {
@@ -37,7 +45,17 @@ fn decode(path: PathBuf, rate: u32, bits: u8, requests: Receiver<Request>) {
         }
         let (pos, tx) = request;
         if decoder.is_none() {
-            match FlacRawSource::open(&path) {
+            let file = crate::media_io::open_with_retry(
+                || std::fs::File::open(&path),
+                || cancelled.load(std::sync::atomic::Ordering::Relaxed),
+            );
+            if cancelled.load(std::sync::atomic::Ordering::Relaxed) {
+                return;
+            }
+            match file
+                .map_err(|err| format!("FLAC: {err}"))
+                .and_then(FlacRawSource::from_file)
+            {
                 Ok(src) if src.sample_rate() == rate && src.exact_bits() == Some(bits) => {
                     decoder = Some(src)
                 }
@@ -78,9 +96,11 @@ fn decode(path: PathBuf, rate: u32, bits: u8, requests: Receiver<Request>) {
 impl NetworkFlac {
     pub(super) fn open(path: PathBuf, rate: u32, bits: u8, duration: f64) -> Result<Self, String> {
         let (requests, rx) = mpsc::channel();
+        let cancelled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop = cancelled.clone();
         let worker = std::thread::Builder::new()
             .name("Shoal FLAC I/O".into())
-            .spawn(move || decode(path, rate, bits, rx))
+            .spawn(move || decode(path, rate, bits, rx, stop))
             .map_err(|e| e.to_string())?;
         let mut source = Self {
             rate,
@@ -94,6 +114,8 @@ impl NetworkFlac {
             md5: Md5Status::NotVerified,
             ended: false,
             waiting: None,
+            first_block: true,
+            cancelled,
         };
         source.seek(0.);
         Ok(source)
@@ -109,13 +131,19 @@ impl NetworkFlac {
         match self.input.try_recv() {
             Ok(Block::Samples(data)) => {
                 self.waiting = None;
+                self.first_block = false;
                 self.samples = data.into_iter();
                 return true;
             }
             Ok(Block::End(status)) => self.md5 = status,
             Ok(Block::Error(e)) => self.error = Some(e),
             Err(TryRecvError::Empty) => {
-                if self.waiting.get_or_insert_with(Instant::now).elapsed() < STALL {
+                let limit = if self.first_block {
+                    crate::media_io::WAKE
+                } else {
+                    STALL
+                };
+                if self.waiting.get_or_insert_with(Instant::now).elapsed() < limit {
                     return false;
                 }
                 self.error = Some("FLAC: network read timed out".into());
@@ -147,6 +175,9 @@ impl RawSource for NetworkFlac {
     fn exact_bits(&self) -> Option<u8> {
         Some(self.bits)
     }
+    fn waiting_for_storage(&self) -> bool {
+        self.pending()
+    }
     fn pending(&self) -> bool {
         self.waiting.is_some()
     }
@@ -168,6 +199,7 @@ impl RawSource for NetworkFlac {
         self.input = input;
         self.samples = Vec::new().into_iter();
         self.waiting = None;
+        self.first_block = true;
         self.ended = false;
         self.error = None;
         self.md5 = Md5Status::NotVerified;
@@ -177,6 +209,8 @@ impl RawSource for NetworkFlac {
 
 impl Drop for NetworkFlac {
     fn drop(&mut self) {
+        self.cancelled
+            .store(true, std::sync::atomic::Ordering::Relaxed);
         // Closing both channels releases either a full producer or an idle decoder.
         self.input = mpsc::channel().1;
         self.requests = mpsc::channel().0;
@@ -236,6 +270,9 @@ mod tests {
         let mut out = vec![];
         raw.read(&mut out, 1);
         assert!(out.is_empty() && raw.pending() && raw.decode_error().is_none());
+        raw.waiting = Some(Instant::now() - Duration::from_secs(25));
+        raw.read(&mut out, 1);
+        assert!(raw.pending() && raw.decode_error().is_none());
         tx.send(Block::Samples(vec![1 << 30, -(1 << 30)])).unwrap();
         raw.read(&mut out, 1);
         assert_eq!(out, vec![0.5, -0.5]);
@@ -244,6 +281,12 @@ mod tests {
         raw.read(&mut out, 1);
         assert!(raw.decode_error().unwrap().contains("timed out"));
         assert!(!raw.pending());
+        raw.seek(1.0);
+        let (_tx, rx) = mpsc::sync_channel(1);
+        raw.input = rx;
+        raw.waiting = Some(Instant::now() - crate::media_io::WAKE);
+        raw.read(&mut out, 1);
+        assert!(raw.decode_error().is_some() && !raw.pending());
     }
 
     #[test]

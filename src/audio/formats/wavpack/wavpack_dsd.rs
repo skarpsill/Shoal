@@ -931,10 +931,10 @@ impl RawSource for WavPackDsdPcmSource {
                 if produced >= wanted_frames {
                     break;
                 }
-                let mut vals = [0.0f32; 2];
+                let mut vals = [0.0f64; 2];
                 for ch in 0..2 {
                     let state = &mut self.states[ch];
-                    let mut value = 0.0f32;
+                    let mut value = 0.0f64;
                     for b in 0..bytes_per_output {
                         let byte = self.frame_buf[ch][k * bytes_per_output + b];
                         if b + 1 == bytes_per_output {

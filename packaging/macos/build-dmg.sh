@@ -10,7 +10,7 @@ case "${1:-}" in
     '') mode=adhoc ;;
     *) echo 'Usage: build-dmg.sh [--release]' >&2; exit 2 ;;
 esac
-version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml)
+version=$(packaging/package-version.sh)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 app=$work/image/Shoal.app

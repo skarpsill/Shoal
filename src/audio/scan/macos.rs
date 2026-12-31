@@ -258,6 +258,77 @@ unsafe fn read_physical_formats(
     (formats, rates, read_any)
 }
 
+pub(crate) struct OutputPhysicalFormat {
+    pub stream_id: AudioObjectID,
+    pub desc: AudioStreamRangedDescription,
+}
+
+/// Resolve a CoreAudio device UID (cpal `DeviceId`) to its live output device ID.
+pub(crate) fn find_output_device_id(uid: &str) -> Option<AudioDeviceID> {
+    // SAFETY: read-only HAL device enumeration and property queries.
+    let devices = unsafe {
+        get_array::<AudioDeviceID>(
+            kAudioObjectSystemObject as AudioObjectID,
+            kAudioHardwarePropertyDevices,
+            kAudioObjectPropertyScopeGlobal,
+        )
+    }?;
+    for device in devices {
+        // SAFETY: output scope query on a device from the live device list.
+        if unsafe { output_channel_count(device) } == 0 {
+            continue;
+        }
+        // SAFETY: UID is a static property on a live device.
+        let Some(device_uid) = (unsafe {
+            get_cfstring(
+                device as AudioObjectID,
+                kAudioDevicePropertyDeviceUID,
+                kAudioObjectPropertyScopeGlobal,
+            )
+        }) else {
+            continue;
+        };
+        if device_uid == uid {
+            return Some(device);
+        }
+    }
+    None
+}
+
+/// All available physical formats of the live output streams, with stream IDs
+/// needed for `kAudioStreamPropertyPhysicalFormat`.
+pub(crate) fn output_physical_formats(device: AudioDeviceID) -> Vec<OutputPhysicalFormat> {
+    // SAFETY: stream enumeration is a read-only query on a live output device.
+    let streams = unsafe {
+        get_array::<u32>(
+            device as AudioObjectID,
+            kAudioDevicePropertyStreams,
+            kAudioObjectPropertyScopeOutput,
+        )
+    }
+    .unwrap_or_default();
+    let mut out = Vec::new();
+    for stream in streams {
+        // SAFETY: read-only physical format query on a live output stream.
+        let Some(descs) = (unsafe {
+            get_array::<AudioStreamRangedDescription>(
+                stream as AudioObjectID,
+                kAudioStreamPropertyAvailablePhysicalFormats,
+                kAudioObjectPropertyScopeGlobal,
+            )
+        }) else {
+            continue;
+        };
+        for desc in descs {
+            out.push(OutputPhysicalFormat {
+                stream_id: stream as AudioObjectID,
+                desc,
+            });
+        }
+    }
+    out
+}
+
 pub(crate) fn scan_output_interfaces() -> Vec<AudioInterfaceReport> {
     let now = Instant::now();
     let mut out = Vec::new();

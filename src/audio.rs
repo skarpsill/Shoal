@@ -27,12 +27,12 @@ pub(crate) use scan::{
 pub(crate) use types::EQ_BAND_COUNT;
 #[allow(unused_imports)]
 pub use types::{
-    AudioInterfaceReport, AudioSettings, ChannelSettings, CrossfeedPreset, CrossfeedSettings,
-    DopDspPolicy, DsdCapabilities, DsdMode, DsdPcmRatio, DsdRate, EqPreset, EqSettings,
-    LevelingMode, LevelingSettings, OutputBitDepth, OutputDevice, OutputFormatSettings, OutputInfo,
-    OutputPath, OutputRatePolicy, PcmCapabilities, PcmFormatInfo, PeqBand, PeqChannel,
-    PeqFilterKind, PeqSettings, ProbeConfidence, ResamplerQuality, RoomSettings, Transport,
-    VolumeMode, VolumeSettings, EQ_BANDS, EQ_PRESET_NAMES,
+    estimated_mp3_cutoff_hz, AudioInterfaceReport, AudioSettings, ChannelSettings, CrossfeedPreset,
+    CrossfeedSettings, DopDspPolicy, DsdCapabilities, DsdMode, DsdPcmRatio, DsdRate, EqPreset,
+    EqSettings, LevelingMode, LevelingSettings, Mp3EnhanceSettings, OutputBitDepth, OutputDevice,
+    OutputFormatSettings, OutputInfo, OutputPath, OutputRatePolicy, PcmCapabilities, PcmFormatInfo,
+    PeqBand, PeqChannel, PeqFilterKind, PeqSettings, ProbeConfidence, ResamplerQuality,
+    RoomSettings, Transport, VolumeMode, VolumeSettings, EQ_BANDS, EQ_PRESET_NAMES,
 };
 
 #[cfg(test)]

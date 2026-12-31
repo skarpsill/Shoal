@@ -131,13 +131,17 @@ impl DsdFileReader {
         if data_len == 0 {
             return Err("Пустой звуковой блок DSF".to_string());
         }
+        let bytes_per_channel = data_len / channels as u64;
+        let capacity_bits = if bits == 1 {
+            bytes_per_channel.saturating_mul(8)
+        } else {
+            bytes_per_channel
+        };
         if total_bits == 0 {
-            let bytes_per_channel = data_len / channels as u64;
-            total_bits = if bits == 1 {
-                bytes_per_channel.saturating_mul(8)
-            } else {
-                bytes_per_channel
-            };
+            total_bits = capacity_bits;
+        }
+        if total_bits > capacity_bits {
+            return Err("sample_count превышает размер звукового блока DSF".to_string());
         }
 
         let bytes_per_block = (block_size as u64).saturating_mul(channels as u64);
@@ -250,6 +254,12 @@ impl DsdFileReader {
                     data = Some((payload_start, payload_len));
                     break;
                 }
+                b"DST " => {
+                    return Err(
+                        "DFF с сжатием DST пока не поддерживается — используйте DSF или несжатый DFF"
+                            .to_string(),
+                    );
+                }
                 _ => {}
             }
             pos = payload_start
@@ -275,9 +285,13 @@ impl DsdFileReader {
         if rate == 0 || data_len == 0 {
             return Err("Некорректные параметры DFF".to_string());
         }
+        let bytes_per_group = channels as u64;
+        if data_len < bytes_per_group {
+            return Err("Звуковой блок DFF короче одного межканального кадра".to_string());
+        }
         file.seek(SeekFrom::Start(data_start))
             .map_err(|e| format!("DFF: {e}"))?;
-        let total_bits = (data_len / channels as u64).saturating_mul(8);
+        let total_bits = (data_len / bytes_per_group).saturating_mul(8);
         Ok(Self {
             file,
             kind: DsdKind::Dff,
@@ -502,10 +516,10 @@ impl RawSource for DsdRawSource {
                     self.second_half = true;
                     break;
                 }
-                let mut vals = [0.0f32; MAX_DSD_CHANNELS];
+                let mut vals = [0.0f64; MAX_DSD_CHANNELS];
                 for ch in 0..self.reader.channels {
                     let state = &mut self.states[ch];
-                    let mut value = 0.0f32;
+                    let mut value = 0.0f64;
                     for b in 0..bytes_per_output {
                         let byte = self.frame_buf[ch][k * bytes_per_output + b];
                         if b + 1 == bytes_per_output {
@@ -536,16 +550,80 @@ impl RawSource for DsdRawSource {
     }
 }
 
-/// Raw DSD bitstream source for DoP output. Only stereo is supported by DoP here.
+/// Unified raw DSD bitstream reader for DoP and native DSD output.
 /// Works for plain DSF/DFF files and for WavPack DSD (.wv).
-enum DopReader {
+enum DsdStreamReader {
     File(DsdFileReader),
     WavPack(WavPackDsdReader),
 }
 
+impl DsdStreamReader {
+    fn open(path: &Path) -> Result<Self, String> {
+        let is_wv = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.eq_ignore_ascii_case("wv"))
+            .unwrap_or(false);
+        if is_wv {
+            Ok(Self::WavPack(WavPackDsdReader::open(path)?))
+        } else {
+            Ok(Self::File(DsdFileReader::open(path)?))
+        }
+    }
+
+    fn channels(&self) -> usize {
+        match self {
+            Self::File(reader) => reader.channels,
+            Self::WavPack(reader) => reader.channels,
+        }
+    }
+
+    fn dsd_rate(&self) -> u32 {
+        match self {
+            Self::File(reader) => reader.sample_rate,
+            Self::WavPack(reader) => reader.native_rate,
+        }
+    }
+
+    fn duration(&self) -> f64 {
+        match self {
+            Self::File(reader) => reader.duration(),
+            Self::WavPack(reader) => reader.duration,
+        }
+    }
+
+    fn read_frame16(&mut self, out: &mut [[u8; 2]; 2]) -> bool {
+        match self {
+            Self::File(reader) => {
+                let mut frames = [[0u8; 2]; MAX_DSD_CHANNELS];
+                if !reader.read_frame(&mut frames) {
+                    return false;
+                }
+                out[0] = frames[0];
+                out[1] = frames[1];
+                true
+            }
+            Self::WavPack(reader) => reader.read_frame16(out),
+        }
+    }
+
+    fn seek_frame16(&mut self, frame: u64) {
+        match self {
+            Self::File(reader) => reader.seek_frame(frame),
+            Self::WavPack(reader) => reader.seek_bytes(frame.saturating_mul(2)),
+        }
+    }
+
+    fn decode_error(&self) -> Option<String> {
+        match self {
+            Self::File(_) => None,
+            Self::WavPack(reader) => reader.decode_error(),
+        }
+    }
+}
+
 pub(crate) struct DsdDopSource {
-    reader: DopReader,
-    frames: [[u8; 2]; MAX_DSD_CHANNELS],
+    reader: DsdStreamReader,
     pub(crate) dsd_rate: u32,
     pub(crate) sample_rate: u32,
     pub(crate) duration: f64,
@@ -553,43 +631,18 @@ pub(crate) struct DsdDopSource {
 
 impl DsdDopSource {
     pub(crate) fn open(path: &Path) -> Result<Self, String> {
-        let is_wv = path
-            .extension()
-            .and_then(|e| e.to_str())
-            .map(|e| e.eq_ignore_ascii_case("wv"))
-            .unwrap_or(false);
-        if is_wv {
-            let reader = WavPackDsdReader::open(path)?;
-            if reader.channels != 2 {
-                return Err("DoP в этой версии поддерживает только стерео DSD".to_string());
-            }
-            let dsd_rate = reader.native_rate;
-            if dsd_rate % DSD_DECIMATION != 0 {
-                return Err("Частота DSD не делится на 16 для DoP".to_string());
-            }
-            let sample_rate = dsd_rate / DSD_DECIMATION;
-            let duration = reader.duration;
-            return Ok(Self {
-                reader: DopReader::WavPack(reader),
-                frames: [[0u8; 2]; MAX_DSD_CHANNELS],
-                dsd_rate,
-                sample_rate,
-                duration,
-            });
-        }
-        let reader = DsdFileReader::open(path)?;
-        if reader.channels != 2 {
+        let reader = DsdStreamReader::open(path)?;
+        if reader.channels() != 2 {
             return Err("DoP в этой версии поддерживает только стерео DSD".to_string());
         }
-        if reader.sample_rate % DSD_DECIMATION != 0 {
+        let dsd_rate = reader.dsd_rate();
+        if dsd_rate % DSD_DECIMATION != 0 {
             return Err("Частота DSD не делится на 16 для DoP".to_string());
         }
-        let dsd_rate = reader.sample_rate;
-        let sample_rate = reader.sample_rate / DSD_DECIMATION;
+        let sample_rate = dsd_rate / DSD_DECIMATION;
         let duration = reader.duration();
         Ok(Self {
-            reader: DopReader::File(reader),
-            frames: [[0u8; 2]; MAX_DSD_CHANNELS],
+            reader,
             dsd_rate,
             sample_rate,
             duration,
@@ -597,32 +650,71 @@ impl DsdDopSource {
     }
 
     pub(crate) fn read_frame(&mut self, out: &mut [[u8; 2]; 2]) -> bool {
-        match &mut self.reader {
-            DopReader::File(reader) => {
-                if !reader.read_frame(&mut self.frames) {
-                    return false;
-                }
-                out[0] = self.frames[0];
-                out[1] = self.frames[1];
-                true
-            }
-            DopReader::WavPack(reader) => reader.read_frame16(out),
-        }
+        self.reader.read_frame16(out)
     }
 
     pub(crate) fn seek(&mut self, secs: f64) {
         let target = if secs.is_finite() { secs.max(0.0) } else { 0.0 };
         let frame = (target * self.sample_rate as f64).floor() as u64;
-        match &mut self.reader {
-            DopReader::File(reader) => reader.seek_frame(frame),
-            DopReader::WavPack(reader) => reader.seek_bytes(frame.saturating_mul(2)),
-        }
+        self.reader.seek_frame16(frame);
     }
 
     pub(crate) fn decode_error(&self) -> Option<String> {
-        match &self.reader {
-            DopReader::File(_) => None,
-            DopReader::WavPack(reader) => reader.decode_error(),
+        self.reader.decode_error()
+    }
+}
+
+/// Raw DSD source for Linux ALSA `DSD_U32_BE`: each 32-bit word carries four
+/// temporal DSD bytes per channel (oldest byte first on the wire).
+pub(crate) struct DsdNativeSource {
+    reader: DsdStreamReader,
+    pub(crate) dsd_rate: u32,
+    pub(crate) word_rate: u32,
+    pub(crate) duration: f64,
+}
+
+impl DsdNativeSource {
+    pub(crate) fn open(path: &Path) -> Result<Self, String> {
+        let reader = DsdStreamReader::open(path)?;
+        if reader.channels() != 2 {
+            return Err("Native DSD в этой версии поддерживает только стерео DSD".to_string());
         }
+        let dsd_rate = reader.dsd_rate();
+        if dsd_rate == 0 || dsd_rate % 32 != 0 {
+            return Err("Частота DSD не делится на 32 для native DSD".to_string());
+        }
+        let word_rate = dsd_rate / 32;
+        let duration = reader.duration();
+        Ok(Self {
+            reader,
+            dsd_rate,
+            word_rate,
+            duration,
+        })
+    }
+
+    pub(crate) fn read_word(&mut self, out: &mut [[u8; 4]; 2]) -> bool {
+        let mut first = [[0u8; 2]; 2];
+        if !self.reader.read_frame16(&mut first) {
+            return false;
+        }
+        let mut second = [[0x69u8; 2]; 2];
+        if !self.reader.read_frame16(&mut second) {
+            second = [[0x69, 0x69]; 2];
+        }
+        for ch in 0..2 {
+            out[ch] = [first[ch][0], first[ch][1], second[ch][0], second[ch][1]];
+        }
+        true
+    }
+
+    pub(crate) fn seek(&mut self, secs: f64) {
+        let target = if secs.is_finite() { secs.max(0.0) } else { 0.0 };
+        let word = (target * self.word_rate as f64).floor() as u64;
+        self.reader.seek_frame16(word.saturating_mul(2));
+    }
+
+    pub(crate) fn decode_error(&self) -> Option<String> {
+        self.reader.decode_error()
     }
 }

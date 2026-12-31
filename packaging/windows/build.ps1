@@ -49,8 +49,10 @@ try {
     $metadata = & cargo metadata --locked --no-deps --format-version 1
     Assert-ExitCode 'cargo metadata'
     $project = $metadata | ConvertFrom-Json
-    $version = ($project.packages | Where-Object name -eq 'shoal').version
-    if ($version -notmatch '^(\d+\.\d+\.\d+)(?:-beta\.(\d+))?$') { throw "Unsupported version: $version" }
+    $baseVersion = ($project.packages | Where-Object name -eq 'shoal').version
+    if ($baseVersion -notmatch '^(\d+\.\d+\.\d+)(?:-beta\.(\d+))?$') { throw "Unsupported version: $baseVersion" }
+    $version = (& (Join-Path $PSScriptRoot 'package-version.ps1')).Trim()
+    if ($version -notmatch '^(\d+\.\d+\.\d+)$') { throw "Unsupported package version: $version" }
     $numericVersion = $Matches[1]
     & cargo @buildArgs
     Assert-ExitCode 'cargo build'
@@ -64,7 +66,7 @@ try {
     $setup = Join-Path $dir "$name.exe"
     Copy-Item -LiteralPath (Join-Path $project.target_directory "$target\release\shoal.exe") -Destination $exe -Force
     $info = (Get-Item -LiteralPath $exe).VersionInfo
-    if ($info.ProductName -ne 'Shoal' -or $info.ProductVersion -ne $version -or $info.FileVersion -ne $version) {
+    if ($info.ProductName -ne 'Shoal' -or $info.ProductVersion -ne $baseVersion -or $info.FileVersion -ne $baseVersion) {
         throw 'Missing or inconsistent version resources in shoal.exe'
     }
     $deps = & dumpbin.exe /nologo /dependents $exe

@@ -1110,6 +1110,10 @@ impl ShoalApp {
         let vol_y = rect.top() + 12.0;
         let muted = self.audio.volume.muted;
         let vol_db_now = self.audio.volume.level_db;
+        let dsd_bypass = self
+            .engine
+            .as_ref()
+            .is_some_and(|e| e.info().is_direct_dsd());
         let mute_clicked = {
             let brect = Rect::from_min_size(Pos2::new(rleft, vol_y), Vec2::splat(30.0));
             let mut bui = ui.new_child(
@@ -1144,7 +1148,13 @@ impl ShoalApp {
                 .max_rect(srect)
                 .layout(Layout::left_to_right(Align::Center)),
         );
-        let vol = if muted { 0.0 } else { db_to_slider(vol_db_now) };
+        let vol = if muted {
+            0.0
+        } else if dsd_bypass {
+            1.0
+        } else {
+            db_to_slider(vol_db_now)
+        };
         let so = slider(
             &mut sui,
             slider_w,
@@ -1153,7 +1163,7 @@ impl ShoalApp {
             Color32::from_rgb(35, 47, 65),
             26.0,
         );
-        if so.response.clicked() || so.response.dragged() {
+        if !dsd_bypass && (so.response.clicked() || so.response.dragged()) {
             if let Some(pos) = so.response.interact_pointer_pos() {
                 let pad = 7.0;
                 let usable = (slider_w - pad * 2.0).max(1.0);
@@ -1168,6 +1178,8 @@ impl ShoalApp {
         }
         let vol_label = if self.audio.volume.muted {
             crate::i18n::t("units.db_off").to_owned()
+        } else if dsd_bypass {
+            crate::i18n::t("units.volume_dac").to_owned()
         } else if self.audio.volume.mode == crate::audio::VolumeMode::Disabled {
             crate::i18n::t("units.db_zero").to_owned()
         } else if self.audio.volume.level_db <= -59.5 {
@@ -1230,7 +1242,16 @@ impl ShoalApp {
                 with_alpha(dot_col, 32),
             );
             let text = if sv.out_rate > 0 {
-                format!("{} · {}", sv.device_name, fmt_rate_short(sv.out_rate))
+                if sv.mp3_enhance_active {
+                    format!(
+                        "{} · {} · {}",
+                        crate::i18n::t("signal.badge_mp3"),
+                        sv.device_name,
+                        fmt_rate_short(sv.out_rate)
+                    )
+                } else {
+                    format!("{} · {}", sv.device_name, fmt_rate_short(sv.out_rate))
+                }
             } else {
                 sv.device_name.clone()
             };

@@ -308,7 +308,6 @@ impl ShoalApp {
         }
 
         ui.add_space(8.0);
-        #[cfg(not(target_os = "macos"))]
         audio_row_toggle(
             ui,
             &format!(
@@ -316,6 +315,8 @@ impl ShoalApp {
                 crate::i18n::t("audio.output.direct"),
                 if cfg!(windows) {
                     "WASAPI exclusive / ASIO"
+                } else if cfg!(target_os = "macos") {
+                    "CoreAudio hog"
                 } else {
                     "ALSA hw"
                 }
@@ -326,11 +327,14 @@ impl ShoalApp {
 
         ui.add_space(10.0);
 
-        if cfg!(windows) {
-            if devices
-                .get(selected_device)
-                .is_some_and(|d| d.path == crate::audio::OutputPath::WasapiExclusive)
-            {
+        if cfg!(windows) || cfg!(target_os = "macos") {
+            if devices.get(selected_device).is_some_and(|d| {
+                matches!(
+                    d.path,
+                    crate::audio::OutputPath::WasapiExclusive
+                        | crate::audio::OutputPath::CoreAudioHog
+                )
+            }) {
                 ui.label(
                     RichText::new(crate::i18n::t("audio.output.exclusive_warning")).color(GOLD),
                 );
@@ -340,9 +344,16 @@ impl ShoalApp {
                 .as_ref()
                 .and_then(|e| e.info().path_fallback.as_deref())
             {
-                ui.label(RichText::new(format!("WASAPI shared · {reason}")).color(GOLD));
+                let prefix = if cfg!(windows) {
+                    "WASAPI shared"
+                } else {
+                    "CoreAudio shared"
+                };
+                ui.label(RichText::new(format!("{prefix} · {reason}")).color(GOLD));
             }
-            self.asio_card(ui);
+            if cfg!(windows) {
+                self.asio_card(ui);
+            }
             ui.add_space(10.0);
         }
         // Output Format card
@@ -502,7 +513,7 @@ impl ShoalApp {
         ui.add_space(10.0);
 
         // DSD / DoP card
-        let dsd_h = if compact { 202.0 } else { 208.0 };
+        let dsd_h = if compact { 232.0 } else { 238.0 };
         let rect = allocate_audio_card(
             ui,
             w,
@@ -534,6 +545,19 @@ impl ShoalApp {
             &mut dop,
         ) {
             audio.dsd_mode = if dop { DsdMode::Dop } else { DsdMode::Pcm };
+        }
+        let mut native = audio.dsd_mode == DsdMode::Native;
+        if audio_row_toggle(
+            &mut body,
+            crate::i18n::t("audio.output.native_dsd_title"),
+            crate::i18n::t("audio.output.native_dsd_hint"),
+            &mut native,
+        ) {
+            audio.dsd_mode = if native {
+                DsdMode::Native
+            } else {
+                DsdMode::Pcm
+            };
         }
         section_caption(&mut body, crate::i18n::t("audio.output.decimation_caption"));
         let ratio_labels = [

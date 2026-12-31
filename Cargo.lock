@@ -1687,6 +1687,8 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6948501a91121d6399b79abaa33a8aa4ea7857fe019f341b8c23ad6e81b79b08"
 dependencies = [
  "bitflags 2.13.3",
+ "block2 0.6.2",
+ "dispatch2",
  "libc",
  "objc2 0.6.5",
  "objc2-core-audio",
@@ -2603,12 +2605,14 @@ name = "shoal"
 version = "0.6.0-beta.1"
 dependencies = [
  "alsa",
+ "coreaudio-rs",
  "cpal",
  "dirs",
  "eframe",
  "egui",
  "image",
  "lofty",
+ "objc2-audio-toolbox",
  "objc2-core-audio",
  "objc2-core-audio-types",
  "objc2-core-foundation",

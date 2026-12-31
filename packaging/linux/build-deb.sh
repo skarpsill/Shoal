@@ -5,8 +5,7 @@ out=$PWD/target/packages
 mkdir -p "$out"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml)
-version=${version/-beta./~beta.}
+version=$(packaging/package-version.sh)
 arch=$(dpkg --print-architecture)
 packaging/linux/install.sh "$work/pkg/usr" "${1:-target/release/shoal}"
 # dpkg-shlibdeps can understate the glibc requirement of a foreign build.

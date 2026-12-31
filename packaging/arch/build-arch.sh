@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml)
-version=${version/-beta./beta}
+version=$(packaging/package-version.sh)
 out=$PWD/target/packages
 mkdir -p "$out"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 cp packaging/arch/PKGBUILD "$work/"
+sed -i "s/^pkgver=.*/pkgver=$version/" "$work/PKGBUILD"
 tar --exclude=codemap.md --transform="s,^,shoal-$version/," -czf "$work/shoal-$version.tar.gz" \
     Cargo.toml Cargo.lock build.rs LICENSE THIRD_PARTY_NOTICES.md assets src packaging/linux
 cd "$work"

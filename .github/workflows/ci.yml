@@ -13,6 +13,9 @@ on:
 permissions:
   contents: read
 
+env:
+  SHOAL_BUILD_NUMBER: ${{ github.run_number }}
+
 jobs:
   baseline:
     name: ${{ matrix.os }} / ${{ matrix.target }}
@@ -176,7 +179,7 @@ jobs:
           cp .github/rust-toolchain.toml rust-toolchain.toml
           cargo fetch --locked --target x86_64-unknown-linux-gnu
           packaging/flathub/build.sh
-          flatpak install --user --noninteractive -y target/packages/Shoal-x86_64.flatpak
+          flatpak install --user --noninteractive -y target/packages/Shoal-*-x86_64.flatpak
           flatpak run app.shoal.Shoal --help
       - uses: actions/upload-artifact@v4
         with:
@@ -228,3 +231,46 @@ jobs:
       # Keep SDK-derived build outputs out of shared caches.
       - run: cargo test --locked --features asio
       - run: cargo build --release --locked --features asio
+
+  release:
+    name: Prepare release draft
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: [baseline, arch, flatpak]
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify tag against Cargo.toml
+        run: |
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')
+          [[ "$GITHUB_REF_NAME" == "v$version" ]] || { echo "Expected tag v$version"; exit 1; }
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: Shoal-*
+          path: artifacts
+      - name: Collect installers and create draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob globstar
+          mkdir release
+          for suffix in deb rpm AppImage pkg.tar.zst flatpak dmg wasapi-unsigned.exe; do
+            files=(artifacts/**/*."$suffix")
+            if [[ "$suffix" == wasapi-unsigned.exe ]]; then
+              files=(artifacts/Shoal-windows-x64-wasapi-unsigned/**/*-"$suffix")
+            fi
+            [[ ${#files[@]} == 1 ]] || { echo "Expected one $suffix installer"; exit 1; }
+            cp -- "${files[0]}" release/
+          done
+          cd release
+          sha256sum -- * > SHA256SUMS.tmp
+          mv SHA256SUMS.tmp SHA256SUMS
+          flags=()
+          if [[ "$GITHUB_REF_NAME" == *-* ]]; then flags+=(--prerelease); fi
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+            --verify-tag --draft --generate-notes --title "Shoal $GITHUB_REF_NAME" "${flags[@]}" ./*

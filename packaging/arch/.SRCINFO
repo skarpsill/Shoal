@@ -1,6 +1,6 @@
 pkgbase = shoal
 	pkgdesc = Hi-fi player for local music collections
-	pkgver = 0.2.0
+	pkgver = 0.6.0beta1
 	pkgrel = 1
 	url = https://github.com/skarpsill/Shoal
 	arch = x86_64
@@ -19,7 +19,7 @@ pkgbase = shoal
 	optdepends = noto-fonts-cjk: CJK metadata
 	options = !lto
 	options = !debug
-	source = shoal-0.2.0.tar.gz
+	source = shoal-0.6.0beta1.tar.gz
 	sha256sums = SKIP
 
 pkgname = shoal

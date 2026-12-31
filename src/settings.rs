@@ -169,6 +169,15 @@ mod tests {
         settings.audio.channel.mono = true;
         settings.audio.crossfeed.enabled = true;
         settings.audio.leveling.mode = crate::audio::LevelingMode::Album;
+        settings.audio.mp3_enhance = crate::audio::Mp3EnhanceSettings {
+            enabled: true,
+            master_mix: 0.55,
+            air: 0.33,
+            softness: 0.44,
+            drive: 0.66,
+            cutoff_hz: Some(15_000),
+            limiter_ceiling_db: -1.5,
+        };
         save_settings_to(&dir.0, &settings).expect("save");
         let loaded = load_settings_from(&dir.0);
         assert_eq!(loaded.language, settings.language);
@@ -182,6 +191,40 @@ mod tests {
         fs::write(dir.0.join("settings.json"), b"garbage").expect("corrupt");
         let restored = load_settings_from(&dir.0);
         assert_eq!(restored.audio.preamp_db, 0.0);
+    }
+
+    #[test]
+    fn mp3_enhance_settings_roundtrip_and_old_json_default() {
+        let dir = TempDir::new("mp3");
+        let mut settings = AppSettings::default();
+        assert_eq!(
+            settings.audio.mp3_enhance,
+            crate::audio::Mp3EnhanceSettings::default()
+        );
+        assert!(!settings.audio.mp3_enhance.enabled);
+        settings.audio.mp3_enhance = crate::audio::Mp3EnhanceSettings {
+            enabled: true,
+            master_mix: 0.6,
+            air: 0.4,
+            softness: 0.35,
+            drive: 0.45,
+            cutoff_hz: Some(17_000),
+            limiter_ceiling_db: -2.0,
+        };
+        save_settings_to(&dir.0, &settings).expect("save mp3 settings");
+        let loaded = load_settings_from(&dir.0);
+        assert_eq!(loaded.audio.mp3_enhance, settings.audio.mp3_enhance);
+        // Old settings.json without the field keeps the safe disabled default.
+        let old: AppSettings = serde_json::from_str(r#"{"version":1,"audio":{}}"#).unwrap();
+        assert_eq!(
+            old.audio.mp3_enhance,
+            crate::audio::Mp3EnhanceSettings::default()
+        );
+        let partial: AppSettings =
+            serde_json::from_str(r#"{"version":1,"audio":{"mp3_enhance":{"enabled":true}}}"#)
+                .unwrap();
+        assert!(partial.audio.mp3_enhance.enabled);
+        assert_eq!(partial.audio.mp3_enhance.master_mix, 0.35);
     }
 
     #[test]
