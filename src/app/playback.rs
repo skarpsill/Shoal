@@ -1,4 +1,115 @@
 use super::*;
+use crate::audio::{OutputInfo, OutputPath};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct NextChoice {
+    id: u64,
+    rng_after: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct PreparedNext {
+    id: u64,
+    for_current: Option<u64>,
+    rng_after: u64,
+}
+
+const GAPLESS_PREPARE_LEAD_SECS: f64 = 1.5;
+
+fn decoded_source_rate(track: &Track, settings: &AudioSettings) -> u32 {
+    if track.is_dsd() {
+        (track.sample_rate / settings.dsd_pcm_ratio.decimation()).max(1)
+    } else {
+        track.sample_rate.max(1)
+    }
+}
+
+/// Whether the next queue item can share the current output callback/stream.
+/// Mixed-format folders must classify each transition: different source rates,
+/// DoP-only stereo DSD or PCM↔DoP go through the reopen fallback instead.
+fn gapless_track_compatible(info: &OutputInfo, next: &Track, settings: &AudioSettings) -> bool {
+    let current_source_rate = info.source_rate.max(1);
+    if info.dop_active {
+        next.is_dsd() && matches!(next.channels, 0 | 2) && next.sample_rate == current_source_rate
+    } else {
+        decoded_source_rate(next, settings) == current_source_rate
+    }
+}
+
+fn advance_rng(mut state: u64) -> u64 {
+    state ^= state << 13;
+    state ^= state >> 7;
+    state ^= state << 17;
+    state
+}
+
+fn next_random_index(state: u64, n: usize) -> (usize, u64) {
+    let next = advance_rng(state);
+    ((next % n.max(1) as u64) as usize, next)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn next_queue_choice(
+    queue: &[u64],
+    current_id: Option<u64>,
+    queue_pos: usize,
+    shuffle: bool,
+    repeat: RepeatMode,
+    rng_state: u64,
+    auto: bool,
+    exists: impl Fn(u64) -> bool,
+) -> Option<NextChoice> {
+    if auto && repeat == RepeatMode::One {
+        return current_id.filter(|id| exists(*id)).map(|id| NextChoice {
+            id,
+            rng_after: rng_state,
+        });
+    }
+    let valid: Vec<u64> = queue.iter().copied().filter(|id| exists(*id)).collect();
+    if valid.is_empty() {
+        return None;
+    }
+    if shuffle {
+        if valid.len() == 1 {
+            return Some(NextChoice {
+                id: valid[0],
+                rng_after: rng_state,
+            });
+        }
+        let (mut idx, rng_after) = next_random_index(rng_state, valid.len());
+        if Some(valid[idx]) == current_id {
+            idx = (idx + 1) % valid.len();
+        }
+        return Some(NextChoice {
+            id: valid[idx],
+            rng_after,
+        });
+    }
+    let cur_pos = current_id
+        .and_then(|current| valid.iter().position(|id| *id == current))
+        .unwrap_or(queue_pos.min(valid.len().saturating_sub(1)));
+    let next = cur_pos + 1;
+    if next < valid.len() {
+        Some(NextChoice {
+            id: valid[next],
+            rng_after: rng_state,
+        })
+    } else if auto {
+        if repeat == RepeatMode::All {
+            Some(NextChoice {
+                id: valid[0],
+                rng_after: rng_state,
+            })
+        } else {
+            None
+        }
+    } else {
+        Some(NextChoice {
+            id: valid[0],
+            rng_after: rng_state,
+        })
+    }
+}
 
 impl ShoalApp {
     // ── Playback orchestration ─────────────────────────────────────────
@@ -37,6 +148,9 @@ impl ShoalApp {
     }
 
     pub(crate) fn start_track(&mut self, id: u64, start_pos: f64, autoplay: bool) {
+        self.cancel_prepared_next();
+        self.gapless_engine_armed_for = None;
+        self.gapless_prepare_failed_for = None;
         let Some(track) = self.library.track(id).cloned() else {
             return;
         };
@@ -66,6 +180,21 @@ impl ShoalApp {
             .output_devices
             .get(self.selected_device)
             .filter(|d| !d.host_id.is_empty());
+        let wasapi = selected.is_some_and(|d| {
+            matches!(
+                d.path,
+                OutputPath::WasapiShared | OutputPath::WasapiExclusive
+            )
+        });
+        // Release the previous client before trying to acquire the same endpoint.
+        if wasapi
+            || self
+                .engine
+                .as_ref()
+                .is_some_and(|e| e.info().path == OutputPath::WasapiExclusive)
+        {
+            self.engine = None;
+        }
         let leveling_gain = leveling_gain_db(
             &self.library,
             &track,
@@ -87,7 +216,7 @@ impl ShoalApp {
         // Do not silently move DoP playback onto a system mixer: markers and the
         // exact DoP carrier rate are destroyed there. Only non-DoP playback may
         // fall back to a non-native output.
-        if result.is_err() && selected_native && !dop_requested {
+        if result.is_err() && selected_native && !wasapi && !dop_requested {
             // A native ALSA hw / ASIO device can be busy or exclusive. Fall back
             // to the normal desktop output rather than leaving the user with
             // silent preview mode.
@@ -118,25 +247,51 @@ impl ShoalApp {
                 } else {
                     None
                 };
+                let path_reason = engine.info().path_fallback.clone();
+                if path_reason.is_some() {
+                    if let Some(shared) = self
+                        .output_devices
+                        .get(self.selected_device)
+                        .and_then(|d| d.wasapi_variant(OutputPath::WasapiShared))
+                    {
+                        if let Some(idx) = self
+                            .output_devices
+                            .iter()
+                            .position(|d| d.key() == shared.key())
+                        {
+                            self.selected_device = idx;
+                            self.audio.native_output = false;
+                            self.audio.device_key = shared.key();
+                            self.mark_settings_dirty();
+                        }
+                    }
+                }
                 self.engine = Some(engine);
                 self.engine_error = None;
                 self.using_fallback = false;
                 self.is_playing = autoplay;
-                if native_fallback {
+                if let Some(reason) = path_reason {
+                    let dsd = if dop_fallback { " DSD → PCM." } else { "" };
                     self.show_toast(
-                        "Нативное устройство недоступно или занято — включён системный вывод.",
+                        format!("{reason}. {}{dsd}", crate::i18n::t("audio.shared_fallback")),
+                        ToastKind::Warn,
+                    );
+                } else if native_fallback {
+                    self.show_toast(
+                        crate::i18n::t("toast.native_fallback_busy"),
                         ToastKind::Warn,
                     );
                 } else if dop_fallback {
                     let msg = match dop_reason {
-                        Some(reason) => format!(
-                            "DoP недоступен: {reason}. DSD декодируется в PCM без потерь."
-                        ),
-                        None => "DoP недоступен для этого ЦАП или файла — DSD декодируется в PCM без потерь.".to_string(),
+                        Some(reason) => {
+                            tr!("toast.dop_unavailable_reason", reason = reason)
+                        }
+                        None => crate::i18n::t("toast.dop_unavailable_generic").to_string(),
                     };
                     self.show_toast(msg, ToastKind::Info);
                 }
             }
+            Err(err) if wasapi => self.stop_output_error(err),
             Err(err) => {
                 self.engine = None;
                 self.engine_error = Some(err);
@@ -144,12 +299,28 @@ impl ShoalApp {
                 self.is_playing = autoplay;
                 self.sim_last_tick = Instant::now();
                 self.show_toast(
-                    "Звуковое устройство недоступно — включён режим предпросмотра.",
+                    crate::i18n::t("toast.audio_device_unavailable"),
                     ToastKind::Warn,
                 );
             }
         }
+        if self.is_playing && self.engine.is_some() {
+            self.maybe_prepare_gapless();
+        }
         self.persist_session();
+    }
+
+    fn stop_output_error(&mut self, err: String) {
+        self.engine = None;
+        self.gapless_engine_armed_for = None;
+        self.engine_prepared_next = None;
+        self.is_playing = false;
+        self.using_fallback = false;
+        self.engine_error = Some(err.clone());
+        self.show_toast(
+            format!("{}. {err}", crate::i18n::t("audio.stopped")),
+            ToastKind::Error,
+        );
     }
 
     pub(crate) fn toggle_play(&mut self) {
@@ -188,6 +359,10 @@ impl ShoalApp {
     }
 
     pub(crate) fn seek_current(&mut self, secs: f64) {
+        let was_prepared =
+            self.engine_prepared_next.is_some() || self.gapless_engine_armed_for.is_some();
+        self.cancel_prepared_next();
+        self.gapless_prepare_failed_for = None;
         let duration = self.current_track().map(|t| t.duration).unwrap_or(0.0);
         let pos = if duration > 0.0 {
             secs.clamp(0.0, (duration - 0.05).max(0.0))
@@ -195,7 +370,12 @@ impl ShoalApp {
             0.0
         };
         self.position = pos;
-        if let Some(engine) = &self.engine {
+        if was_prepared {
+            if let Some(id) = self.current_id {
+                let playing = self.is_playing;
+                self.start_track(id, pos, playing);
+            }
+        } else if let Some(engine) = &self.engine {
             engine.seek(pos);
         } else if self.using_fallback {
             self.sim_last_tick = Instant::now();
@@ -239,6 +419,7 @@ impl ShoalApp {
     }
 
     pub(crate) fn cycle_repeat(&mut self) {
+        self.cancel_prepared_next();
         self.repeat = match self.repeat {
             RepeatMode::Off => RepeatMode::All,
             RepeatMode::All => RepeatMode::One,
@@ -247,12 +428,16 @@ impl ShoalApp {
     }
 
     pub(crate) fn toggle_shuffle(&mut self) {
+        self.cancel_prepared_next();
         self.shuffle = !self.shuffle;
     }
 
     pub(crate) fn toggle_favorite(&mut self, id: u64) {
-        if let Some(track) = self.library.track_mut(id) {
-            track.favorite = !track.favorite;
+        let Some(track) = self.library.track(id) else {
+            return;
+        };
+        let favorite = !track.favorite;
+        if self.library.set_favorite(id, favorite) {
             self.persist_library();
         }
     }
@@ -292,6 +477,12 @@ impl ShoalApp {
         let device = &self.output_devices[idx];
         self.audio.native_output = device.is_direct();
         self.audio.device_key = device.key();
+        if device.path == OutputPath::WasapiExclusive {
+            self.show_toast(
+                crate::i18n::t("audio.output.exclusive_warning"),
+                ToastKind::Warn,
+            );
+        }
         self.mark_settings_dirty();
         self.restart_current_if_active();
     }
@@ -306,9 +497,7 @@ impl ShoalApp {
         }
     }
 
-    /// Turn direct hardware output on/off. Enabling selects the first native
-    /// device (ASIO on Windows when built with `--features asio`, ALSA `hw:` on
-    /// Linux); disabling returns to the default desktop output.
+    /// Prefer switching modes on the same endpoint over changing devices.
     pub(crate) fn set_native_output(&mut self, direct: bool) {
         if self.audio.native_output == direct {
             return;
@@ -318,16 +507,20 @@ impl ShoalApp {
             .iter()
             .enumerate()
             .filter(|(_, d)| d.is_direct() == direct)
-            .min_by_key(|(_, d)| !d.is_default)
+            .min_by_key(|(_, d)| {
+                let selected = &self.output_devices[self.selected_device];
+                let same = d.host_id == selected.host_id && d.interface_id == selected.interface_id;
+                (!same, !d.is_default)
+            })
             .map(|(idx, _)| idx);
         if let Some(idx) = target {
             self.select_device(idx);
         } else {
             self.show_toast(
                 if direct {
-                    "Прямой вывод недоступен."
+                    crate::i18n::t("audio.direct_unavailable")
                 } else {
-                    "Системный вывод недоступен."
+                    crate::i18n::t("audio.shared_unavailable")
                 },
                 ToastKind::Warn,
             );
@@ -368,12 +561,12 @@ impl ShoalApp {
 
     /// Remove a track from the library, playlists, queue and current playback.
     pub(crate) fn remove_track(&mut self, id: u64) {
+        self.cancel_prepared_next();
         if !self.library.remove_track(id) {
             return;
         }
         self.library.rebuild_folder_tree();
-        self.textures.remove(&id);
-        self.cover_misses.remove(&id);
+        self.cover_cache.remove(id);
         let was_current = self.current_id == Some(id);
         let was_playing = self.is_playing;
         self.queue.retain(|q| *q != id);
@@ -388,6 +581,7 @@ impl ShoalApp {
         }
         if was_current {
             self.engine = None;
+            self.gapless_engine_armed_for = None;
             self.is_playing = false;
             self.position = 0.0;
             self.current_id = self.queue.get(self.queue_pos).copied();
@@ -408,7 +602,7 @@ impl ShoalApp {
         }
         self.persist_session();
         self.persist_library();
-        self.show_toast("Трек удалён из медиатеки и плейлистов.", ToastKind::Info);
+        self.show_toast(crate::i18n::t("toast.track_removed"), ToastKind::Info);
     }
 
     pub(crate) fn clear_detail_selections(&mut self) {
@@ -418,50 +612,193 @@ impl ShoalApp {
     }
 
     pub(crate) fn random_index(&mut self, n: usize) -> usize {
-        let mut x = self.rng_state;
-        x ^= x << 13;
-        x ^= x >> 7;
-        x ^= x << 17;
-        self.rng_state = x;
-        (x % n.max(1) as u64) as usize
+        let (idx, next) = next_random_index(self.rng_state, n);
+        self.rng_state = next;
+        idx
+    }
+
+    pub(crate) fn cancel_prepared_next(&mut self) {
+        let had_prepared =
+            self.engine_prepared_next.is_some() || self.gapless_engine_armed_for.is_some();
+        self.prepared_next = None;
+        self.engine_prepared_next = None;
+        if let Some(engine) = &self.engine {
+            engine.cancel_prepared_next();
+        }
+        // The worker may already have spliced the cancelled source into its
+        // ring.  Block re-arming for this track; a seek restarts the engine and
+        // an unexpected transition resynchronises playback.
+        if had_prepared {
+            if let Some(current) = self.current_id {
+                self.gapless_prepare_failed_for = Some(current);
+            }
+        }
+    }
+
+    fn peek_next_choice(&self, auto: bool) -> Option<NextChoice> {
+        next_queue_choice(
+            &self.queue,
+            self.current_id,
+            self.queue_pos,
+            self.shuffle,
+            self.repeat,
+            self.rng_state,
+            auto,
+            |id| self.library.track(id).is_some(),
+        )
+    }
+
+    /// Resolves the next track without changing `current_id`, `queue_pos` or
+    /// the shuffle generator state. Calling it repeatedly returns the same ID.
+    pub(crate) fn prepare_next_track(&mut self) -> Option<u64> {
+        self.prepared_next = None;
+        let current = self.current_id?;
+        let choice = self.peek_next_choice(true)?;
+        self.prepared_next = Some(PreparedNext {
+            id: choice.id,
+            for_current: Some(current),
+            rng_after: choice.rng_after,
+        });
+        Some(choice.id)
+    }
+
+    fn prepared_choice(&self, auto: bool) -> Option<NextChoice> {
+        let prepared = self.prepared_next?;
+        if !auto || prepared.for_current != self.current_id {
+            return None;
+        }
+        let choice = self.peek_next_choice(true)?;
+        (choice.id == prepared.id && choice.rng_after == prepared.rng_after).then_some(choice)
+    }
+
+    fn maybe_prepare_gapless(&mut self) {
+        if !self.is_playing {
+            return;
+        }
+        let Some(engine) = self.engine.as_ref() else {
+            return;
+        };
+        let info = engine.info().clone();
+        let Some(current) = self.current_id else {
+            return;
+        };
+        if self.gapless_prepare_failed_for == Some(current) {
+            return;
+        }
+        let duration = self.current_track().map(|t| t.duration).unwrap_or(0.0);
+        if duration > 0.0 && duration - self.position > GAPLESS_PREPARE_LEAD_SECS {
+            return;
+        }
+        let Some(next_id) = self.prepare_next_track() else {
+            return;
+        };
+        if self.engine_prepared_next == Some(next_id) {
+            return;
+        }
+        let Some(next_track) = self.library.track(next_id).cloned() else {
+            return;
+        };
+        if !gapless_track_compatible(&info, &next_track, &self.audio) {
+            self.gapless_prepare_failed_for = Some(current);
+            return;
+        }
+        let gain = leveling_gain_db(
+            &self.library,
+            &next_track,
+            self.audio.leveling.mode,
+            self.audio.leveling.target_lufs,
+            self.audio.leveling.prevent_clipping,
+        );
+        let result = self
+            .engine
+            .as_ref()
+            .map(|engine| engine.prepare_next(&next_track, &self.audio, gain));
+        match result {
+            Some(Ok(())) => {
+                self.engine_prepared_next = Some(next_id);
+                self.gapless_engine_armed_for = Some(current);
+            }
+            Some(Err(err)) => {
+                self.gapless_prepare_failed_for = Some(current);
+                self.gapless_engine_armed_for = None;
+                if !err.starts_with("gapless:") {
+                    self.show_toast(
+                        tr!("toast.gapless_prepare_failed", error = err),
+                        ToastKind::Warn,
+                    );
+                }
+            }
+            None => {}
+        }
+    }
+
+    fn apply_gapless_transition(&mut self) {
+        let prepared = self.prepared_next.take();
+        self.gapless_engine_armed_for = None;
+        let Some(prepared) = prepared else {
+            self.resync_after_unexpected_transition();
+            return;
+        };
+        let valid = prepared.for_current == self.current_id
+            && self.peek_next_choice(true).is_some_and(|choice| {
+                choice.id == prepared.id && choice.rng_after == prepared.rng_after
+            });
+        let Some(track) = self.library.track(prepared.id).cloned() else {
+            self.resync_after_unexpected_transition();
+            return;
+        };
+        if !valid {
+            self.resync_after_unexpected_transition();
+            return;
+        }
+        self.rng_state = prepared.rng_after;
+        self.current_id = Some(track.id);
+        if let Some(pos) = self.queue.iter().position(|q| *q == track.id) {
+            self.queue_pos = pos;
+        }
+        self.position = 0.0;
+        self.engine_prepared_next = None;
+        self.gapless_prepare_failed_for = None;
+        self.md5_warn_id = None;
+        let gain = self.current_leveling_gain();
+        if let Some(engine) = &mut self.engine {
+            engine.set_duration(track.duration);
+            engine.set_leveling_gain_db(gain);
+        }
+        self.persist_session();
+    }
+
+    /// The worker already crossed into a track whose preparation was cancelled
+    /// or became stale. Replace the engine with the state-consistent choice so
+    /// audio and UI cannot stay on different tracks.
+    fn resync_after_unexpected_transition(&mut self) {
+        self.engine_prepared_next = None;
+        self.gapless_engine_armed_for = None;
+        if let Some(next) = self.next_queue_id(true) {
+            self.start_track(next, 0.0, true);
+        } else {
+            self.engine = None;
+            self.is_playing = false;
+            self.position = self.current_track().map(|t| t.duration).unwrap_or(0.0);
+            self.persist_session();
+        }
     }
 
     fn next_queue_id(&mut self, auto: bool) -> Option<u64> {
-        let valid: Vec<u64> = self
-            .queue
-            .iter()
-            .copied()
-            .filter(|id| self.library.track(*id).is_some())
-            .collect();
-        if valid.is_empty() {
-            return None;
-        }
-        let current = self.current_id;
-        if self.shuffle {
-            if valid.len() == 1 {
-                return Some(valid[0]);
-            }
-            let mut idx = self.random_index(valid.len());
-            if Some(valid[idx]) == current {
-                idx = (idx + 1) % valid.len();
-            }
-            return Some(valid[idx]);
-        }
-        let cur_pos = current
-            .and_then(|c| valid.iter().position(|v| *v == c))
-            .unwrap_or(self.queue_pos.min(valid.len().saturating_sub(1)));
-        let next = cur_pos + 1;
-        if next < valid.len() {
-            Some(valid[next])
-        } else if auto {
-            if self.repeat == RepeatMode::All {
-                Some(valid[0])
+        let choice = if auto {
+            if let Some(choice) = self.prepared_choice(true) {
+                self.prepared_next = None;
+                choice
             } else {
-                None
+                self.prepared_next = None;
+                self.peek_next_choice(true)?
             }
         } else {
-            Some(valid[0])
-        }
+            self.prepared_next = None;
+            self.peek_next_choice(false)?
+        };
+        self.rng_state = choice.rng_after;
+        Some(choice.id)
     }
 
     fn prev_queue_id(&mut self) -> Option<u64> {
@@ -493,12 +830,14 @@ impl ShoalApp {
     }
 
     pub(crate) fn next_track_manual(&mut self) {
+        self.cancel_prepared_next();
         if let Some(next) = self.next_queue_id(false) {
             self.start_track(next, 0.0, true);
         }
     }
 
     pub(crate) fn prev_track(&mut self) {
+        self.cancel_prepared_next();
         if self.position > 3.0 {
             self.seek_current(0.0);
             return;
@@ -509,12 +848,8 @@ impl ShoalApp {
     }
 
     fn on_track_finished(&mut self) {
-        let Some(current) = self.current_id else {
+        if self.current_id.is_none() {
             self.is_playing = false;
-            return;
-        };
-        if self.repeat == RepeatMode::One {
-            self.start_track(current, 0.0, true);
             return;
         }
         if let Some(next) = self.next_queue_id(true) {
@@ -530,6 +865,38 @@ impl ShoalApp {
 
     pub(super) fn poll_playback(&mut self, ctx: &Context) {
         self.poll_loudness_analysis();
+        if let Some(err) = self.engine.as_ref().and_then(AudioEngine::stream_failure) {
+            self.stop_output_error(err);
+            self.persist_session();
+        } else if let Some(err) = self.engine.as_ref().and_then(AudioEngine::decoder_error) {
+            self.stop_output_error(err);
+            self.persist_session();
+        }
+        if self.engine.is_some() {
+            if let Some(err) = self
+                .engine
+                .as_ref()
+                .and_then(AudioEngine::take_prepare_error)
+            {
+                self.engine_prepared_next = None;
+                self.gapless_engine_armed_for = None;
+                self.gapless_prepare_failed_for = self.current_id;
+                if !err.starts_with("gapless:") {
+                    self.show_toast(
+                        tr!("toast.gapless_prepare_failed", error = err),
+                        ToastKind::Warn,
+                    );
+                }
+            }
+            let transitions = self
+                .engine
+                .as_ref()
+                .map(AudioEngine::take_track_transition)
+                .unwrap_or(0);
+            for _ in 0..transitions {
+                self.apply_gapless_transition();
+            }
+        }
         if let Some(engine) = &self.engine {
             let (pl, pr, clip) = engine.peak_levels();
             self.peak_l = (self.peak_l * 0.78).max(pl);
@@ -549,10 +916,7 @@ impl ShoalApp {
         });
         if md5_mismatch && self.md5_warn_id != self.current_id {
             self.md5_warn_id = self.current_id;
-            self.show_toast(
-                "Контрольная сумма MD5 не совпадает — файл повреждён",
-                ToastKind::Warn,
-            );
+            self.show_toast(crate::i18n::t("toast.md5_mismatch"), ToastKind::Warn);
         }
         if let Some(engine) = &self.engine {
             if engine.is_finished() && self.is_playing {
@@ -579,6 +943,9 @@ impl ShoalApp {
                 self.on_track_finished();
             }
         }
+        if self.is_playing && self.engine.is_some() {
+            self.maybe_prepare_gapless();
+        }
 
         if let Some(toast) = &self.toast {
             if toast.at.elapsed() > Duration::from_millis(5200) {
@@ -587,5 +954,244 @@ impl ShoalApp {
                 ctx.request_repaint_after(Duration::from_millis(120));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn choice(
+        queue: &[u64],
+        current: Option<u64>,
+        pos: usize,
+        shuffle: bool,
+        repeat: RepeatMode,
+        rng: u64,
+        auto: bool,
+    ) -> Option<NextChoice> {
+        next_queue_choice(queue, current, pos, shuffle, repeat, rng, auto, |_| true)
+    }
+
+    #[test]
+    fn next_queue_choice_respects_order_repeat_and_manual_wrap() {
+        assert_eq!(
+            choice(&[1, 2, 3], Some(2), 1, false, RepeatMode::Off, 7, true),
+            Some(NextChoice {
+                id: 3,
+                rng_after: 7
+            })
+        );
+        assert_eq!(
+            choice(&[1, 2, 3], Some(3), 2, false, RepeatMode::Off, 7, true),
+            None
+        );
+        assert_eq!(
+            choice(&[1, 2, 3], Some(3), 2, false, RepeatMode::All, 7, true),
+            Some(NextChoice {
+                id: 1,
+                rng_after: 7
+            })
+        );
+        assert_eq!(
+            choice(&[1, 2, 3], Some(3), 2, false, RepeatMode::Off, 7, false),
+            Some(NextChoice {
+                id: 1,
+                rng_after: 7
+            })
+        );
+    }
+
+    #[test]
+    fn repeat_one_restarts_the_current_track_without_shuffle() {
+        for shuffle in [false, true] {
+            assert_eq!(
+                choice(&[1, 2, 3], Some(2), 1, shuffle, RepeatMode::One, 99, true),
+                Some(NextChoice {
+                    id: 2,
+                    rng_after: 99
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn shuffle_choice_is_stable_without_mutating_rng_state() {
+        let rng = 0x1234_5678_9ABC_DEF0;
+        let first = choice(
+            &[10, 20, 30, 40],
+            Some(20),
+            1,
+            true,
+            RepeatMode::Off,
+            rng,
+            true,
+        )
+        .unwrap();
+        let second = choice(
+            &[10, 20, 30, 40],
+            Some(20),
+            1,
+            true,
+            RepeatMode::Off,
+            rng,
+            true,
+        )
+        .unwrap();
+        assert_eq!(first, second);
+        assert_ne!(first.id, 20);
+        assert_ne!(first.rng_after, rng);
+        assert_eq!(first.rng_after, advance_rng(rng));
+        let len = 4usize;
+        let mut idx = (first.rng_after % len as u64) as usize;
+        if [10, 20, 30, 40][idx] == 20 {
+            idx = (idx + 1) % len;
+        }
+        assert_eq!(first.id, [10, 20, 30, 40][idx]);
+    }
+
+    #[test]
+    fn next_queue_choice_skips_missing_library_tracks() {
+        let result = next_queue_choice(
+            &[1, 2, 3],
+            Some(1),
+            0,
+            false,
+            RepeatMode::Off,
+            0,
+            true,
+            |id| id != 2,
+        );
+        assert_eq!(
+            result,
+            Some(NextChoice {
+                id: 3,
+                rng_after: 0
+            })
+        );
+    }
+
+    #[test]
+    fn single_item_shuffle_does_not_advance_rng() {
+        assert_eq!(
+            choice(&[5], Some(5), 0, true, RepeatMode::All, 42, true),
+            Some(NextChoice {
+                id: 5,
+                rng_after: 42
+            })
+        );
+    }
+    fn compat_track(format: &str, rate: u32, channels: u8) -> Track {
+        Track {
+            id: 1,
+            title: "t".into(),
+            artist: "a".into(),
+            album: "b".into(),
+            genre: "g".into(),
+            year: 0,
+            track_no: 0,
+            duration: 1.0,
+            sample_rate: rate,
+            bit_depth: if format.starts_with("DSD") { 1 } else { 16 },
+            channels,
+            format: format.into(),
+            lossless: Some(true),
+            bitrate_kbps: 0,
+            path: None,
+            art: None,
+            is_demo: false,
+            favorite: false,
+            color_seed: 0,
+            loudness_lufs: None,
+            peak_level: None,
+            file_size: 0,
+            file_mtime_secs: 0,
+            file_mtime_nanos: 0,
+            file_identity: None,
+        }
+    }
+
+    fn compat_info(dop_active: bool, dsd_or_pcm_rate: u32) -> OutputInfo {
+        OutputInfo {
+            device_name: "test".into(),
+            sample_rate: if dop_active {
+                dsd_or_pcm_rate / 16
+            } else {
+                dsd_or_pcm_rate
+            },
+            channels: 2,
+            format_label: "test".into(),
+            format_bits: 24,
+            source_rate: dsd_or_pcm_rate,
+            source_bit_depth: if dop_active { 1 } else { 16 },
+            resampled: false,
+            bit_perfect: false,
+            dop_active,
+            path: OutputPath::AlsaHw,
+            path_fallback: None,
+            integer_format: true,
+        }
+    }
+
+    #[test]
+    fn gapless_compatibility_classifies_mixed_folder_transitions() {
+        let settings = AudioSettings::default();
+        // PCM output at 48 kHz accepts same-rate PCM files of any format.
+        let pcm48 = compat_info(false, 48_000);
+        assert!(gapless_track_compatible(
+            &pcm48,
+            &compat_track("FLAC", 48_000, 2),
+            &settings
+        ));
+        assert!(gapless_track_compatible(
+            &pcm48,
+            &compat_track("WAV", 48_000, 6),
+            &settings
+        ));
+        assert!(!gapless_track_compatible(
+            &pcm48,
+            &compat_track("ALAC", 44_100, 2),
+            &settings
+        ));
+        // Decoded DSD64 at X16 is 176.4 kHz PCM, so a 44.1 kHz PCM file is not
+        // compatible, while a 176.4 kHz PCM file shares the same callback.
+        assert!(!gapless_track_compatible(
+            &pcm48,
+            &compat_track("DSD64", 2_822_400, 2),
+            &settings
+        ));
+        let pcm176 = compat_info(false, 176_400);
+        assert!(gapless_track_compatible(
+            &pcm176,
+            &compat_track("DSD64", 2_822_400, 2),
+            &settings
+        ));
+        assert!(gapless_track_compatible(
+            &pcm176,
+            &compat_track("FLAC", 176_400, 2),
+            &settings
+        ));
+        // DoP source_rate is the native DSD bit rate, not the /16 carrier.
+        let dop = compat_info(true, 2_822_400);
+        assert!(gapless_track_compatible(
+            &dop,
+            &compat_track("DSD64", 2_822_400, 2),
+            &settings
+        ));
+        assert!(!gapless_track_compatible(
+            &dop,
+            &compat_track("DSD128", 5_644_800, 2),
+            &settings
+        ));
+        assert!(!gapless_track_compatible(
+            &dop,
+            &compat_track("DSD64", 2_822_400, 1),
+            &settings
+        ));
+        assert!(!gapless_track_compatible(
+            &dop,
+            &compat_track("FLAC", 176_400, 2),
+            &settings
+        ));
     }
 }

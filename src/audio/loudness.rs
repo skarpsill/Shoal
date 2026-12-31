@@ -146,7 +146,7 @@ pub(crate) fn analyze_raw(raw: &mut dyn RawSource) -> Result<LoudnessResult, Str
         }
     }
     if total_frames == 0 {
-        return Err("нет аудиоданных для анализа громкости".into());
+        return Err(crate::i18n::t("error.no_loudness_data").into());
     }
     // Short track: treat the available partial hop as one block.
     if hop_frames_done > 0 {
@@ -200,7 +200,7 @@ pub(crate) fn open_track_source(
     let path = track
         .path
         .as_ref()
-        .ok_or_else(|| "у трека нет файла для анализа".to_string())?;
+        .ok_or_else(|| crate::i18n::t("error.no_analysis_file").to_string())?;
     let is_wv = path
         .extension()
         .and_then(|e| e.to_str())

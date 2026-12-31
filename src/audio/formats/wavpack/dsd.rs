@@ -688,6 +688,7 @@ pub(crate) struct WavPackDsdReader {
     pub(crate) duration: f64,
     total_samples: Option<u64>,
     error_logged: bool,
+    last_error: Option<String>,
 }
 
 impl WavPackDsdReader {
@@ -742,6 +743,7 @@ impl WavPackDsdReader {
             duration,
             total_samples,
             error_logged: false,
+            last_error: None,
         })
     }
 
@@ -755,6 +757,10 @@ impl WavPackDsdReader {
             match decode_dsd_group_at(&mut self.file, self.file_len, self.next_offset) {
                 Ok(Some(group)) => {
                     if group.next_offset <= self.next_offset {
+                        if self.last_error.is_none() {
+                            self.last_error =
+                                Some("WavPack DSD: курсор чтения не продвигается".into());
+                        }
                         break;
                     }
                     self.next_offset = group.next_offset;
@@ -769,6 +775,9 @@ impl WavPackDsdReader {
                     if !self.error_logged {
                         eprintln!("{err}");
                         self.error_logged = true;
+                    }
+                    if self.last_error.is_none() {
+                        self.last_error = Some(err);
                     }
                     break;
                 }
@@ -813,6 +822,7 @@ impl WavPackDsdReader {
     pub(crate) fn seek_bytes(&mut self, target: u64) {
         self.pending.clear();
         self.error_logged = false;
+        self.last_error = None;
         if self.total_samples.is_some_and(|t| target >= t) {
             self.next_offset = self.file_len;
             return;
@@ -843,6 +853,9 @@ impl WavPackDsdReader {
                             eprintln!("{err}");
                             self.error_logged = true;
                         }
+                        if self.last_error.is_none() {
+                            self.last_error = Some(err);
+                        }
                         break;
                     }
                 }
@@ -853,6 +866,12 @@ impl WavPackDsdReader {
             offset = next_offset;
         }
         self.next_offset = self.file_len;
+    }
+}
+
+impl WavPackDsdReader {
+    pub(crate) fn decode_error(&self) -> Option<String> {
+        self.last_error.clone()
     }
 }
 
@@ -894,6 +913,10 @@ impl RawSource for WavPackDsdPcmSource {
 
     fn duration(&self) -> f64 {
         self.duration
+    }
+
+    fn decode_error(&self) -> Option<String> {
+        self.reader.decode_error()
     }
 
     fn read(&mut self, out: &mut Vec<f64>, wanted_frames: usize) {

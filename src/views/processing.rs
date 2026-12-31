@@ -8,18 +8,25 @@ impl ShoalApp {
         // DSP chain status card
         let rows: Vec<(&str, String, Color32)> = {
             let out = if sv.resampled {
-                format!(
-                    "Ресемплинг {} → {}",
-                    fmt_rate(sv.source_rate),
-                    fmt_rate(sv.out_rate)
+                tr!(
+                    "audio.processing.out_resampling",
+                    source = fmt_rate(sv.source_rate),
+                    output = fmt_rate(sv.out_rate)
                 )
             } else if sv.out_rate > 0 {
-                format!("Без изменений · {}", fmt_rate(sv.out_rate))
+                tr!(
+                    "audio.processing.out_unchanged_rate",
+                    rate = fmt_rate(sv.out_rate)
+                )
             } else {
-                "Без изменений".to_owned()
+                crate::i18n::t("audio.processing.out_unchanged").to_owned()
             };
             let leveling = match audio.leveling.mode {
-                LevelingMode::Off => ("Выравнивание R128", "Выключено".to_owned(), TEXT_FAINT),
+                LevelingMode::Off => (
+                    crate::i18n::t("audio.processing.row_leveling"),
+                    crate::i18n::t("common.disabled").to_owned(),
+                    TEXT_FAINT,
+                ),
                 mode => {
                     let gain = self
                         .current_track()
@@ -34,57 +41,93 @@ impl ShoalApp {
                         })
                         .unwrap_or(0.0);
                     (
-                        "Выравнивание R128",
-                        format!("{} · gain {gain:+.1} дБ", mode.label()),
+                        crate::i18n::t("audio.processing.row_leveling"),
+                        tr!(
+                            "audio.processing.leveling_gain",
+                            mode = mode.label(),
+                            gain = format!("{:+.1}", gain)
+                        ),
                         if gain.abs() > 0.01 { GOLD } else { TEXT_DIM },
                     )
                 }
             };
             let graphic = if audio.eq.is_active() {
-                ("Графический EQ", "Активен · 15 полос".to_owned(), GOLD)
+                (
+                    crate::i18n::t("audio.processing.row_graphic"),
+                    crate::i18n::t("audio.processing.graph_active").to_owned(),
+                    GOLD,
+                )
             } else if audio.eq.enabled {
-                ("Графический EQ", "Включён, полосы на нуле".to_owned(), MINT)
+                (
+                    crate::i18n::t("audio.processing.row_graphic"),
+                    crate::i18n::t("audio.processing.graph_flat").to_owned(),
+                    MINT,
+                )
             } else {
-                ("Графический EQ", "Выключен".to_owned(), TEXT_FAINT)
+                (
+                    crate::i18n::t("audio.processing.row_graphic"),
+                    crate::i18n::t("common.disabled").to_owned(),
+                    TEXT_FAINT,
+                )
             };
             let peq = if audio.peq.is_active() {
                 (
-                    "Параметрический EQ",
-                    format!(
-                        "Активен · {} полос",
-                        audio.peq.bands.iter().filter(|b| b.is_active()).count()
+                    crate::i18n::t("audio.processing.row_parametric"),
+                    tr!(
+                        "audio.processing.param_active",
+                        count = audio.peq.bands.iter().filter(|b| b.is_active()).count()
                     ),
                     GOLD,
                 )
             } else if audio.peq.enabled {
                 (
-                    "Параметрический EQ",
-                    "Включён, активных полос нет".to_owned(),
+                    crate::i18n::t("audio.processing.row_parametric"),
+                    crate::i18n::t("audio.processing.param_empty").to_owned(),
                     MINT,
                 )
             } else {
-                ("Параметрический EQ", "Выключен".to_owned(), TEXT_FAINT)
+                (
+                    crate::i18n::t("audio.processing.row_parametric"),
+                    crate::i18n::t("common.disabled").to_owned(),
+                    TEXT_FAINT,
+                )
             };
             let preamp = if audio.auto_headroom {
-                ("Preamp", "Авто-голова (auto-headroom)".to_owned(), GOLD)
+                (
+                    crate::i18n::t("audio.processing.row_preamp"),
+                    crate::i18n::t("audio.processing.preamp_auto").to_owned(),
+                    GOLD,
+                )
             } else if audio.preamp_db.abs() > 0.05 {
                 (
-                    "Preamp",
-                    format!("{:.1} дБ", audio.preamp_db).replace('.', ","),
+                    crate::i18n::t("audio.processing.row_preamp"),
+                    tr!("units.db_value", value = format!("{:.1}", audio.preamp_db))
+                        .replace('.', crate::i18n::decimal_point()),
                     GOLD,
                 )
             } else {
-                ("Preamp", "0 дБ".to_owned(), TEXT_FAINT)
+                (
+                    crate::i18n::t("audio.processing.row_preamp"),
+                    crate::i18n::t("units.db_zero_short").to_owned(),
+                    TEXT_FAINT,
+                )
             };
             let channel = if audio.channel.is_active() {
                 (
-                    "Каналы",
+                    crate::i18n::t("audio.processing.row_channels"),
                     format!(
-                        "Баланс {:+.2} · {}{}",
-                        audio.channel.balance,
-                        if audio.channel.mono { "Mono" } else { "Stereo" },
+                        "{}{}",
+                        tr!(
+                            "audio.processing.channels_active",
+                            balance = format!("{:+.2}", audio.channel.balance),
+                            mode = if audio.channel.mono {
+                                crate::i18n::raw("common.mono")
+                            } else {
+                                crate::i18n::raw("common.stereo")
+                            }
+                        ),
                         if audio.channel.invert_left || audio.channel.invert_right {
-                            " · фаза"
+                            crate::i18n::t("audio.processing.phase_suffix")
                         } else {
                             ""
                         }
@@ -92,49 +135,76 @@ impl ShoalApp {
                     GOLD,
                 )
             } else {
-                ("Каналы", "Стерео · без изменений".to_owned(), TEXT_FAINT)
+                (
+                    crate::i18n::t("audio.processing.row_channels"),
+                    crate::i18n::t("audio.processing.channels_unchanged").to_owned(),
+                    TEXT_FAINT,
+                )
             };
             let cross = if audio.crossfeed.enabled {
                 (
-                    "Crossfeed",
-                    format!("Включён · {}", audio.crossfeed.preset.label()),
+                    crate::i18n::t("audio.processing.row_crossfeed"),
+                    tr!(
+                        "audio.processing.crossfeed_active",
+                        preset = audio.crossfeed.preset.label()
+                    ),
                     GOLD,
                 )
             } else {
-                ("Crossfeed", "Выключен".to_owned(), TEXT_FAINT)
+                (
+                    crate::i18n::t("audio.processing.row_crossfeed"),
+                    crate::i18n::t("common.disabled").to_owned(),
+                    TEXT_FAINT,
+                )
             };
             let loud = if audio.volume.loudness {
-                ("Loudness", "Включена".to_owned(), GOLD)
+                (
+                    crate::i18n::t("audio.processing.row_loudness"),
+                    crate::i18n::t("common.enabled").to_owned(),
+                    GOLD,
+                )
             } else {
-                ("Loudness", "Выключена".to_owned(), TEXT_FAINT)
+                (
+                    crate::i18n::t("audio.processing.row_loudness"),
+                    crate::i18n::t("audio.processing.state_off").to_owned(),
+                    TEXT_FAINT,
+                )
             };
             let vol = match audio.volume.mode {
                 VolumeMode::Disabled => (
-                    "Громкость",
-                    "Отключена (внешний регулятор)".to_owned(),
+                    crate::i18n::t("audio.processing.row_volume"),
+                    crate::i18n::t("audio.volume.mode_disabled").to_owned(),
                     TEXT_SOFT,
                 ),
                 VolumeMode::Internal => (
-                    "Громкость",
+                    crate::i18n::t("audio.processing.row_volume"),
                     if audio.volume.muted {
-                        "Mute".to_owned()
+                        crate::i18n::t("audio.processing.volume_mute").to_owned()
                     } else {
-                        format!("{:.1} дБ", audio.volume.level_db).replace('.', ",")
+                        tr!(
+                            "units.db_value",
+                            value = format!("{:.1}", audio.volume.level_db)
+                        )
+                        .replace('.', crate::i18n::decimal_point())
                     },
                     if audio.volume_active() { GOLD } else { MINT },
                 ),
             };
             let clip = if audio.volume.clip_protection {
                 (
-                    "Clip protection",
-                    "Включена (плавный лимитер)".to_owned(),
+                    crate::i18n::t("audio.processing.row_clip"),
+                    crate::i18n::t("audio.processing.clip_active").to_owned(),
                     MINT,
                 )
             } else {
-                ("Clip protection", "Выключена".to_owned(), TEXT_FAINT)
+                (
+                    crate::i18n::t("audio.processing.row_clip"),
+                    crate::i18n::t("audio.processing.state_off").to_owned(),
+                    TEXT_FAINT,
+                )
             };
             let mut out_vec = vec![
-                ("Output Format", out, GOLD),
+                (crate::i18n::t("audio.processing.row_output"), out, GOLD),
                 leveling,
                 graphic,
                 peq,
@@ -146,7 +216,11 @@ impl ShoalApp {
                 clip,
             ];
             if sv.dop_active {
-                out_vec.push(("DoP", "Активен · DSP обходится".to_owned(), MINT));
+                out_vec.push((
+                    "DoP",
+                    crate::i18n::t("audio.processing.dop_active").to_owned(),
+                    MINT,
+                ));
             }
             out_vec
         };
@@ -156,8 +230,8 @@ impl ShoalApp {
             w,
             chain_h,
             Icon::Shield,
-            "DSP-цепочка",
-            "Порядок обработки и причины обхода",
+            crate::i18n::t("audio.processing.title"),
+            crate::i18n::t("audio.processing.subtitle"),
             compact,
         );
         let body_rect = Rect::from_min_max(
@@ -199,7 +273,10 @@ impl ShoalApp {
         }
         body.horizontal(|ui| {
             if ui
-                .add_enabled(self.clip_latched, egui::Button::new("Сбросить клип"))
+                .add_enabled(
+                    self.clip_latched,
+                    egui::Button::new(crate::i18n::t("audio.processing.reset_clip")),
+                )
                 .clicked()
             {
                 self.clip_latched = false;
@@ -209,9 +286,9 @@ impl ShoalApp {
             }
             ui.label(
                 RichText::new(if self.clip_latched {
-                    "Был клиппинг"
+                    crate::i18n::t("audio.processing.clipping_detected")
                 } else {
-                    "Клиппинг не зафиксирован"
+                    crate::i18n::t("audio.processing.clipping_none")
                 })
                 .font(regular(9.6))
                 .color(if self.clip_latched { DANGER } else { TEXT_DIM }),
@@ -227,8 +304,8 @@ impl ShoalApp {
             w,
             ch_h,
             Icon::Sliders,
-            "Канал и полярность",
-            "Баланс, моно-сумма, инверсия фазы L/R",
+            crate::i18n::t("audio.channel.title"),
+            crate::i18n::t("audio.channel.subtitle"),
             compact,
         );
         let body_rect = Rect::from_min_max(
@@ -247,7 +324,7 @@ impl ShoalApp {
         body.painter().text(
             Pos2::new(brow.left(), brow.center().y),
             Align2::LEFT_CENTER,
-            "Баланс L/R",
+            crate::i18n::t("audio.channel.balance"),
             medium(10.4),
             TEXT_SOFT,
         );
@@ -276,19 +353,19 @@ impl ShoalApp {
         audio_row_toggle(
             &mut body,
             "Mono",
-            "Суммировать L/R в моно",
+            crate::i18n::t("audio.channel.mono_subtitle"),
             &mut audio.channel.mono,
         );
         audio_row_toggle(
             &mut body,
-            "Инверсия L",
-            "Reverse polarity левого канала",
+            crate::i18n::t("audio.channel.invert_l_title"),
+            crate::i18n::t("audio.channel.invert_l_subtitle"),
             &mut audio.channel.invert_left,
         );
         audio_row_toggle(
             &mut body,
-            "Инверсия R",
-            "Reverse polarity правого канала",
+            crate::i18n::t("audio.channel.invert_r_title"),
+            crate::i18n::t("audio.channel.invert_r_subtitle"),
             &mut audio.channel.invert_right,
         );
 
@@ -301,8 +378,8 @@ impl ShoalApp {
             w,
             cf_h,
             Icon::Volume,
-            "Crossfeed для наушников",
-            "Короткая задержка и НЧ-фильтр противоположного канала",
+            crate::i18n::t("audio.crossfeed.title"),
+            crate::i18n::t("audio.crossfeed.subtitle"),
             compact,
         );
         let body_rect = Rect::from_min_max(
@@ -318,8 +395,8 @@ impl ShoalApp {
         body.spacing_mut().item_spacing = Vec2::new(4.0, 6.0);
         audio_row_toggle(
             &mut body,
-            "Включить Crossfeed",
-            "Снижает утомляемость жёсткого стерео в наушниках",
+            crate::i18n::t("audio.crossfeed.enable_title"),
+            crate::i18n::t("audio.crossfeed.enable_subtitle"),
             &mut audio.crossfeed.enabled,
         );
         let presets = CrossfeedPreset::ALL;
@@ -332,11 +409,11 @@ impl ShoalApp {
             audio.crossfeed.preset = presets[idx];
         }
         body.label(
-            RichText::new(format!(
-                "Задержка {:.2} мс · срез {:.0} Гц · mix {:.0}%",
-                audio.crossfeed.preset.params().0,
-                audio.crossfeed.preset.params().1,
-                audio.crossfeed.preset.params().2 * 100.0
+            RichText::new(tr!(
+                "audio.crossfeed.params",
+                delay = format!("{:.2}", audio.crossfeed.preset.params().0),
+                cutoff = format!("{:.0}", audio.crossfeed.preset.params().1),
+                mix = format!("{:.0}", audio.crossfeed.preset.params().2 * 100.0)
             ))
             .font(regular(9.4))
             .color(TEXT_DIM),
@@ -353,8 +430,8 @@ impl ShoalApp {
             w,
             230.0,
             Icon::Sparkle,
-            "Convolution / Room Correction",
-            "Задел на будущее · модуль появится позже",
+            crate::i18n::t("audio.room.title"),
+            crate::i18n::t("audio.room.subtitle"),
             compact,
         );
         let body_rect = Rect::from_min_max(
@@ -368,9 +445,17 @@ impl ShoalApp {
         );
         body.set_width(body_rect.width());
         body.add_space(4.0);
-        body.label(RichText::new("Здесь появится загрузка импульсных откликов (WAV/CFG), нормализация громкости фильтра и авторесемплинг под частоту вывода.").font(regular(11.0)).color(TEXT_SOFT));
+        body.label(
+            RichText::new(crate::i18n::t("audio.room.body"))
+                .font(regular(11.0))
+                .color(TEXT_SOFT),
+        );
         body.add_space(8.0);
-        let _ = body.add_enabled(false, egui::Button::new("Загрузить импульсный отклик…"));
-        body.label(RichText::new("Настройки уже зарезервированы в settings.json (audio.room) — модуль можно включать в следующих этапах без миграции файла.").font(regular(9.4)).color(TEXT_DIM));
+        let _ = body.add_enabled(false, egui::Button::new(crate::i18n::t("audio.room.load")));
+        body.label(
+            RichText::new(crate::i18n::t("audio.room.note"))
+                .font(regular(9.4))
+                .color(TEXT_DIM),
+        );
     }
 }

@@ -1,5 +1,7 @@
 //! Shoal — a lightweight hi-fi audio player (Rust + eframe/egui).
 
+#[macro_use]
+mod i18n;
 mod app;
 mod art;
 mod audio;
@@ -14,7 +16,6 @@ use std::path::PathBuf;
 
 use app::ShoalApp;
 
-const APP_TITLE: &str = "Shoal — Hi-Fi Player";
 const APP_ID: &str = "app.shoal.player";
 
 /// First environment variable from `names` that is set, in priority order.
@@ -23,13 +24,15 @@ pub(crate) fn env_first(names: &[&str]) -> Option<String> {
 }
 
 fn print_help() {
+    use i18n::raw;
     println!(
-        "{APP_TITLE}\n\n\
-         Использование:\n  \
-         shoal                        открыть плеер\n  \
-         shoal --screenshot FILE      нарисовать окно, сохранить снимок в PNG и выйти\n  \
-         shoal --audio-diag           показать аудиоустройства, форматы и поддержку DoP\n\n\
-         Горячие клавиши: Пробел — пауза, ←/→ — ±5 секунд, M — звук, F — избранное, Ctrl+O — добавить музыку."
+        "{}\n\n{}\n  {}\n  {}\n  {}\n\n{}",
+        raw("app.window_title"),
+        raw("cli.usage_title"),
+        raw("cli.usage_open"),
+        raw("cli.usage_screenshot"),
+        raw("cli.usage_audio_diag"),
+        raw("cli.hotkeys")
     );
 }
 
@@ -45,12 +48,12 @@ fn parse_args() -> Result<(Option<PathBuf>, bool, bool), String> {
             audio_diag = true;
         } else if arg == "--screenshot" {
             let Some(value) = args.next() else {
-                return Err("для --screenshot нужен путь к файлу PNG".to_owned());
+                return Err(crate::i18n::t("cli.screenshot_path_required").to_owned());
             };
             screenshot = Some(PathBuf::from(value));
         } else if let Some(value) = arg.strip_prefix("--screenshot=") {
             if value.is_empty() {
-                return Err("для --screenshot нужен путь к файлу PNG".to_owned());
+                return Err(crate::i18n::t("cli.screenshot_path_required").to_owned());
             }
             screenshot = Some(PathBuf::from(value));
         } else {
@@ -72,10 +75,13 @@ fn load_app_icon() -> Option<eframe::egui::IconData> {
 }
 
 fn main() -> eframe::Result {
+    if let Ok(code) = std::env::var("SHOAL_LANG") {
+        i18n::set(&code)
+    }
     let (screenshot, help, audio_diag) = match parse_args() {
         Ok(v) => v,
         Err(msg) => {
-            eprintln!("Ошибка: {msg}");
+            eprintln!("{}", i18n::raw("cli.error").replace("{message}", &msg));
             std::process::exit(2);
         }
     };
@@ -90,7 +96,7 @@ fn main() -> eframe::Result {
 
     let screenshot_mode = screenshot.is_some();
     let mut viewport = eframe::egui::ViewportBuilder::default()
-        .with_title(APP_TITLE)
+        .with_title(i18n::raw("app.window_title"))
         .with_app_id(APP_ID)
         .with_inner_size([1440.0, 900.0])
         .with_min_inner_size([1180.0, 760.0])
@@ -126,7 +132,7 @@ fn main() -> eframe::Result {
 
     let screenshot_for_app = screenshot.clone();
     eframe::run_native(
-        APP_TITLE,
+        i18n::raw("app.window_title"),
         native_options,
         Box::new(move |cc| Ok(Box::new(ShoalApp::new(cc, screenshot_for_app.clone())))),
     )

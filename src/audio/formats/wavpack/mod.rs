@@ -961,6 +961,7 @@ pub(crate) struct PcmRawSource {
     total_samples: Option<u64>,
     exact_bits: Option<u8>,
     error_logged: bool,
+    last_error: Option<String>,
     bytes_per_sample: usize,
     qmode: u8,
     md5_expected: Option<[u8; 16]>,
@@ -1052,6 +1053,7 @@ impl PcmRawSource {
             total_samples,
             exact_bits,
             error_logged: false,
+            last_error: None,
             bytes_per_sample,
             qmode: inspect.qmode,
             md5_expected,
@@ -1079,6 +1081,9 @@ impl PcmRawSource {
                         if !self.error_logged {
                             eprintln!("WavPack: курсор чтения не продвигается");
                             self.error_logged = true;
+                        }
+                        if self.last_error.is_none() {
+                            self.last_error = Some("WavPack: курсор чтения не продвигается".into());
                         }
                         self.next_offset = self.file_len;
                         return false;
@@ -1109,6 +1114,9 @@ impl PcmRawSource {
                     if !self.error_logged {
                         eprintln!("{err}");
                         self.error_logged = true;
+                    }
+                    if self.last_error.is_none() {
+                        self.last_error = Some(err);
                     }
                     self.next_offset = self.file_len;
                     return false;
@@ -1200,6 +1208,10 @@ impl RawSource for PcmRawSource {
         self.duration
     }
 
+    fn decode_error(&self) -> Option<String> {
+        self.last_error.clone()
+    }
+
     fn read(&mut self, out: &mut Vec<f64>, wanted_frames: usize) {
         let mut produced = 0usize;
         while produced < wanted_frames {
@@ -1247,6 +1259,7 @@ impl RawSource for PcmRawSource {
         let target_frame = (target * self.sample_rate as f64).floor() as u64;
         self.pending.clear();
         self.error_logged = false;
+        self.last_error = None;
         if let Some(reader) = self.wvc.as_mut() {
             reader.reset();
         }
@@ -1298,6 +1311,9 @@ impl RawSource for PcmRawSource {
                         if !self.error_logged {
                             eprintln!("{err}");
                             self.error_logged = true;
+                        }
+                        if self.last_error.is_none() {
+                            self.last_error = Some(err);
                         }
                         break;
                     }
@@ -1351,6 +1367,13 @@ impl RawSource for WavPackRawSource {
         match self {
             Self::Pcm(s) => s.duration(),
             Self::Dsd(s) => s.duration(),
+        }
+    }
+
+    fn decode_error(&self) -> Option<String> {
+        match self {
+            Self::Pcm(s) => s.decode_error(),
+            Self::Dsd(s) => s.decode_error(),
         }
     }
 

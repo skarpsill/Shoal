@@ -296,9 +296,9 @@ pub fn play_button(ui: &mut Ui, playing: bool, size: f32) -> Response {
     );
     if tooltips_enabled() {
         response.on_hover_text(if playing {
-            "Пауза · Пробел"
+            crate::i18n::t("play_button.pause_tooltip")
         } else {
-            "Воспроизвести · Пробел"
+            crate::i18n::t("play_button.play_tooltip")
         })
     } else {
         response
@@ -450,7 +450,7 @@ pub fn search_field(ui: &mut Ui, query: &mut String, width: f32) -> Response {
             .id(Id::unique("aura_search"))
             .frame(egui::Frame::NONE)
             .hint_text(
-                egui::RichText::new("Поиск по медиатеке")
+                egui::RichText::new(crate::i18n::t("search.placeholder"))
                     .color(TEXT_DIM)
                     .size(13.0),
             )

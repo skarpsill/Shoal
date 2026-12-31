@@ -63,15 +63,28 @@ impl ShoalApp {
                             ui.add_space(4.0);
                             ui.vertical(|ui| {
                                 ui.spacing_mut().item_spacing.y = 1.0;
-                                ui.label(RichText::new("Добавить музыку").font(bold(20.0)).color(TEXT));
                                 ui.label(
-                                    RichText::new("Локальная папка или отдельный аудиофайл")
+                                    RichText::new(crate::i18n::t("modal.title"))
+                                        .font(bold(20.0))
+                                        .color(TEXT),
+                                );
+                                ui.label(
+                                    RichText::new(crate::i18n::t("modal.subtitle"))
                                         .font(regular(12.0))
                                         .color(TEXT_DIM),
                                 );
                             });
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if icon_button(ui, Icon::Close, 30.0, TEXT_DIM, TEXT, "Закрыть").clicked() {
+                                if icon_button(
+                                    ui,
+                                    Icon::Close,
+                                    30.0,
+                                    TEXT_DIM,
+                                    TEXT,
+                                    crate::i18n::t("common.close"),
+                                )
+                                .clicked()
+                                {
                                     close = true;
                                 }
                             });
@@ -79,13 +92,18 @@ impl ShoalApp {
                         ui.add_space(12.0);
                         ui.horizontal(|ui| {
                             ui.label(
-                                RichText::new("ПАПКИ БИБЛИОТЕКИ")
+                                RichText::new(crate::i18n::t("modal.library_folders"))
                                     .font(medium(10.5))
                                     .color(TEXT_DIM),
                             );
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if gold_button(ui, "Выбрать папку…", Some(Icon::Folder), 32.0)
-                                    .clicked()
+                                if gold_button(
+                                    ui,
+                                    crate::i18n::t("modal.choose_folder"),
+                                    Some(Icon::Folder),
+                                    32.0,
+                                )
+                                .clicked()
                                 {
                                     pick_folder = true;
                                 }
@@ -94,11 +112,9 @@ impl ShoalApp {
                         let roots = self.library.roots.clone();
                         if roots.is_empty() {
                             ui.label(
-                                RichText::new(
-                                    "Папки ещё не добавлены. Выберите одну или несколько через проводник — они сохранятся в библиотеке.",
-                                )
-                                .font(regular(11.0))
-                                .color(TEXT_FAINT),
+                                RichText::new(crate::i18n::t("modal.no_folders"))
+                                    .font(regular(11.0))
+                                    .color(TEXT_FAINT),
                             );
                         } else {
                             ScrollArea::vertical()
@@ -114,28 +130,37 @@ impl ShoalApp {
                                                 &regular(11.5),
                                                 (ui.available_width() - 36.0).max(40.0),
                                             );
-                                            ui.label(RichText::new(label).font(regular(11.5)).color(TEXT_SOFT));
-                                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                                if icon_button(
-                                                    ui,
-                                                    Icon::Trash,
-                                                    22.0,
-                                                    TEXT_DIM,
-                                                    DANGER,
-                                                    "Удалить папку из библиотеки",
-                                                )
-                                                .clicked()
-                                                {
-                                                    remove_root = Some(root.clone());
-                                                }
-                                            });
+                                            ui.label(
+                                                RichText::new(label)
+                                                    .font(regular(11.5))
+                                                    .color(TEXT_SOFT),
+                                            );
+                                            ui.with_layout(
+                                                Layout::right_to_left(Align::Center),
+                                                |ui| {
+                                                    if icon_button(
+                                                        ui,
+                                                        Icon::Trash,
+                                                        22.0,
+                                                        TEXT_DIM,
+                                                        DANGER,
+                                                        crate::i18n::t(
+                                                            "modal.remove_folder_tooltip",
+                                                        ),
+                                                    )
+                                                    .clicked()
+                                                    {
+                                                        remove_root = Some(root.clone());
+                                                    }
+                                                },
+                                            );
                                         });
                                     }
                                 });
                         }
                         ui.add_space(4.0);
                         ui.label(
-                            RichText::new("Путь к папке или файлу")
+                            RichText::new(crate::i18n::t("modal.path_label"))
                                 .font(medium(10.5))
                                 .color(TEXT_DIM),
                         );
@@ -146,14 +171,22 @@ impl ShoalApp {
                             .inner_margin(Margin::symmetric(10, 7))
                             .show(ui, |ui| {
                                 ui.horizontal(|ui| {
-                                    let (ir, _) = ui.allocate_exact_size(Vec2::splat(20.0), Sense::hover());
-                                    paint_icon(ui.painter(), ir.center(), 15.0, Icon::Folder, TEXT_DIM, 1.7);
+                                    let (ir, _) =
+                                        ui.allocate_exact_size(Vec2::splat(20.0), Sense::hover());
+                                    paint_icon(
+                                        ui.painter(),
+                                        ir.center(),
+                                        15.0,
+                                        Icon::Folder,
+                                        TEXT_DIM,
+                                        1.7,
+                                    );
                                     let resp = ui.add(
                                         TextEdit::singleline(&mut self.add_path)
                                             .id(Id::unique("aura_add_path"))
                                             .frame(Frame::NONE)
                                             .hint_text(
-                                                RichText::new("Путь к папке или аудиофайлу")
+                                                RichText::new(crate::i18n::t("modal.path_hint"))
                                                     .color(TEXT_FAINT)
                                                     .size(13.0),
                                             )
@@ -162,7 +195,8 @@ impl ShoalApp {
                                             .desired_width(f32::INFINITY)
                                             .margin(Margin::symmetric(4, 4)),
                                     );
-                                    if resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                                    if resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter))
+                                    {
                                         scan_requested = true;
                                     }
                                 });
@@ -178,33 +212,61 @@ impl ShoalApp {
                             .inner_margin(Margin::same(12))
                             .show(ui, |ui| {
                                 ui.label(
-                                    RichText::new("Форматы без потерь и сжатые")
+                                    RichText::new(crate::i18n::t("modal.formats_title"))
                                         .font(medium(11.0))
-                                        .color(GOLD)
+                                        .color(GOLD),
                                 );
                                 ui.label(
-                                    RichText::new(
-                                        "FLAC, WAV, AIFF, ALAC, M4A, MP3, OGG, AAC, CAF, а также DSD (DSF/DFF): DoP нативный поток или декодирование в PCM. Папки и плейлисты понимают кириллицу и иероглифы.",
-                                    )
-                                    .font(regular(11.0))
-                                    .color(TEXT_DIM),
+                                    RichText::new(crate::i18n::t("modal.formats_body"))
+                                        .font(regular(11.0))
+                                        .color(TEXT_DIM),
                                 );
                             });
                         ui.with_layout(Layout::bottom_up(Align::LEFT), |ui| {
                             ui.horizontal(|ui| {
                                 ui.label(
-                                    RichText::new("Можно просто перетащить файлы или папку в окно")
+                                    RichText::new(crate::i18n::t("modal.drag_hint"))
                                         .font(regular(10.5))
                                         .color(TEXT_FAINT),
                                 );
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    if self.scanning {
+                                    if let Some(progress) = self.scan_progress_view() {
                                         ui.add(egui::Spinner::new().color(GOLD));
-                                        ui.label(RichText::new("Сканирование…").font(medium(12.0)).color(TEXT_SOFT));
-                                    } else if gold_button(ui, "Сканировать", Some(Icon::Search), 36.0).clicked() {
+                                        let text = if progress.preparing {
+                                            tr!(
+                                                "topbar.scan_preparing",
+                                                found = progress.discovered
+                                            )
+                                        } else {
+                                            tr!(
+                                                "topbar.scan_progress",
+                                                percent = progress.percent,
+                                                processed = progress.processed.min(progress.total),
+                                                total = progress.total
+                                            )
+                                        };
+                                        ui.label(
+                                            RichText::new(text).font(medium(12.0)).color(TEXT_SOFT),
+                                        );
+                                    } else if gold_button(
+                                        ui,
+                                        crate::i18n::t("modal.scan"),
+                                        Some(Icon::Search),
+                                        36.0,
+                                    )
+                                    .clicked()
+                                    {
                                         scan_requested = true;
                                     }
-                                    if ghost_button(ui, "Отмена", None, false, 36.0).clicked() {
+                                    if ghost_button(
+                                        ui,
+                                        crate::i18n::t("common.cancel"),
+                                        None,
+                                        false,
+                                        36.0,
+                                    )
+                                    .clicked()
+                                    {
                                         close = true;
                                     }
                                 });
@@ -222,12 +284,11 @@ impl ShoalApp {
         if scan_requested {
             let raw = self.add_path.trim().to_owned();
             if raw.is_empty() {
-                self.add_error = Some("Введите путь к папке или аудиофайлу.".to_owned());
+                self.add_error = Some(crate::i18n::t("modal.error_path_required").to_owned());
             } else {
                 let path = expand_tilde(&raw);
-                if !path.exists() {
-                    self.add_error =
-                        Some("Путь не найден. Проверьте адрес папки или файла.".to_owned());
+                if !crate::model::is_remote_or_fuse_path(&path) && !path.exists() {
+                    self.add_error = Some(crate::i18n::t("modal.error_path_not_found").to_owned());
                 } else {
                     self.add_error = None;
                     let label = path
@@ -306,14 +367,14 @@ impl ShoalApp {
         painter.text(
             c + Vec2::new(0.0, 38.0),
             Align2::CENTER_CENTER,
-            "Отпустите, чтобы добавить музыку",
+            crate::i18n::t("modal.drop_title"),
             bold(22.0),
             TEXT,
         );
         painter.text(
             c + Vec2::new(0.0, 68.0),
             Align2::CENTER_CENTER,
-            "Файлы и папки будут добавлены в медиатеку",
+            crate::i18n::t("modal.drop_subtitle"),
             regular(12.5),
             TEXT_SOFT,
         );

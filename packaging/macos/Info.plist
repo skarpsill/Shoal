@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>CFBundleIdentifier</key><string>app.shoal.player</string>
+  <key>CFBundleName</key><string>Shoal</string>
+  <key>CFBundleDisplayName</key><string>Shoal</string>
+  <key>CFBundleExecutable</key><string>shoal</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleIconFile</key><string>AppIcon.icns</string>
+  <key>CFBundleGetInfoString</key><string>Shoal @DISPLAY_VERSION@</string>
+  <key>CFBundleShortVersionString</key><string>@VERSION@</string>
+  <key>CFBundleVersion</key><string>@VERSION@</string>
+  <key>LSMinimumSystemVersion</key><string>12.0</string>
+  <key>NSHighResolutionCapable</key><true/>
+  <key>LSApplicationCategoryType</key><string>public.app-category.music</string>
+  <key>NSMusicFolderUsageDescription</key><string>Shoal reads tracks you select for your library.</string>
+  <key>NSDocumentsFolderUsageDescription</key><string>Shoal saves your library and settings in Documents/Shoal.</string>
+</dict></plist>

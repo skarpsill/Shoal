@@ -16,23 +16,23 @@ impl ShoalApp {
             tracked(
                 p,
                 Pos2::new(ban.left(), ban.center().y - 5.0),
-                "АУДИОВЫХОД И ОБРАБОТКА",
+                crate::i18n::t("audio.overline"),
                 medium(if compact { 8.8 } else { 9.2 }),
                 GOLD,
                 1.7,
             );
             let (msg, col) = if sv.dop_active {
-                ("DoP · нативный DSD на ЦАП", MINT)
+                (crate::i18n::t("audio.status_dop"), MINT)
             } else if dsd_source && !self.audio.dsp_active() {
-                ("DSD → PCM · FIR-декодирование", GOLD)
+                (crate::i18n::t("audio.status_dsd_pcm"), GOLD)
             } else if sv.bit_perfect {
-                ("Прямой вывод без ресемплинга", MINT)
+                (crate::i18n::t("audio.status_bit_perfect"), MINT)
             } else if sv.resampled {
-                ("Частота источника ≠ частоте вывода", GOLD)
+                (crate::i18n::t("audio.status_resampled"), GOLD)
             } else if sv.eq_active {
-                ("DSP-обработка активна", GOLD)
+                (crate::i18n::t("audio.status_dsp"), GOLD)
             } else {
-                ("Обработка отключена", TEXT_SOFT)
+                (crate::i18n::t("audio.status_no_processing"), TEXT_SOFT)
             };
             let f = regular(if compact { 10.4 } else { 11.2 });
             p.text(
@@ -69,6 +69,35 @@ impl ShoalApp {
         ui.add_space(6.0);
 
         self.audio_status_strip(ui, w, compact);
+        if let Some(stats) = self.engine.as_ref().and_then(|e| e.pcm_stats()) {
+            if stats.callbacks > 0 {
+                if stats.lock_misses + stats.data_underruns + stats.device_errors > 0 {
+                    ui.label(
+                        RichText::new(tr!(
+                            "audio.pcm_diagnostics",
+                            lock = stats.lock_misses,
+                            data = stats.data_underruns,
+                            device = stats.device_errors
+                        ))
+                        .font(regular(11.))
+                        .color(GOLD),
+                    );
+                }
+                let ms = |ns: u64| format!("{:.1}", ns as f64 / 1_000_000.0);
+                ui.label(
+                    RichText::new(tr!(
+                        "audio.pcm_timings",
+                        decode = ms(stats.decode.p95_ns),
+                        dsp = ms(stats.dsp.p95_ns),
+                        render = ms(stats.render.p95_ns),
+                        load = format!("{:.1}", stats.max_render_permille as f64 / 10.0),
+                        fill = format!("{:.1}", stats.min_fill_permille as f64 / 10.0)
+                    ))
+                    .font(regular(11.))
+                    .color(TEXT_SOFT),
+                );
+            }
+        }
         ui.add_space(6.0);
 
         ScrollArea::vertical()
@@ -111,7 +140,7 @@ impl ShoalApp {
                     t.rate_khz_label()
                 )
             })
-            .unwrap_or_else(|| "Источник: нет активного трека".to_owned());
+            .unwrap_or_else(|| crate::i18n::t("audio.source_none").to_owned());
         let out_line = if sv.out_rate > 0 {
             format!(
                 "{} · {} · {}",
@@ -120,7 +149,7 @@ impl ShoalApp {
                 sv.format_label
             )
         } else {
-            format!("{} · вывод не открыт", sv.device_name)
+            tr!("audio.output_not_open", output = sv.device_name)
         };
         let label_col = TEXT_DIM;
         let value_col = TEXT_SOFT;
@@ -206,11 +235,11 @@ impl ShoalApp {
         let badges: Vec<(&str, Color32)> = if sv.dop_active {
             vec![("DOP", MINT)]
         } else if sv.bit_perfect {
-            vec![("BIT-PERFECT", MINT)]
+            vec![(crate::i18n::t("signal.badge_bit_perfect"), MINT)]
         } else if self.audio.dsp_active() {
             vec![("DSP", GOLD)]
         } else if sv.resampled {
-            vec![("RESAMPLED", GOLD)]
+            vec![(crate::i18n::t("audio.badge_resampled"), GOLD)]
         } else {
             vec![("PCM", TEXT_SOFT)]
         };
@@ -239,11 +268,11 @@ impl ShoalApp {
 
         // Clip indicator/reset, vertically centred in its own column
         let clip_text = if self.clip_latched {
-            "CLIP ↺"
+            crate::i18n::t("audio.clip_reset")
         } else if self.audio.volume.clip_protection {
-            "CLIP OK"
+            crate::i18n::t("audio.clip_ok")
         } else {
-            "CLIP OFF"
+            crate::i18n::t("audio.clip_off")
         };
         let clip_col = if self.clip_latched {
             DANGER

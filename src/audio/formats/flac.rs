@@ -350,6 +350,14 @@ impl FlacRawSource {
             }
             Ok(None) => {
                 self.eof = true;
+                if self
+                    .info
+                    .total_samples
+                    .is_some_and(|total| self.next_decode_sample < total)
+                {
+                    self.decode_error = Some("FLAC: unexpected end of stream".into());
+                    return false;
+                }
                 if self.md5_sequential
                     && self.md5_expected.is_some()
                     && self.md5_decoded_samples > 0
@@ -374,6 +382,10 @@ impl RawSource for FlacRawSource {
 
     fn duration(&self) -> f64 {
         self.info.duration
+    }
+
+    fn decode_error(&self) -> Option<String> {
+        self.decode_error.clone()
     }
 
     fn read(&mut self, out: &mut Vec<f64>, wanted_frames: usize) {
@@ -469,7 +481,11 @@ impl RawSource for FlacRawSource {
         self.md5_status = Md5Status::NotVerified;
         self.md5_finalized = false;
         if target == 0 {
-            let _ = self.file.seek(SeekFrom::Start(self.info.audio_offset));
+            if let Err(err) = self.file.seek(SeekFrom::Start(self.info.audio_offset)) {
+                self.decode_error = Some(format!("FLAC: seek: {err}"));
+                self.eof = true;
+                return;
+            }
             self.next_decode_sample = 0;
             self.md5 = Md5::new();
             self.md5_decoded_samples = 0;
@@ -532,6 +548,14 @@ impl RawSource for FlacRawSource {
                 }
                 Ok(None) => {
                     self.eof = true;
+                    if self
+                        .info
+                        .total_samples
+                        .is_some_and(|total| self.next_decode_sample < total)
+                    {
+                        self.decode_error =
+                            Some("FLAC: unexpected end of stream during seek".into());
+                    }
                     break;
                 }
                 Err(err) => {

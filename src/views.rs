@@ -8,6 +8,7 @@ mod now_playing;
 mod output;
 mod playlists;
 mod processing;
+mod settings;
 mod volume;
 
 use std::collections::HashSet;
@@ -26,7 +27,7 @@ use crate::audio::{
     PeqFilterKind, ResamplerQuality, VolumeMode, EQ_BAND_COUNT, EQ_PRESET_NAMES,
 };
 use crate::model::{
-    Album, FolderFile, FolderGroup, FolderNode, Library, SmartKind, SmartPlaylist, Track,
+    Album, Artist, FolderFile, FolderGroup, FolderNode, Library, SmartKind, SmartPlaylist,
 };
 use crate::theme::*;
 use crate::widgets::*;
@@ -36,47 +37,35 @@ const EQ_FREQ_LABELS: [&str; 15] = [
     "16k",
 ];
 
-const EQ_GROUPS: [(&str, usize, usize); 3] =
-    [("НИЗКИЕ", 0, 5), ("СРЕДНИЕ", 5, 10), ("ВЫСОКИЕ", 10, 15)];
-
-const EQ_ZONES: [(&str, usize, usize); 10] = [
-    ("НИЖНИЙ БАС", 0, 2),
-    ("МИД-БАС", 2, 4),
-    ("ВЕРХНИЙ БАС", 4, 5),
-    ("НИЖ. СЕРЕДИНА", 5, 7),
-    ("СРЕД. СЕРЕДИНА", 7, 9),
-    ("ВЕРХ. СЕРЕДИНА", 9, 10),
-    ("НИЖ. ВЫСОКИЕ", 10, 12),
-    ("СРЕД. ВЫСОКИЕ", 12, 13),
-    ("ВЕРХ. ВЫСОКИЕ", 13, 14),
-    ("ВЕРХ. ОКТАВА", 14, 15),
+const EQ_GROUPS: [(&str, usize, usize); 3] = [
+    ("audio.eq.group_low", 0, 5),
+    ("audio.eq.group_mid", 5, 10),
+    ("audio.eq.group_high", 10, 15),
 ];
 
-fn track_matches(track: &Track, query: &str) -> bool {
-    let q = query.trim().to_lowercase();
-    if q.is_empty() {
-        return true;
-    }
-    let folder = track
-        .path
-        .as_deref()
-        .and_then(|p| p.parent())
-        .map(|p| p.display().to_string())
-        .unwrap_or_default();
-    let hay = format!(
-        "{} {} {} {} {} {} {}",
-        track.title, track.artist, track.album, track.genre, track.format, track.year, folder
-    )
-    .to_lowercase();
-    q.split_whitespace().all(|w| hay.contains(w))
-}
+const EQ_ZONES: [(&str, usize, usize); 10] = [
+    ("audio.eq.zone_sub_bass", 0, 2),
+    ("audio.eq.zone_mid_bass", 2, 4),
+    ("audio.eq.zone_upper_bass", 4, 5),
+    ("audio.eq.zone_lower_mid", 5, 7),
+    ("audio.eq.zone_mid_mid", 7, 9),
+    ("audio.eq.zone_upper_mid", 9, 10),
+    ("audio.eq.zone_lower_high", 10, 12),
+    ("audio.eq.zone_mid_high", 12, 13),
+    ("audio.eq.zone_upper_high", 13, 14),
+    ("audio.eq.zone_top_octave", 14, 15),
+];
 
 fn total_duration_label(secs: f64) -> String {
     let mins = (secs / 60.0).round() as u64;
     if mins >= 60 {
-        format!("{} ч {} мин", mins / 60, mins % 60)
+        tr!(
+            "units.hours_minutes",
+            hours = mins / 60,
+            minutes = mins % 60
+        )
     } else {
-        format!("{mins} мин")
+        tr!("units.minutes", minutes = mins)
     }
 }
 
@@ -85,55 +74,55 @@ fn fmt_rate(rate: u32) -> String {
         return "—".to_owned();
     }
     if rate >= 1_000_000 {
-        format!("{:.1} МГц", rate as f64 / 1_000_000.0).replace('.', ",")
+        tr!(
+            "units.mhz",
+            value = format!("{:.1}", rate as f64 / 1_000_000.0)
+        )
+        .replace('.', crate::i18n::decimal_point())
     } else {
         let k = rate as f64 / 1000.0;
         let s = if (k - k.round()).abs() < 0.005 {
             format!("{}", k.round() as i64)
         } else {
-            format!("{k:.1}").replace('.', ",")
+            format!("{k:.1}").replace('.', crate::i18n::decimal_point())
         };
-        format!("{s} кГц")
+        tr!("units.khz", value = s)
     }
 }
 
 impl ShoalApp {
     // ── Shared page helpers ───────────────────────────────────────────
-    fn play_filtered(&mut self, ids: &[u64], filter: crate::app::TrackFilter) -> Vec<u64> {
+    fn filtered_ids(&self, filter: crate::app::TrackFilter) -> Vec<u64> {
+        self.filtered_ids_limited(filter, None)
+    }
+
+    fn filtered_ids_limited(
+        &self,
+        filter: crate::app::TrackFilter,
+        limit: Option<usize>,
+    ) -> Vec<u64> {
+        let tokens = crate::model::search_tokens(&self.search);
         let mut out = Vec::new();
-        for id in ids {
-            let Some(t) = self.library.track(*id) else {
-                continue;
-            };
-            if !track_matches(t, &self.search) {
+        for (idx, track) in self.library.tracks.iter().enumerate() {
+            if let Some(limit) = limit {
+                if out.len() >= limit {
+                    break;
+                }
+            }
+            if !self.library.matches_search_at(idx, &tokens) {
                 continue;
             }
             let ok = match filter {
                 crate::app::TrackFilter::All => true,
-                crate::app::TrackFilter::Hires => t.is_hires(),
-                crate::app::TrackFilter::Lossless => t.is_lossless(),
-                crate::app::TrackFilter::Favorites => t.favorite,
+                crate::app::TrackFilter::Hires => track.is_hires(),
+                crate::app::TrackFilter::Lossless => track.is_lossless(),
+                crate::app::TrackFilter::Favorites => track.favorite,
             };
             if ok {
-                out.push(*id);
+                out.push(track.id);
             }
         }
         out
-    }
-
-    fn filtered_ids(&self, filter: crate::app::TrackFilter) -> Vec<u64> {
-        self.library
-            .tracks
-            .iter()
-            .filter(|t| track_matches(t, &self.search))
-            .filter(|t| match filter {
-                crate::app::TrackFilter::All => true,
-                crate::app::TrackFilter::Hires => t.is_hires(),
-                crate::app::TrackFilter::Lossless => t.is_lossless(),
-                crate::app::TrackFilter::Favorites => t.favorite,
-            })
-            .map(|t| t.id)
-            .collect()
     }
 }
 
@@ -149,6 +138,7 @@ fn draw_folder_node(
     context_queue: &[u64],
     toggle: &mut Option<PathBuf>,
     play: &mut Option<(u64, Vec<u64>)>,
+    remove_root: &mut Option<PathBuf>,
 ) {
     let is_expanded = expanded.contains(&node.path);
     let (rect, resp) =
@@ -175,6 +165,32 @@ fn draw_folder_node(
         None
     };
     let play_hover = play_resp.as_ref().is_some_and(|r| r.hovered());
+    let delete_rect = if depth == 0 {
+        Some(Rect::from_center_size(
+            Pos2::new(
+                if count > 0 {
+                    rect.right() - 45.0
+                } else {
+                    rect.right() - 18.0
+                },
+                cy,
+            ),
+            Vec2::splat(22.0),
+        ))
+    } else {
+        None
+    };
+    let delete_resp = delete_rect.map(|r| {
+        ui.interact(
+            r,
+            Id::unique(("shoal_folder_tree_remove", node.path.clone())),
+            Sense::click(),
+        )
+    });
+    let delete_hover = delete_resp.as_ref().is_some_and(|r| r.hovered());
+    let pointer_on_delete = delete_resp
+        .as_ref()
+        .is_some_and(|r| r.clicked() || r.hovered());
 
     let p = ui.painter();
     if hovered {
@@ -198,7 +214,13 @@ fn draw_folder_node(
         1.6,
     );
     let name_left = x + 34.0;
-    let name_right = if count > 0 {
+    let name_right = if depth == 0 {
+        if count > 0 {
+            rect.right() - 60.0
+        } else {
+            rect.right() - 34.0
+        }
+    } else if count > 0 {
         play_rect.left() - 8.0
     } else {
         rect.right() - 10.0
@@ -224,6 +246,22 @@ fn draw_folder_node(
             regular(10.0),
             TEXT_DIM,
         );
+    }
+    if let (Some(dr), Some(dresp)) = (delete_rect, delete_resp.as_ref()) {
+        if delete_hover {
+            p.circle_filled(dr.center(), 11.0, with_alpha(DANGER, 28));
+        }
+        paint_icon(
+            p,
+            dr.center(),
+            13.0,
+            Icon::Trash,
+            if delete_hover { DANGER } else { TEXT_FAINT },
+            1.5,
+        );
+        if dresp.clicked() {
+            *remove_root = Some(node.path.clone());
+        }
     }
     if let Some(pr) = &play_resp {
         let c = play_rect.center();
@@ -255,7 +293,7 @@ fn draw_folder_node(
             }
         }
     }
-    if resp.clicked() && !pointer_on_play {
+    if resp.clicked() && !pointer_on_play && !pointer_on_delete {
         *toggle = Some(node.path.clone());
     }
 
@@ -271,6 +309,7 @@ fn draw_folder_node(
                 context_queue,
                 toggle,
                 play,
+                remove_root,
             );
         }
         for file in &node.files {
@@ -605,26 +644,40 @@ fn section_caption(ui: &mut Ui, text: &str) {
 }
 
 fn audio_row_toggle(ui: &mut Ui, title: &str, subtitle: &str, value: &mut bool) -> bool {
+    let rtl = crate::i18n::current().code == "ar";
     let width = ui.available_width();
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 38.0), Sense::hover());
+    let x = if rtl { rect.right() } else { rect.left() };
+    let align = if rtl {
+        Align2::RIGHT_CENTER
+    } else {
+        Align2::LEFT_CENTER
+    };
     let p = ui.painter();
     p.text(
-        Pos2::new(rect.left(), rect.center().y - 7.8),
-        Align2::LEFT_CENTER,
+        Pos2::new(x, rect.center().y - 7.8),
+        align,
         title,
         medium(11.2),
         if *value { TEXT } else { TEXT_SOFT },
     );
     let sub = fit_text(p, subtitle, &regular(9.2), width - 64.0);
     p.text(
-        Pos2::new(rect.left(), rect.center().y + 7.8),
-        Align2::LEFT_CENTER,
+        Pos2::new(x, rect.center().y + 7.8),
+        align,
         sub,
         regular(9.2),
         TEXT_DIM,
     );
     let sw_rect = Rect::from_center_size(
-        Pos2::new(rect.right() - 23.0, rect.center().y),
+        Pos2::new(
+            if rtl {
+                rect.left() + 23.0
+            } else {
+                rect.right() - 23.0
+            },
+            rect.center().y,
+        ),
         Vec2::new(42.0, 24.0),
     );
     let mut sui = ui.new_child(

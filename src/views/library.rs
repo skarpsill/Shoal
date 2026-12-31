@@ -19,16 +19,26 @@ impl ShoalApp {
                     let gap = 12.0;
                     let tw = ((srect.width() - gap * 3.0) / 4.0).max(100.0);
                     let tiles: [(&str, String, Icon, Color32); 4] = [
-                        ("ТРЕКОВ", stats.tracks.to_string(), Icon::MusicNote, GOLD),
-                        ("АЛЬБОМОВ", stats.albums.to_string(), Icon::Album, VIOLET),
                         (
-                            "ИСПОЛНИТЕЛЕЙ",
+                            crate::i18n::t("library.stat_tracks"),
+                            stats.tracks.to_string(),
+                            Icon::MusicNote,
+                            GOLD,
+                        ),
+                        (
+                            crate::i18n::t("library.stat_albums"),
+                            stats.albums.to_string(),
+                            Icon::Album,
+                            VIOLET,
+                        ),
+                        (
+                            crate::i18n::t("library.stat_artists"),
                             stats.artists.to_string(),
                             Icon::Artist,
                             BLUE,
                         ),
                         (
-                            "ЗВУЧАНИЕ",
+                            crate::i18n::t("library.stat_listening"),
                             total_duration_label(stats.total_duration),
                             Icon::Clock,
                             MINT,
@@ -75,9 +85,13 @@ impl ShoalApp {
                 ui.add_space(18.0);
 
                 // Albums
-                let albums = self.library.albums();
+                let albums: Vec<Album> = self.library.albums().iter().take(8).cloned().collect();
                 let mut open_albums = false;
-                if section_header(ui, "Альбомы", "Все альбомы") {
+                if section_header(
+                    ui,
+                    crate::i18n::t("library.albums"),
+                    crate::i18n::t("library.all_albums"),
+                ) {
                     open_albums = true;
                 }
                 let gap = 18.0;
@@ -93,7 +107,7 @@ impl ShoalApp {
                 let mut row_ui_count = 0usize;
                 let mut col = 0usize;
                 let mut row_rect: Option<Rect> = None;
-                for album in albums.iter().take(8) {
+                for album in &albums {
                     if col == 0 {
                         let h = cw + 62.0;
                         let (r, _) = ui.allocate_exact_size(
@@ -122,13 +136,15 @@ impl ShoalApp {
                 let _ = row_ui_count;
 
                 ui.add_space(10.0);
-                let all_ids: Vec<u64> = self.library.tracks.iter().map(|t| t.id).collect();
                 let mut show_all_tracks = false;
-                if section_header(ui, "Треки", "Все треки") {
+                if section_header(
+                    ui,
+                    crate::i18n::t("library.tracks"),
+                    crate::i18n::t("library.all_tracks"),
+                ) {
                     show_all_tracks = true;
                 }
-                let ids = self.play_filtered(&all_ids, crate::app::TrackFilter::All);
-                let visible: Vec<u64> = ids.iter().copied().take(6).collect();
+                let visible = self.filtered_ids_limited(crate::app::TrackFilter::All, Some(6));
                 self.track_table(ui, &visible);
                 ui.add_space(14.0);
                 if open_albums {
@@ -156,7 +172,7 @@ impl ShoalApp {
         let art_rect = Rect::from_min_size(rect.min, Vec2::splat(rect.width()));
         let cover_track = self.library.track(album.cover_track_id).cloned();
         let tex = match &cover_track {
-            Some(track) => self.cover_texture(ctx, track),
+            Some(track) => self.cover_texture_thumb(ctx, track, 256),
             None => None,
         };
         if let Some(track) = &cover_track {
@@ -225,7 +241,12 @@ impl ShoalApp {
             // text
             let ty = art_rect.bottom() + 12.0;
             let tf = medium(13.5);
-            let title = fit_text(p, &album.title, &tf, rect.width() - 4.0);
+            let title = fit_text(
+                p,
+                crate::model::display_tag(&album.title),
+                &tf,
+                rect.width() - 4.0,
+            );
             p.text(
                 Pos2::new(rect.left() + 1.0, ty),
                 Align2::LEFT_TOP,
@@ -234,7 +255,7 @@ impl ShoalApp {
                 if hovered { GOLD_BRIGHT } else { TEXT },
             );
             let sf = regular(11.2);
-            let mut sub = album.artist.clone();
+            let mut sub = crate::model::display_tag(&album.artist).to_owned();
             if album.year > 0 {
                 sub.push_str(&format!(" · {}", album.year));
             }
@@ -259,19 +280,29 @@ impl ShoalApp {
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                let mut albums = self.library.albums();
-                if !self.search.trim().is_empty() {
-                    let q = self.search.trim().to_lowercase();
-                    albums.retain(|a| {
-                        a.title.to_lowercase().contains(&q) || a.artist.to_lowercase().contains(&q)
-                    });
-                }
-                if albums.is_empty() {
+                let query = self.search.trim().to_lowercase();
+                let indices: Vec<usize> = {
+                    let albums = self.library.albums();
+                    if query.is_empty() {
+                        (0..albums.len()).collect()
+                    } else {
+                        albums
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, a)| {
+                                a.title.to_lowercase().contains(&query)
+                                    || a.artist.to_lowercase().contains(&query)
+                            })
+                            .map(|(idx, _)| idx)
+                            .collect()
+                    }
+                };
+                if indices.is_empty() {
                     let _ = empty_state(
                         ui,
                         Icon::Album,
-                        "Альбомы не найдены",
-                        "Измените запрос или добавьте музыку в медиатеку",
+                        crate::i18n::t("albums.empty_title"),
+                        crate::i18n::t("albums.empty_hint"),
                         None,
                     );
                     return;
@@ -281,10 +312,10 @@ impl ShoalApp {
                 ui.painter().text(
                     Pos2::new(top.left(), top.top() + 2.0),
                     Align2::LEFT_TOP,
-                    format!(
-                        "{} альбомов · {} исполнителей",
-                        albums.len(),
-                        self.library.artists().len()
+                    tr!(
+                        "albums.count",
+                        albums = indices.len(),
+                        artists = self.library.artists().len()
                     ),
                     regular(11.5),
                     TEXT_DIM,
@@ -300,27 +331,58 @@ impl ShoalApp {
                 };
                 let cw =
                     ((ui.available_width() - gap * (cols as f32 - 1.0)) / cols as f32).max(120.0);
-                let mut col = 0usize;
-                let mut row_rect: Option<Rect> = None;
-                for album in &albums {
-                    if col == 0 {
-                        let (r, _) = ui.allocate_exact_size(
-                            Vec2::new(ui.available_width(), cw + 66.0),
+                let row_h = cw + 66.0;
+                let rows = indices.len().div_ceil(cols);
+                let list_top = ui.cursor().top();
+                let clip = ui.clip_rect();
+                let first_row = if clip.top() <= list_top {
+                    0
+                } else {
+                    (((clip.top() - list_top) / row_h).floor() as isize).max(0) as usize
+                }
+                .min(rows);
+                let last_row = if clip.bottom() <= list_top {
+                    first_row
+                } else {
+                    ((((clip.bottom() - list_top) / row_h).ceil() as isize) + 1)
+                        .clamp(0, rows as isize) as usize
+                }
+                .max(first_row);
+                if first_row > 0 {
+                    ui.allocate_exact_size(
+                        Vec2::new(ui.available_width(), first_row as f32 * row_h),
+                        Sense::hover(),
+                    );
+                }
+                for row in first_row..last_row {
+                    let (base, _) = ui.allocate_exact_size(
+                        Vec2::new(ui.available_width(), row_h),
+                        Sense::hover(),
+                    );
+                    let start = row * cols;
+                    let end = (start + cols).min(indices.len());
+                    let visible: Vec<Album> = indices[start..end]
+                        .iter()
+                        .map(|idx| self.library.albums()[*idx].clone())
+                        .collect();
+                    for (col, album) in visible.iter().enumerate() {
+                        let cell = Rect::from_min_size(
+                            Pos2::new(base.left() + (cw + gap) * col as f32, base.top()),
+                            Vec2::new(cw, cw + 66.0),
+                        );
+                        if self.album_card(ui, cell, album, &ctx) {
+                            self.play_collection(&album.track_ids);
+                        }
+                    }
+                }
+                if last_row < rows {
+                    let current = ui.cursor().top();
+                    let target_end = list_top + rows as f32 * row_h;
+                    if target_end > current {
+                        ui.allocate_exact_size(
+                            Vec2::new(ui.available_width(), target_end - current),
                             Sense::hover(),
                         );
-                        row_rect = Some(r);
-                    }
-                    let base = row_rect.unwrap();
-                    let cell = Rect::from_min_size(
-                        Pos2::new(base.left() + (cw + gap) * col as f32, base.top()),
-                        Vec2::new(cw, cw + 66.0),
-                    );
-                    if self.album_card(ui, cell, album, &ctx) {
-                        self.play_collection(&album.track_ids);
-                    }
-                    col += 1;
-                    if col >= cols {
-                        col = 0;
                     }
                 }
                 ui.add_space(8.0);
@@ -334,7 +396,7 @@ impl ShoalApp {
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                let mut artists = self.library.artists();
+                let mut artists: Vec<Artist> = self.library.artists().to_vec();
                 if !self.search.trim().is_empty() {
                     let q = self.search.trim().to_lowercase();
                     artists.retain(|a| a.name.to_lowercase().contains(&q));
@@ -343,8 +405,8 @@ impl ShoalApp {
                     let _ = empty_state(
                         ui,
                         Icon::Artist,
-                        "Исполнители не найдены",
-                        "Попробуйте другой запрос",
+                        crate::i18n::t("artists.empty_title"),
+                        crate::i18n::t("artists.empty_hint"),
                         None,
                     );
                     return;
@@ -397,7 +459,12 @@ impl ShoalApp {
                     paint_avatar(p, ac, 27.0, artist.color_seed as u64, &artist.name);
                     let tx = cell.left() + 82.0;
                     let tf = medium(15.0);
-                    let name = fit_text(p, &artist.name, &tf, cell.width() - 190.0);
+                    let name = fit_text(
+                        p,
+                        crate::model::display_tag(&artist.name),
+                        &tf,
+                        cell.width() - 190.0,
+                    );
                     p.text(
                         Pos2::new(tx, cell.center().y - 16.0),
                         Align2::LEFT_CENTER,
@@ -406,15 +473,10 @@ impl ShoalApp {
                         TEXT,
                     );
                     let sf = regular(11.2);
-                    let sub = format!(
-                        "{} треков · {} {}",
-                        artist.track_count,
-                        artist.album_count,
-                        if artist.album_count == 1 {
-                            "альбом"
-                        } else {
-                            "альбома"
-                        }
+                    let sub = tr!(
+                        "artists.meta",
+                        tracks = artist.track_count,
+                        albums = artist.album_count
                     );
                     p.text(
                         Pos2::new(tx, cell.center().y + 7.0),
@@ -469,11 +531,14 @@ impl ShoalApp {
                     }
                 }
                 if let Some(name) = play_artist {
+                    let tokens = crate::model::search_tokens(&self.search);
                     let ids: Vec<u64> = self
                         .library
                         .tracks
                         .iter()
-                        .filter(|t| t.artist == name && track_matches(t, &self.search))
+                        .filter(|t| {
+                            t.artist == name && self.library.matches_search_tokens(t.id, &tokens)
+                        })
                         .map(|t| t.id)
                         .collect();
                     self.play_collection(&ids);
@@ -490,12 +555,25 @@ impl ShoalApp {
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 let filter_labels = [
-                    (crate::app::TrackFilter::All, "Все"),
-                    (crate::app::TrackFilter::Hires, "Hi-Res"),
-                    (crate::app::TrackFilter::Lossless, "Без потерь"),
-                    (crate::app::TrackFilter::Favorites, "Избранное"),
+                    (
+                        crate::app::TrackFilter::All,
+                        crate::i18n::t("tracks.filter_all"),
+                    ),
+                    (
+                        crate::app::TrackFilter::Hires,
+                        crate::i18n::t("tracks.filter_hires"),
+                    ),
+                    (
+                        crate::app::TrackFilter::Lossless,
+                        crate::i18n::t("tracks.filter_lossless"),
+                    ),
+                    (
+                        crate::app::TrackFilter::Favorites,
+                        crate::i18n::t("tracks.filter_favorites"),
+                    ),
                 ];
                 let mut new_filter = None;
+                let mut ids = self.filtered_ids(self.track_filter);
                 ui.horizontal(|ui| {
                     for (f, label) in filter_labels {
                         if ghost_button(ui, label, None, self.track_filter == f, 30.0).clicked() {
@@ -503,9 +581,8 @@ impl ShoalApp {
                         }
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let count = self.filtered_ids(self.track_filter).len();
                         ui.label(
-                            RichText::new(format!("Найдено: {count}"))
+                            RichText::new(tr!("tracks.found", count = ids.len()))
                                 .font(regular(11.0))
                                 .color(TEXT_DIM),
                         );
@@ -513,16 +590,16 @@ impl ShoalApp {
                 });
                 if let Some(f) = new_filter {
                     self.track_filter = f;
+                    ids = self.filtered_ids(self.track_filter);
                 }
                 ui.add_space(10.0);
-                let ids = self.filtered_ids(self.track_filter);
                 if ids.is_empty() {
                     let sub = if self.track_filter == crate::app::TrackFilter::Favorites {
-                        "Отмечайте треки сердцем, чтобы собрать любимое здесь"
+                        crate::i18n::t("tracks.favorites_hint")
                     } else if !self.search.trim().is_empty() {
-                        "По запросу ничего не найдено — измените поиск"
+                        crate::i18n::t("tracks.empty_search")
                     } else {
-                        "Добавьте музыку в медиатеку, чтобы начать слушать"
+                        crate::i18n::t("tracks.empty_library")
                     };
                     let _ = empty_state(
                         ui,
@@ -531,7 +608,7 @@ impl ShoalApp {
                         } else {
                             Icon::Tracks
                         },
-                        "Здесь пока пусто",
+                        crate::i18n::t("tracks.empty_title"),
                         sub,
                         None,
                     );
@@ -554,7 +631,7 @@ impl ShoalApp {
                 ui.painter().text(
                     Pos2::new(top.left(), top.center().y),
                     Align2::LEFT_CENTER,
-                    format!("{} любимых треков", ids.len()),
+                    tr!("favorites.count", count = ids.len()),
                     regular(11.5),
                     TEXT_SOFT,
                 );
@@ -563,8 +640,8 @@ impl ShoalApp {
                     let _ = empty_state(
                         ui,
                         Icon::Heart,
-                        "В избранном пока пусто",
-                        "Нажмите на сердце у трека или в плеере — он появится здесь",
+                        crate::i18n::t("favorites.empty_title"),
+                        crate::i18n::t("favorites.empty_hint"),
                         None,
                     );
                 } else {
@@ -635,7 +712,7 @@ impl ShoalApp {
             tracked(
                 p,
                 Pos2::new(hrect.left() + pad + 4.0, hrect.center().y - 5.0),
-                "№",
+                crate::i18n::t("track_table.number"),
                 hf.clone(),
                 TEXT_FAINT,
                 1.1,
@@ -643,7 +720,7 @@ impl ShoalApp {
             tracked(
                 p,
                 Pos2::new(hrect.left() + title_x, hrect.center().y - 5.0),
-                "НАЗВАНИЕ",
+                crate::i18n::t("track_table.title"),
                 hf.clone(),
                 TEXT_FAINT,
                 1.1,
@@ -652,7 +729,7 @@ impl ShoalApp {
                 tracked(
                     p,
                     Pos2::new(hrect.left() + album_x, hrect.center().y - 5.0),
-                    "АЛЬБОМ",
+                    crate::i18n::t("track_table.album"),
                     hf.clone(),
                     TEXT_FAINT,
                     1.1,
@@ -661,7 +738,7 @@ impl ShoalApp {
             tracked(
                 p,
                 Pos2::new(hrect.left() + fmt_x, hrect.center().y - 5.0),
-                "ФОРМАТ",
+                crate::i18n::t("track_table.format"),
                 hf.clone(),
                 TEXT_FAINT,
                 1.1,
@@ -669,7 +746,7 @@ impl ShoalApp {
             tracked(
                 p,
                 Pos2::new(hrect.left() + qual_x, hrect.center().y - 5.0),
-                "КАЧЕСТВО",
+                crate::i18n::t("track_table.quality"),
                 hf.clone(),
                 TEXT_FAINT,
                 1.1,
@@ -677,7 +754,7 @@ impl ShoalApp {
             tracked(
                 p,
                 Pos2::new(hrect.left() + dur_x, hrect.center().y - 5.0),
-                "ВРЕМЯ",
+                crate::i18n::t("track_table.time"),
                 hf.clone(),
                 TEXT_FAINT,
                 1.1,
@@ -692,226 +769,280 @@ impl ShoalApp {
         }
         ui.add_space(2.0);
 
-        let tracks: Vec<Track> = ids
-            .iter()
-            .filter_map(|id| self.library.track(*id).cloned())
-            .collect();
-        let queue: Vec<u64> = tracks.iter().map(|t| t.id).collect();
         let mut play_id: Option<u64> = None;
         let mut fav_toggle: Option<u64> = None;
         let mut remove_id: Option<u64> = None;
         let time = ctx.input(|i| i.time) as f32;
 
-        let row_count = tracks.len();
-        for (i, track) in tracks.iter().enumerate() {
-            let (row, resp) = ui.allocate_exact_size(Vec2::new(w, 47.0), Sense::click());
-            let active = Some(track.id) == self.current_id;
-            let hovered = resp.hovered();
-            let hc = Pos2::new(row.left() + heart_cx, row.center().y);
-            let hrect = Rect::from_center_size(hc, Vec2::splat(28.0));
-            let hresp = ui.interact(
-                hrect,
-                Id::unique(("aura_tbl_fav", track.id)),
-                Sense::click(),
+        let row_count = ids.len();
+        let row_step = 49.0;
+        let list_top = ui.cursor().top();
+        let clip = ui.clip_rect();
+        let first_row = if clip.top() <= list_top {
+            0
+        } else {
+            (((clip.top() - list_top) / row_step).floor() as isize).max(0) as usize
+        }
+        .min(row_count);
+        let last_row = if clip.bottom() <= list_top {
+            0
+        } else {
+            ((((clip.bottom() - list_top) / row_step).ceil() as isize) + 1)
+                .clamp(0, row_count as isize) as usize
+        }
+        .max(first_row);
+        if row_count > 0 && first_row >= row_count {
+            ui.allocate_exact_size(
+                Vec2::new(w, (row_count as f32 * row_step - 2.0).max(0.0)),
+                Sense::hover(),
             );
-            let tc = Pos2::new(row.left() + trash_cx, row.center().y);
-            let trect = Rect::from_center_size(tc, Vec2::splat(28.0));
-            let tresp = ui.interact(
-                trect,
-                Id::unique(("shoal_tbl_remove", track.id)),
-                Sense::click(),
-            );
-            if resp.hovered() || hresp.hovered() || tresp.hovered() {
-                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        } else if row_count > 0 {
+            if first_row > 0 {
+                ui.allocate_exact_size(Vec2::new(w, first_row as f32 * row_step), Sense::hover());
             }
-            let hov = hovered || hresp.hovered() || tresp.hovered();
-            {
-                let p = ui.painter();
-                if active {
-                    gradient_h_round_rect(
-                        p,
-                        row.shrink2(Vec2::new(0.0, 2.0)),
-                        10.0,
-                        with_alpha(GOLD, 22),
-                        Color32::from_rgb(15, 23, 35),
-                    );
-                    p.rect_stroke(
-                        row.shrink2(Vec2::new(0.0, 2.0)),
-                        10.0,
-                        Stroke::new(1.0, with_alpha(GOLD, 62)),
-                        StrokeKind::Inside,
-                    );
-                    p.rect_filled(
-                        Rect::from_min_size(
-                            Pos2::new(row.left() + 1.0, row.center().y - 11.0),
-                            Vec2::new(3.0, 22.0),
-                        ),
-                        1.5,
-                        GOLD,
-                    );
-                } else if hov {
-                    p.rect_filled(
-                        row.shrink2(Vec2::new(0.0, 2.0)),
-                        10.0,
-                        Color32::from_rgba_unmultiplied(255, 255, 255, 8),
-                    );
+            let library = &self.library;
+            let current_id = self.current_id;
+            let is_playing = self.is_playing;
+            for i in first_row..last_row {
+                let Some(track) = library.track(ids[i]) else {
+                    continue;
+                };
+                let (row, resp) = ui.allocate_exact_size(Vec2::new(w, 47.0), Sense::click());
+                let active = Some(track.id) == current_id;
+                let hovered = resp.hovered();
+                let hc = Pos2::new(row.left() + heart_cx, row.center().y);
+                let hrect = Rect::from_center_size(hc, Vec2::splat(28.0));
+                let hresp = ui.interact(
+                    hrect,
+                    Id::unique(("aura_tbl_fav", track.id)),
+                    Sense::click(),
+                );
+                let tc = Pos2::new(row.left() + trash_cx, row.center().y);
+                let trect = Rect::from_center_size(tc, Vec2::splat(28.0));
+                let tresp = ui.interact(
+                    trect,
+                    Id::unique(("shoal_tbl_remove", track.id)),
+                    Sense::click(),
+                );
+                if resp.hovered() || hresp.hovered() || tresp.hovered() {
+                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                 }
-                // number / play / eq
-                let num_pos = Pos2::new(row.left() + pad + 9.0, row.center().y);
-                if active {
-                    for b in 0..3 {
-                        let phase = time * (5.0 + b as f32 * 1.1) + b as f32 * 1.7;
-                        let h = if self.is_playing {
-                            4.0 + 8.0 * (0.5 + 0.5 * phase.sin())
-                        } else {
-                            7.0 - b as f32 * 1.5
-                        };
+                let hov = hovered || hresp.hovered() || tresp.hovered();
+                {
+                    let p = ui.painter();
+                    if active {
+                        gradient_h_round_rect(
+                            p,
+                            row.shrink2(Vec2::new(0.0, 2.0)),
+                            10.0,
+                            with_alpha(GOLD, 22),
+                            Color32::from_rgb(15, 23, 35),
+                        );
+                        p.rect_stroke(
+                            row.shrink2(Vec2::new(0.0, 2.0)),
+                            10.0,
+                            Stroke::new(1.0, with_alpha(GOLD, 62)),
+                            StrokeKind::Inside,
+                        );
                         p.rect_filled(
-                            Rect::from_center_size(
-                                num_pos + Vec2::new((b as f32 - 1.0) * 4.2, 0.0),
-                                Vec2::new(2.4, h),
+                            Rect::from_min_size(
+                                Pos2::new(row.left() + 1.0, row.center().y - 11.0),
+                                Vec2::new(3.0, 22.0),
                             ),
-                            1.2,
-                            GOLD_BRIGHT,
+                            1.5,
+                            GOLD,
+                        );
+                    } else if hov {
+                        p.rect_filled(
+                            row.shrink2(Vec2::new(0.0, 2.0)),
+                            10.0,
+                            Color32::from_rgba_unmultiplied(255, 255, 255, 8),
                         );
                     }
-                } else if hov {
-                    paint_icon(p, num_pos, 13.0, Icon::Play, GOLD_BRIGHT, 1.4);
-                } else {
-                    p.text(
-                        num_pos,
-                        Align2::CENTER_CENTER,
-                        format!(
-                            "{}",
-                            if track.track_no > 0 {
-                                track.track_no
+                    // number / play / eq
+                    let num_pos = Pos2::new(row.left() + pad + 9.0, row.center().y);
+                    if active {
+                        for b in 0..3 {
+                            let phase = time * (5.0 + b as f32 * 1.1) + b as f32 * 1.7;
+                            let h = if is_playing {
+                                4.0 + 8.0 * (0.5 + 0.5 * phase.sin())
                             } else {
-                                i as u16 + 1
-                            }
-                        ),
+                                7.0 - b as f32 * 1.5
+                            };
+                            p.rect_filled(
+                                Rect::from_center_size(
+                                    num_pos + Vec2::new((b as f32 - 1.0) * 4.2, 0.0),
+                                    Vec2::new(2.4, h),
+                                ),
+                                1.2,
+                                GOLD_BRIGHT,
+                            );
+                        }
+                    } else if hov {
+                        paint_icon(p, num_pos, 13.0, Icon::Play, GOLD_BRIGHT, 1.4);
+                    } else {
+                        p.text(
+                            num_pos,
+                            Align2::CENTER_CENTER,
+                            format!(
+                                "{}",
+                                if track.track_no > 0 {
+                                    track.track_no
+                                } else {
+                                    i as u16 + 1
+                                }
+                            ),
+                            regular(11.0),
+                            TEXT_DIM,
+                        );
+                    }
+                    // title + artist
+                    let tf = medium(12.8);
+                    let title = fit_text(
+                        p,
+                        crate::model::display_tag(&track.title),
+                        &tf,
+                        title_w - 2.0,
+                    );
+                    p.text(
+                        Pos2::new(row.left() + title_x, row.center().y - 15.0),
+                        Align2::LEFT_CENTER,
+                        title,
+                        tf,
+                        if active { GOLD_BRIGHT } else { TEXT },
+                    );
+                    let af = regular(10.6);
+                    let artist = fit_text(
+                        p,
+                        crate::model::display_tag(&track.artist),
+                        &af,
+                        title_w - 2.0,
+                    );
+                    p.text(
+                        Pos2::new(row.left() + title_x, row.center().y + 8.0),
+                        Align2::LEFT_CENTER,
+                        artist,
+                        af,
+                        if active {
+                            with_alpha(GOLD_BRIGHT, 170)
+                        } else {
+                            TEXT_DIM
+                        },
+                    );
+                    if album_w > 0.0 {
+                        let albf = regular(11.2);
+                        let alb = fit_text(
+                            p,
+                            crate::model::display_tag(&track.album),
+                            &albf,
+                            album_w - 4.0,
+                        );
+                        p.text(
+                            Pos2::new(row.left() + album_x, row.center().y),
+                            Align2::LEFT_CENTER,
+                            alb,
+                            albf,
+                            TEXT_SOFT,
+                        );
+                    }
+                    // format pill
+                    let ff = medium(9.2);
+                    let fmt = track.format.to_uppercase();
+                    let fw = text_width(p, &fmt, &ff) + 14.0;
+                    let frect = Rect::from_center_size(
+                        Pos2::new(row.left() + fmt_x + fmt_w * 0.5, row.center().y),
+                        Vec2::new(fw.min(fmt_w), 20.0),
+                    );
+                    p.rect(
+                        frect,
+                        10.0,
+                        Color32::from_rgb(18, 27, 40),
+                        Stroke::new(1.0, BORDER),
+                        StrokeKind::Inside,
+                    );
+                    p.text(frect.center(), Align2::CENTER_CENTER, fmt, ff, TEXT_SOFT);
+                    // quality
+                    let qf = medium(10.6);
+                    let qual = fit_text(p, &track.format_short(), &qf, qual_w - 2.0);
+                    p.text(
+                        Pos2::new(row.left() + qual_x, row.center().y),
+                        Align2::LEFT_CENTER,
+                        qual,
+                        qf,
+                        if track.is_hires() {
+                            GOLD_BRIGHT
+                        } else {
+                            TEXT_SOFT
+                        },
+                    );
+                    // duration
+                    p.text(
+                        Pos2::new(row.left() + dur_x + dur_w * 0.5, row.center().y),
+                        Align2::CENTER_CENTER,
+                        fmt_time(track.duration),
                         regular(11.0),
                         TEXT_DIM,
                     );
-                }
-                // title + artist
-                let tf = medium(12.8);
-                let title = fit_text(p, &track.title, &tf, title_w - 2.0);
-                p.text(
-                    Pos2::new(row.left() + title_x, row.center().y - 15.0),
-                    Align2::LEFT_CENTER,
-                    title,
-                    tf,
-                    if active { GOLD_BRIGHT } else { TEXT },
-                );
-                let af = regular(10.6);
-                let artist = fit_text(p, &track.artist, &af, title_w - 2.0);
-                p.text(
-                    Pos2::new(row.left() + title_x, row.center().y + 8.0),
-                    Align2::LEFT_CENTER,
-                    artist,
-                    af,
-                    if active {
-                        with_alpha(GOLD_BRIGHT, 170)
-                    } else {
-                        TEXT_DIM
-                    },
-                );
-                if album_w > 0.0 {
-                    let albf = regular(11.2);
-                    let alb = fit_text(p, &track.album, &albf, album_w - 4.0);
-                    p.text(
-                        Pos2::new(row.left() + album_x, row.center().y),
-                        Align2::LEFT_CENTER,
-                        alb,
-                        albf,
-                        TEXT_SOFT,
+                    // heart
+                    if hresp.hovered() {
+                        p.circle_filled(
+                            hc,
+                            14.0,
+                            Color32::from_rgba_unmultiplied(255, 255, 255, 16),
+                        );
+                    }
+                    paint_icon(
+                        p,
+                        hc,
+                        15.0,
+                        if track.favorite {
+                            Icon::HeartFilled
+                        } else {
+                            Icon::Heart
+                        },
+                        if track.favorite {
+                            GOLD_BRIGHT
+                        } else if hresp.hovered() {
+                            TEXT
+                        } else {
+                            TEXT_DIM
+                        },
+                        1.6,
+                    );
+                    // remove from library
+                    if tresp.hovered() {
+                        p.circle_filled(tc, 14.0, with_alpha(DANGER, 26));
+                    }
+                    paint_icon(
+                        p,
+                        tc,
+                        14.0,
+                        Icon::Trash,
+                        if tresp.hovered() { DANGER } else { TEXT_FAINT },
+                        1.5,
                     );
                 }
-                // format pill
-                let ff = medium(9.2);
-                let fmt = track.format.to_uppercase();
-                let fw = text_width(p, &fmt, &ff) + 14.0;
-                let frect = Rect::from_center_size(
-                    Pos2::new(row.left() + fmt_x + fmt_w * 0.5, row.center().y),
-                    Vec2::new(fw.min(fmt_w), 20.0),
-                );
-                p.rect(
-                    frect,
-                    10.0,
-                    Color32::from_rgb(18, 27, 40),
-                    Stroke::new(1.0, BORDER),
-                    StrokeKind::Inside,
-                );
-                p.text(frect.center(), Align2::CENTER_CENTER, fmt, ff, TEXT_SOFT);
-                // quality
-                let qf = medium(10.6);
-                let qual = fit_text(p, &track.format_short(), &qf, qual_w - 2.0);
-                p.text(
-                    Pos2::new(row.left() + qual_x, row.center().y),
-                    Align2::LEFT_CENTER,
-                    qual,
-                    qf,
-                    if track.is_hires() {
-                        GOLD_BRIGHT
-                    } else {
-                        TEXT_SOFT
-                    },
-                );
-                // duration
-                p.text(
-                    Pos2::new(row.left() + dur_x + dur_w * 0.5, row.center().y),
-                    Align2::CENTER_CENTER,
-                    fmt_time(track.duration),
-                    regular(11.0),
-                    TEXT_DIM,
-                );
-                // heart
-                if hresp.hovered() {
-                    p.circle_filled(hc, 14.0, Color32::from_rgba_unmultiplied(255, 255, 255, 16));
+                let pointer = ui.ctx().input(|i| i.pointer.interact_pos());
+                let pointer_in_trash = pointer.map(|p| trect.contains(p)).unwrap_or(false);
+                let pointer_in_heart = pointer.map(|p| hrect.contains(p)).unwrap_or(false);
+                if tresp.clicked() || (resp.clicked() && pointer_in_trash) {
+                    remove_id = Some(track.id);
+                } else if hresp.clicked() || (resp.clicked() && pointer_in_heart) {
+                    fav_toggle = Some(track.id);
+                } else if resp.clicked() {
+                    play_id = Some(track.id);
                 }
-                paint_icon(
-                    p,
-                    hc,
-                    15.0,
-                    if track.favorite {
-                        Icon::HeartFilled
-                    } else {
-                        Icon::Heart
-                    },
-                    if track.favorite {
-                        GOLD_BRIGHT
-                    } else if hresp.hovered() {
-                        TEXT
-                    } else {
-                        TEXT_DIM
-                    },
-                    1.6,
-                );
-                // remove from library
-                if tresp.hovered() {
-                    p.circle_filled(tc, 14.0, with_alpha(DANGER, 26));
+                if i + 1 < row_count {
+                    ui.add_space(2.0);
                 }
-                paint_icon(
-                    p,
-                    tc,
-                    14.0,
-                    Icon::Trash,
-                    if tresp.hovered() { DANGER } else { TEXT_FAINT },
-                    1.5,
-                );
             }
-            let pointer = ui.ctx().input(|i| i.pointer.interact_pos());
-            let pointer_in_trash = pointer.map(|p| trect.contains(p)).unwrap_or(false);
-            let pointer_in_heart = pointer.map(|p| hrect.contains(p)).unwrap_or(false);
-            if tresp.clicked() || (resp.clicked() && pointer_in_trash) {
-                remove_id = Some(track.id);
-            } else if hresp.clicked() || (resp.clicked() && pointer_in_heart) {
-                fav_toggle = Some(track.id);
-            } else if resp.clicked() {
-                play_id = Some(track.id);
-            }
-            if i + 1 < row_count {
-                ui.add_space(2.0);
+            if last_row < row_count {
+                let target_end =
+                    list_top + row_count as f32 * 47.0 + row_count.saturating_sub(1) as f32 * 2.0;
+                let current = ui.cursor().top();
+                if target_end > current {
+                    ui.allocate_exact_size(Vec2::new(w, target_end - current), Sense::hover());
+                }
             }
         }
 
@@ -925,7 +1056,7 @@ impl ShoalApp {
             if Some(id) == self.current_id {
                 self.toggle_play();
             } else {
-                let q = queue_override.unwrap_or(queue);
+                let q = queue_override.unwrap_or_else(|| ids.to_vec());
                 self.play_track_in_queue(id, q);
             }
         }

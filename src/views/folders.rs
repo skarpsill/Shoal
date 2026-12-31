@@ -4,9 +4,14 @@ impl ShoalApp {
     // ── Folders ───────────────────────────────────────────────────────
     pub(crate) fn view_folders(&mut self, ui: &mut Ui) {
         if let Some(selected) = self.selected_folder.clone() {
-            let folders = self.library.folders();
-            if let Some(folder) = folders.iter().find(|f| f.path == selected) {
-                self.view_folder_detail(ui, folder);
+            let folder = self
+                .library
+                .folders()
+                .iter()
+                .find(|f| f.path == selected)
+                .cloned();
+            if let Some(folder) = folder {
+                self.view_folder_detail(ui, &folder);
                 return;
             }
             self.selected_folder = None;
@@ -16,6 +21,7 @@ impl ShoalApp {
         let mut pick_folder = false;
         let mut toggle: Option<PathBuf> = None;
         let mut play: Option<(u64, Vec<u64>)> = None;
+        let mut remove_root: Option<PathBuf> = None;
 
         ScrollArea::vertical()
             .id_salt("shoal_folders_scroll")
@@ -31,16 +37,23 @@ impl ShoalApp {
                     .sum::<usize>();
                 ui.horizontal(|ui| {
                     ui.label(
-                        RichText::new(format!(
-                            "{} папок · {} аудиофайлов · дерево папок и файлов",
-                            folders_count, files_count
+                        RichText::new(tr!(
+                            "folders.stats",
+                            folders = folders_count,
+                            files = files_count
                         ))
                         .font(regular(11.5))
                         .color(TEXT_DIM),
                     );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ghost_button(ui, "Выбрать папку…", Some(Icon::Folder), false, 30.0)
-                            .clicked()
+                        if ghost_button(
+                            ui,
+                            crate::i18n::t("modal.choose_folder"),
+                            Some(Icon::Folder),
+                            false,
+                            30.0,
+                        )
+                        .clicked()
                         {
                             pick_folder = true;
                         }
@@ -52,9 +65,9 @@ impl ShoalApp {
                     if let Some(resp) = empty_state(
                         ui,
                         Icon::Folder,
-                        "Папок с музыкой пока нет",
-                        "Выберите папки через проводник — они сохранятся в библиотеке и появятся здесь деревом папок и файлов",
-                        Some(("Выбрать папку…", Icon::Folder)),
+                        crate::i18n::t("folders.empty_title"),
+                        crate::i18n::t("folders.empty_hint"),
+                        Some((crate::i18n::t("modal.choose_folder"), Icon::Folder)),
                     ) {
                         if resp.clicked() {
                             pick_folder = true;
@@ -75,6 +88,7 @@ impl ShoalApp {
                         &root_ids,
                         &mut toggle,
                         &mut play,
+                        &mut remove_root,
                     );
                 }
             });
@@ -87,6 +101,9 @@ impl ShoalApp {
         if let Some((id, queue)) = play {
             self.play_track_in_queue(id, queue);
         }
+        if let Some(root) = remove_root {
+            self.remove_library_root(&root);
+        }
         if pick_folder {
             self.pick_folders_via_dialog();
         }
@@ -98,16 +115,15 @@ impl ShoalApp {
         let mut back_clicked = false;
         let mut play_all = false;
         let mut shuffle_all = false;
+        let mut remove_library = false;
 
         ScrollArea::vertical()
             .id_salt("shoal_folder_detail_scroll")
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                let (top, _) = ui.allocate_exact_size(
-                    Vec2::new(ui.available_width(), 32.0),
-                    Sense::hover(),
-                );
+                let (top, _) =
+                    ui.allocate_exact_size(Vec2::new(ui.available_width(), 32.0), Sense::hover());
                 let back_rect = Rect::from_min_size(
                     Pos2::new(top.left(), top.top() + 1.0),
                     Vec2::new(126.0, 30.0),
@@ -117,19 +133,26 @@ impl ShoalApp {
                         .max_rect(back_rect)
                         .layout(Layout::left_to_right(Align::Center)),
                 );
-                back_clicked =
-                    ghost_button(&mut bui, "Все папки", Some(Icon::ArrowLeft), false, 30.0).clicked();
+                back_clicked = ghost_button(
+                    &mut bui,
+                    crate::i18n::t("folder.back"),
+                    Some(Icon::ArrowLeft),
+                    false,
+                    30.0,
+                )
+                .clicked();
 
                 let dur: f64 = ids
                     .iter()
                     .filter_map(|id| self.library.track(*id))
                     .map(|t| t.duration)
                     .sum();
-                let (hero, _) = ui.allocate_exact_size(
-                    Vec2::new(ui.available_width(), 168.0),
-                    Sense::hover(),
+                let (hero, _) =
+                    ui.allocate_exact_size(Vec2::new(ui.available_width(), 168.0), Sense::hover());
+                let art = Rect::from_min_size(
+                    Pos2::new(hero.left(), hero.top() + 4.0),
+                    Vec2::splat(148.0),
                 );
-                let art = Rect::from_min_size(Pos2::new(hero.left(), hero.top() + 4.0), Vec2::splat(148.0));
                 {
                     let p = ui.painter();
                     radial_glow(p, art.center(), 130.0, with_alpha(GOLD, 60), 0.35);
@@ -142,13 +165,18 @@ impl ShoalApp {
                         Color32::from_rgb(15, 23, 36),
                         Color32::from_rgb(21, 30, 44),
                     );
-                    p.rect_stroke(art, 22.0, Stroke::new(1.0, with_alpha(GOLD, 70)), StrokeKind::Inside);
+                    p.rect_stroke(
+                        art,
+                        22.0,
+                        Stroke::new(1.0, with_alpha(GOLD, 70)),
+                        StrokeKind::Inside,
+                    );
                     paint_icon(p, art.center(), 56.0, Icon::Folder, GOLD_BRIGHT, 2.0);
                     let tx = art.right() + 24.0;
                     tracked(
                         p,
                         Pos2::new(tx, hero.top() + 15.0),
-                        "ПАПКА · АВТОПЕРЕКЛЮЧЕНИЕ",
+                        crate::i18n::t("folder.overline"),
                         medium(9.0),
                         GOLD,
                         1.7,
@@ -178,10 +206,14 @@ impl ShoalApp {
                     p.text(
                         Pos2::new(tx, hero.top() + 96.0),
                         Align2::LEFT_TOP,
-                        format!(
-                            "{} треков · {} · порядок по именам файлов",
-                            ids.len(),
-                            if dur > 0.0 { fmt_time(dur) } else { "—".to_owned() }
+                        tr!(
+                            "folder.meta",
+                            tracks = ids.len(),
+                            duration = if dur > 0.0 {
+                                fmt_time(dur)
+                            } else {
+                                "—".to_owned()
+                            }
                         ),
                         regular(11.2),
                         TEXT_DIM,
@@ -197,7 +229,13 @@ impl ShoalApp {
                         .max_rect(play_rect)
                         .layout(Layout::left_to_right(Align::Center)),
                 );
-                play_all = gold_button(&mut pui, "Играть папку", Some(Icon::Play), 38.0).clicked();
+                play_all = gold_button(
+                    &mut pui,
+                    crate::i18n::t("folder.play"),
+                    Some(Icon::Play),
+                    38.0,
+                )
+                .clicked();
                 let shuf_rect = Rect::from_min_size(
                     Pos2::new(play_rect.right() + 10.0, btn_y),
                     Vec2::new(150.0, 38.0),
@@ -207,16 +245,37 @@ impl ShoalApp {
                         .max_rect(shuf_rect)
                         .layout(Layout::left_to_right(Align::Center)),
                 );
-                shuffle_all =
-                    ghost_button(&mut sui, "Перемешать", Some(Icon::Shuffle), false, 38.0).clicked();
+                shuffle_all = ghost_button(
+                    &mut sui,
+                    crate::i18n::t("common.shuffle"),
+                    Some(Icon::Shuffle),
+                    false,
+                    38.0,
+                )
+                .clicked();
+                let rm_rect = Rect::from_min_size(
+                    Pos2::new(shuf_rect.right() + 10.0, btn_y),
+                    Vec2::new(214.0, 38.0),
+                );
+                let mut rui = ui.new_child(
+                    UiBuilder::new()
+                        .max_rect(rm_rect)
+                        .layout(Layout::left_to_right(Align::Center)),
+                );
+                remove_library = ghost_button(
+                    &mut rui,
+                    crate::i18n::t("folder.remove_library"),
+                    Some(Icon::Trash),
+                    false,
+                    38.0,
+                )
+                .clicked();
 
                 ui.add_space(8.0);
                 ui.label(
-                    RichText::new(
-                        "После последнего трека этой папки плеер автоматически перейдёт к следующей папке. Метаданные с кириллицей и иероглифами не влияют на очередь.",
-                    )
-                    .font(regular(10.8))
-                    .color(TEXT_DIM),
+                    RichText::new(crate::i18n::t("folder.note"))
+                        .font(regular(10.8))
+                        .color(TEXT_DIM),
                 );
                 ui.add_space(8.0);
 
@@ -224,8 +283,8 @@ impl ShoalApp {
                     let _ = empty_state(
                         ui,
                         Icon::MusicNote,
-                        "В папке нет треков",
-                        "Добавьте музыку или выберите другую папку",
+                        crate::i18n::t("folder.empty_title"),
+                        crate::i18n::t("folder.empty_hint"),
                         None,
                     );
                 } else {
@@ -244,6 +303,16 @@ impl ShoalApp {
             self.shuffle = true;
             let start = self.random_index(ids.len());
             self.play_folder(&folder.path, Some(ids[start]));
+        }
+        if remove_library {
+            let root = self
+                .library
+                .roots
+                .iter()
+                .find(|root| folder.path.starts_with(root) || folder.path == **root)
+                .cloned()
+                .unwrap_or_else(|| folder.path.clone());
+            self.remove_library_root(&root);
         }
     }
 }

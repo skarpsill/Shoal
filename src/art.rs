@@ -48,6 +48,7 @@ pub enum Icon {
     Equalizer,
     Clock,
     Shield,
+    Settings,
 }
 
 fn p(rect: Rect, x: f32, y: f32) -> Pos2 {
@@ -520,6 +521,19 @@ pub fn paint_icon(
                 [p(rect, 0.56, 0.42), p(rect, 0.54, 0.70)],
                 Stroke::new(width * 0.8, color),
             );
+        }
+        Icon::Settings => {
+            painter.circle_stroke(center, size * 0.145, s);
+            let outline = (0..32)
+                .map(|i| {
+                    let angle = (i as f32 + 0.5) * std::f32::consts::TAU / 32.0;
+                    center
+                        + Vec2::angled(angle)
+                            * size
+                            * if matches!(i % 4, 0 | 3) { 0.46 } else { 0.345 }
+                })
+                .collect();
+            painter.add(Shape::closed_line(outline, s));
         }
         Icon::Clock => {
             painter.circle_stroke(rect.center(), rect.width() * 0.32, s);

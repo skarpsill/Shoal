@@ -13,8 +13,8 @@ impl ShoalApp {
             w,
             top_h,
             Icon::Equalizer,
-            "Эквалайзер",
-            "Графический 15 полос + параметрический PEQ · общий движок, суперпозиция",
+            crate::i18n::t("audio.eq.title"),
+            crate::i18n::t("audio.eq.subtitle"),
             compact,
         );
         let body_rect = Rect::from_min_max(
@@ -30,21 +30,21 @@ impl ShoalApp {
         body.spacing_mut().item_spacing = Vec2::new(0.0, 2.0);
         audio_row_toggle(
             &mut body,
-            "Графический EQ · 15 полос",
-            "ISO 2/3 октавы · 25 Гц–16 кГц · Q 2.15",
+            crate::i18n::t("audio.eq.graphic_title"),
+            crate::i18n::t("audio.eq.graphic_subtitle"),
             &mut audio.eq.enabled,
         );
         audio_row_toggle(
             &mut body,
-            "Параметрический EQ (PEQ)",
-            "Peaking / Low-High Shelf / HPF / LPF · произвольные полосы",
+            crate::i18n::t("audio.eq.parametric_title"),
+            crate::i18n::t("audio.eq.parametric_subtitle"),
             &mut audio.peq.enabled,
         );
         let mut preamp_auto = audio.auto_headroom;
         if audio_row_toggle(
             &mut body,
-            "Авто-голова (auto-preamp)",
-            "Компенсирует максимальный подъём включённых эквалайзеров",
+            crate::i18n::t("audio.eq.auto_preamp_title"),
+            crate::i18n::t("audio.eq.auto_preamp_subtitle"),
             &mut preamp_auto,
         ) {
             audio.auto_headroom = preamp_auto;
@@ -59,7 +59,7 @@ impl ShoalApp {
                 p.text(
                     Pos2::new(row.left(), row.center().y),
                     Align2::LEFT_CENTER,
-                    "Preamp",
+                    crate::i18n::t("audio.eq.preamp"),
                     medium(10.2),
                     TEXT_SOFT,
                 );
@@ -81,7 +81,8 @@ impl ShoalApp {
             body.painter().text(
                 Pos2::new(row.right(), row.center().y),
                 Align2::RIGHT_CENTER,
-                format!("{preamp:+.1} дБ").replace('.', ","),
+                tr!("units.db_value", value = format!("{:+.1}", preamp))
+                    .replace('.', crate::i18n::decimal_point()),
                 regular(9.6),
                 GOLD,
             );
@@ -92,10 +93,11 @@ impl ShoalApp {
                 .map(|t| t.sample_rate.max(1))
                 .unwrap_or(48_000);
             let auto_db = effective_preamp_db(&audio, sr);
-            let text = format!(
-                "Preamp рассчитывается автоматически: {auto_db:+.1} дБ (по максимальному усилению кривой)"
+            let text = tr!(
+                "audio.eq.auto_preamp_value",
+                value = format!("{:+.1}", auto_db)
             )
-            .replace('.', ",");
+            .replace('.', crate::i18n::decimal_point());
             body.label(RichText::new(text).font(regular(9.2)).color(TEXT_DIM));
         }
 
@@ -108,8 +110,8 @@ impl ShoalApp {
             w,
             eq_h,
             Icon::Equalizer,
-            "Графический EQ · 15 полос",
-            "2/3-октавные полосы · при включении bit-perfect отключается",
+            crate::i18n::t("audio.eq.graphic_title"),
+            crate::i18n::t("audio.eq.bitperfect_note"),
             compact,
         );
         let header_y = rect.top() + if compact { 26.0 } else { 34.0 };
@@ -130,9 +132,9 @@ impl ShoalApp {
             Pos2::new(rect.right() - 70.0, header_y),
             Align2::RIGHT_CENTER,
             if audio.eq.enabled {
-                "Вкл"
+                crate::i18n::t("common.on")
             } else {
-                "Выкл"
+                crate::i18n::t("common.off")
             },
             medium(11.0),
             if audio.eq.enabled { MINT } else { TEXT_DIM },
@@ -155,6 +157,7 @@ impl ShoalApp {
             );
             cui.spacing_mut().item_spacing.x = 7.0;
             for (i, name) in EQ_PRESET_NAMES.iter().enumerate() {
+                let name = &crate::i18n::t(name);
                 if ghost_button(
                     &mut cui,
                     name,
@@ -257,6 +260,7 @@ impl ShoalApp {
                 );
             }
             for (name, start, end) in EQ_ZONES.iter() {
+                let name = &crate::i18n::t(name);
                 let x0 = chart.left() + col_w * *start as f32;
                 let x1 = chart.left() + col_w * *end as f32;
                 let tint = zone_tints[(*start / 5).min(2)];
@@ -273,6 +277,7 @@ impl ShoalApp {
                 );
             }
             for (gi, (label, start, end)) in EQ_GROUPS.iter().enumerate() {
+                let label = &crate::i18n::t(label);
                 let tint = zone_tints[gi];
                 let x0 = chart.left() + col_w * *start as f32;
                 let x1 = chart.left() + col_w * *end as f32;
@@ -466,8 +471,8 @@ impl ShoalApp {
             w,
             peq_h,
             Icon::Sliders,
-            "Параметрический EQ (PEQ)",
-            "Произвольные полосы · RBJ фильтры · сумма с графическим EQ",
+            crate::i18n::t("audio.eq.parametric_title"),
+            crate::i18n::t("audio.eq.parametric_card_subtitle"),
             compact,
         );
         let body_rect = Rect::from_min_max(
@@ -484,8 +489,8 @@ impl ShoalApp {
         let mut peq_on = audio.peq.enabled;
         if audio_row_toggle(
             &mut body,
-            "Включить параметрический EQ",
-            "Работает независимо от графического; при обоих включённых кривые складываются",
+            crate::i18n::t("audio.eq.parametric_enable"),
+            crate::i18n::t("audio.eq.parametric_enable_subtitle"),
             &mut peq_on,
         ) {
             audio.peq.enabled = peq_on;
@@ -523,25 +528,25 @@ impl ShoalApp {
                 egui::DragValue::new(&mut band.freq_hz)
                     .speed(5.0)
                     .range(20.0..=20000.0)
-                    .suffix(" Гц"),
+                    .suffix(crate::i18n::t("units.hz_suffix")),
             );
             if band.kind.uses_gain() {
                 rui.add(
                     egui::DragValue::new(&mut band.gain_db)
                         .speed(0.2)
                         .range(-24.0..=24.0)
-                        .suffix(" дБ"),
+                        .suffix(crate::i18n::t("units.db_suffix")),
                 );
             } else {
                 egui::ComboBox::from_id_salt(("peq_slope", idx))
                     .width(66.0)
-                    .selected_text(format!("{}/окт", band.slope_db_oct))
+                    .selected_text(tr!("units.per_oct", slope = band.slope_db_oct))
                     .show_ui(&mut rui, |ui| {
                         for slope in [6u8, 12, 24, 36, 48] {
                             ui.selectable_value(
                                 &mut band.slope_db_oct,
                                 slope,
-                                format!("{slope} дБ/окт"),
+                                tr!("units.db_per_oct", slope = slope),
                             );
                         }
                     });
@@ -569,7 +574,7 @@ impl ShoalApp {
         if let Some(idx) = remove_idx {
             audio.peq.bands.remove(idx);
         }
-        if body.button("+ Добавить полосу").clicked() {
+        if body.button(crate::i18n::t("audio.eq.add_band")).clicked() {
             audio.peq.bands.push(PeqBand {
                 enabled: true,
                 ..PeqBand::default()
@@ -581,13 +586,13 @@ impl ShoalApp {
             body.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 let te = egui::TextEdit::singleline(&mut self.eq_preset_name)
-                    .hint_text("Имя пресета…")
+                    .hint_text(crate::i18n::t("audio.eq.preset_name_hint"))
                     .desired_width(170.0);
                 ui.add(te);
                 if ui
                     .add_enabled(
                         !self.eq_preset_name.trim().is_empty(),
-                        egui::Button::new("Сохранить пресет"),
+                        egui::Button::new(crate::i18n::t("audio.eq.save_preset")),
                     )
                     .clicked()
                 {

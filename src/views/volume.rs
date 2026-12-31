@@ -12,8 +12,8 @@ impl ShoalApp {
             w,
             vol_h,
             Icon::Volume,
-            "Громкость",
-            "Шкала в дБ · защита · Loudness compensation",
+            crate::i18n::t("audio.volume.title"),
+            crate::i18n::t("audio.volume.subtitle"),
             compact,
         );
         let body_rect = Rect::from_min_max(
@@ -30,8 +30,11 @@ impl ShoalApp {
         );
         body.set_width(body_rect.width());
         body.spacing_mut().item_spacing = Vec2::new(6.0, 4.0);
-        section_caption(&mut body, "РЕЖИМ ГРОМКОСТИ");
-        let modes = ["Внутренняя", "Отключена (внешний регулятор)"];
+        section_caption(&mut body, crate::i18n::t("audio.volume.mode_caption"));
+        let modes = [
+            crate::i18n::t("audio.volume.mode_internal"),
+            crate::i18n::t("audio.volume.mode_disabled"),
+        ];
         let cur_mode = if audio.volume.mode == VolumeMode::Disabled {
             1
         } else {
@@ -53,7 +56,7 @@ impl ShoalApp {
         p.text(
             Pos2::new(row.left(), row.center().y - 9.0),
             Align2::LEFT_CENTER,
-            "Уровень",
+            crate::i18n::t("audio.volume.level"),
             medium(11.0),
             TEXT_SOFT,
         );
@@ -61,11 +64,12 @@ impl ShoalApp {
             Pos2::new(row.right(), row.center().y - 9.0),
             Align2::RIGHT_CENTER,
             if audio.volume.muted {
-                "выкл".to_owned()
+                crate::i18n::t("units.db_off").to_owned()
             } else if db <= -59.5 {
-                "−∞ дБ".to_owned()
+                crate::i18n::t("units.db_neg_inf").to_owned()
             } else {
-                format!("{db:.1} дБ").replace('.', ",")
+                tr!("units.db_value", value = format!("{:.1}", db))
+                    .replace('.', crate::i18n::decimal_point())
             },
             medium(11.0),
             if audio.volume.muted {
@@ -94,9 +98,9 @@ impl ShoalApp {
         }
         let mut muted = audio.volume.muted;
         let mute_label = if muted {
-            "Звук выключен (M)"
+            crate::i18n::t("audio.volume.mute_on")
         } else {
-            "Выключить звук (M)"
+            crate::i18n::t("audio.volume.mute_off")
         };
         if ghost_button(&mut body, mute_label, None, muted, 26.0).clicked() {
             muted = !muted;
@@ -109,7 +113,7 @@ impl ShoalApp {
         body.painter().text(
             Pos2::new(srow.left(), srow.center().y),
             Align2::LEFT_CENTER,
-            "Стартовая громкость",
+            crate::i18n::t("audio.volume.startup"),
             medium(10.2),
             TEXT_SOFT,
         );
@@ -129,26 +133,29 @@ impl ShoalApp {
         body.painter().text(
             Pos2::new(srow.right(), srow.center().y),
             Align2::RIGHT_CENTER,
-            format!("{:.0} дБ", audio.volume.startup_db),
+            tr!(
+                "units.db_value",
+                value = format!("{:.0}", audio.volume.startup_db)
+            ),
             regular(9.6),
             TEXT_DIM,
         );
         audio_row_toggle(
             &mut body,
-            "Volume Protection",
-            "Ограничивает резкий скачок громкости (не более 12 дБ за шаг)",
+            crate::i18n::t("audio.volume.protection_title"),
+            crate::i18n::t("audio.volume.protection_subtitle"),
             &mut audio.volume.protection,
         );
         audio_row_toggle(
             &mut body,
-            "Clip protection",
-            "Плавный лимитер вместо жёсткого clip при перегрузке",
+            crate::i18n::t("audio.volume.clip_title"),
+            crate::i18n::t("audio.volume.clip_subtitle"),
             &mut audio.volume.clip_protection,
         );
         audio_row_toggle(
             &mut body,
-            "Loudness compensation",
-            "Компенсация ВЧ/НЧ при низкой громкости (по кривым равной громкости)",
+            crate::i18n::t("audio.volume.loudness_title"),
+            crate::i18n::t("audio.volume.loudness_subtitle"),
             &mut audio.volume.loudness,
         );
 
@@ -161,8 +168,8 @@ impl ShoalApp {
             w,
             lvl_h,
             Icon::Wave,
-            "Выравнивание громкости · EBU R128",
-            "Volume Leveling · Track / Album · ReplayGain-совместимый анализ",
+            crate::i18n::t("audio.volume.r128_title"),
+            crate::i18n::t("audio.volume.r128_subtitle"),
             compact,
         );
         let body_rect = Rect::from_min_max(
@@ -179,8 +186,12 @@ impl ShoalApp {
         );
         body.set_width(body_rect.width());
         body.spacing_mut().item_spacing = Vec2::new(6.0, 4.0);
-        section_caption(&mut body, "РЕЖИМ ВЫРАВНИВАНИЯ");
-        let lvl_modes = ["Выключено", "По трекам", "По альбомам"];
+        section_caption(&mut body, crate::i18n::t("audio.volume.leveling_caption"));
+        let lvl_modes = [
+            crate::i18n::t("audio.volume.leveling_off"),
+            crate::i18n::t("audio.volume.leveling_track"),
+            crate::i18n::t("audio.volume.leveling_album"),
+        ];
         let cur_lvl = match audio.leveling.mode {
             LevelingMode::Off => 0,
             LevelingMode::Track => 1,
@@ -198,7 +209,7 @@ impl ShoalApp {
         body.painter().text(
             Pos2::new(trow.left(), trow.center().y),
             Align2::LEFT_CENTER,
-            "Целевой уровень R128",
+            crate::i18n::t("audio.volume.target"),
             medium(10.2),
             TEXT_SOFT,
         );
@@ -223,14 +234,15 @@ impl ShoalApp {
         body.painter().text(
             Pos2::new(trow.right(), trow.center().y),
             Align2::RIGHT_CENTER,
-            format!("{:.1} LUFS", audio.leveling.target_lufs).replace('.', ","),
+            format!("{:.1} LUFS", audio.leveling.target_lufs)
+                .replace('.', crate::i18n::decimal_point()),
             regular(9.6),
             text_gold_or_soft(),
         );
         audio_row_toggle(
             &mut body,
-            "Защита от клиппинга по пику",
-            "Ограничивает положительный gain так, чтобы пик остался ниже 0 dBFS",
+            crate::i18n::t("audio.volume.peak_title"),
+            crate::i18n::t("audio.volume.peak_subtitle"),
             &mut audio.leveling.prevent_clipping,
         );
         let analyzed = self
@@ -246,14 +258,18 @@ impl ShoalApp {
             .filter(|t| t.path.is_some())
             .count();
         let status_line = if self.analysis_running {
-            format!(
-                "Анализ R128: {} / {} · осталось {}",
-                self.analysis_done,
-                self.analysis_total.max(1),
-                self.analysis_total.saturating_sub(self.analysis_done)
+            tr!(
+                "audio.volume.analysis_progress",
+                done = self.analysis_done,
+                total = self.analysis_total.max(1),
+                remaining = self.analysis_total.saturating_sub(self.analysis_done)
             )
         } else {
-            format!("Проанализировано треков: {analyzed} из {with_path}")
+            tr!(
+                "audio.volume.analyzed",
+                analyzed = analyzed,
+                total = with_path
+            )
         };
         body.label(RichText::new(status_line).font(regular(10.0)).color(
             if self.analysis_running {
@@ -288,9 +304,9 @@ impl ShoalApp {
             .add_enabled(
                 !self.analysis_running,
                 egui::Button::new(if self.analysis_running {
-                    "Анализ громкости…"
+                    crate::i18n::t("audio.volume.analyzing")
                 } else {
-                    "Анализировать громкость"
+                    crate::i18n::t("audio.volume.analyze")
                 }),
             )
             .clicked()
@@ -299,12 +315,13 @@ impl ShoalApp {
         }
         if let Some(track) = self.current_track() {
             let info = match (track.loudness_lufs, track.peak_level) {
-                (Some(l), Some(p)) => format!(
-                    "Текущий трек: {l:.1} LUFS · пик {:.2} dBFS",
-                    20.0 * p.max(1e-6).log10()
+                (Some(l), Some(p)) => tr!(
+                    "audio.volume.current_measured",
+                    lufs = format!("{:.1}", l),
+                    peak = format!("{:.2}", 20.0 * p.max(1e-6).log10())
                 )
-                .replace('.', ","),
-                _ => "Текущий трек ещё не проанализирован".to_owned(),
+                .replace('.', crate::i18n::decimal_point()),
+                _ => crate::i18n::t("audio.volume.current_unmeasured").to_owned(),
             };
             let gain = leveling_gain_db(
                 &self.library,
@@ -316,7 +333,8 @@ impl ShoalApp {
             let gain_line = if audio.leveling.mode == LevelingMode::Off {
                 String::new()
             } else {
-                format!(" · gain {gain:+.1} дБ").replace('.', ",")
+                tr!("audio.volume.gain_suffix", gain = format!("{:+.1}", gain))
+                    .replace('.', crate::i18n::decimal_point())
             };
             body.label(
                 RichText::new(format!("{info}{gain_line}"))

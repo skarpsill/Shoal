@@ -9,7 +9,13 @@ pub const EQ_BANDS: [f32; 15] = [
     25.0, 40.0, 63.0, 100.0, 160.0, 250.0, 400.0, 630.0, 1000.0, 1600.0, 2500.0, 4000.0, 6300.0,
     10000.0, 16000.0,
 ];
-pub const EQ_PRESET_NAMES: [&str; 5] = ["Flat", "Тёплый", "Детальный", "Вокал", "Бас"];
+pub const EQ_PRESET_NAMES: [&str; 5] = [
+    "audio.eq.preset_flat",
+    "audio.eq.preset_warm",
+    "audio.eq.preset_detailed",
+    "audio.eq.preset_vocal",
+    "audio.eq.preset_bass",
+];
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -123,6 +129,115 @@ impl OutputPath {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DsdRate {
+    Dsd64,
+    Dsd128,
+    Dsd256,
+    Dsd512,
+    Dsd1024,
+}
+
+impl DsdRate {
+    pub fn native_hz(self) -> u32 {
+        match self {
+            Self::Dsd64 => 2_822_400,
+            Self::Dsd128 => 5_644_800,
+            Self::Dsd256 => 11_289_600,
+            Self::Dsd512 => 22_579_200,
+            Self::Dsd1024 => 45_158_400,
+        }
+    }
+    pub fn from_native_hz(hz: u32) -> Option<Self> {
+        match hz {
+            2_822_400 => Some(Self::Dsd64),
+            5_644_800 => Some(Self::Dsd128),
+            11_289_600 => Some(Self::Dsd256),
+            22_579_200 => Some(Self::Dsd512),
+            45_158_400 => Some(Self::Dsd1024),
+            _ => None,
+        }
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Dsd64 => "DSD64",
+            Self::Dsd128 => "DSD128",
+            Self::Dsd256 => "DSD256",
+            Self::Dsd512 => "DSD512",
+            Self::Dsd1024 => "DSD1024",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ProbeConfidence {
+    Exact,
+    DriverReported,
+    ViaMixer,
+    Unavailable,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Transport {
+    Usb,
+    Pci,
+    Hdmi,
+    BuiltIn,
+    Bluetooth,
+    Virtual,
+    Network,
+    Unknown,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PcmFormatInfo {
+    pub bits: u8,
+    pub float: bool,
+    pub packed_24: bool,
+    pub channels: Vec<u16>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PcmCapabilities {
+    pub formats: Vec<PcmFormatInfo>,
+    pub min_bits: u8,
+    pub max_bits: u8,
+    pub min_rate: u32,
+    pub max_rate: u32,
+    pub rates: Vec<u32>,
+    pub channels_min: u8,
+    pub channels_max: u8,
+    pub float_supported: bool,
+}
+
+impl PcmCapabilities {
+    pub fn has_data(&self) -> bool {
+        self.max_bits > 0 || self.max_rate > 0 || !self.formats.is_empty()
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DsdCapabilities {
+    pub native: Vec<DsdRate>,
+    pub dop_rates: Vec<u32>,
+    pub note: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct AudioInterfaceReport {
+    pub handle: String,
+    pub name: String,
+    pub path: OutputPath,
+    pub driver: Option<String>,
+    pub transport: Transport,
+    pub confidence: ProbeConfidence,
+    pub pcm: PcmCapabilities,
+    pub dsd: DsdCapabilities,
+    pub warnings: Vec<String>,
+    pub scanned_at: std::time::Instant,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct OutputDevice {
     pub raw_name: String,
@@ -135,6 +250,22 @@ pub struct OutputDevice {
 }
 
 impl OutputDevice {
+    pub(crate) fn wasapi_variant(&self, path: OutputPath) -> Option<Self> {
+        if !matches!(
+            self.path,
+            OutputPath::WasapiShared | OutputPath::WasapiExclusive
+        ) || !matches!(path, OutputPath::WasapiShared | OutputPath::WasapiExclusive)
+            || self.interface_id.is_empty()
+        {
+            return None;
+        }
+        let mut d = self.clone();
+        d.path = path;
+        d.display_name = super::device::host_display_name(path, &self.raw_name);
+        d.is_default = self.is_default && path == OutputPath::WasapiShared;
+        Some(d)
+    }
+
     pub fn is_direct(&self) -> bool {
         self.path.is_direct()
     }
@@ -173,6 +304,7 @@ pub struct OutputInfo {
     /// True when the stream uses DoP (DSD over PCM) to a compatible DAC.
     pub dop_active: bool,
     pub path: OutputPath,
+    pub path_fallback: Option<String>,
     /// True when the output stream uses an integer sample format.
     pub integer_format: bool,
 }
@@ -239,11 +371,11 @@ pub enum PeqFilterKind {
 impl PeqFilterKind {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Peaking => "Peaking",
-            Self::LowShelf => "Low Shelf",
-            Self::HighShelf => "High Shelf",
-            Self::HighPass => "HPF",
-            Self::LowPass => "LPF",
+            Self::Peaking => crate::i18n::t("audio.peq.kind_peaking"),
+            Self::LowShelf => crate::i18n::t("audio.peq.kind_low_shelf"),
+            Self::HighShelf => crate::i18n::t("audio.peq.kind_high_shelf"),
+            Self::HighPass => crate::i18n::t("audio.peq.kind_high_pass"),
+            Self::LowPass => crate::i18n::t("audio.peq.kind_low_pass"),
         }
     }
 
@@ -268,9 +400,9 @@ pub enum PeqChannel {
 impl PeqChannel {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Both => "L+R",
-            Self::Left => "L",
-            Self::Right => "R",
+            Self::Both => crate::i18n::t("audio.peq.channel_both"),
+            Self::Left => crate::i18n::t("audio.peq.channel_left"),
+            Self::Right => crate::i18n::t("audio.peq.channel_right"),
         }
     }
 }
@@ -370,9 +502,9 @@ pub enum OutputRatePolicy {
 impl OutputRatePolicy {
     pub fn label(self) -> &'static str {
         match self {
-            Self::SourceRate => "Частота источника",
-            Self::DeviceDefault => "Частота устройства",
-            Self::Fixed => "Фиксированная",
+            Self::SourceRate => crate::i18n::t("audio.output.rate_source"),
+            Self::DeviceDefault => crate::i18n::t("audio.output.rate_device"),
+            Self::Fixed => crate::i18n::t("audio.output.rate_fixed"),
         }
     }
 }
@@ -391,11 +523,11 @@ pub enum OutputBitDepth {
 impl OutputBitDepth {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Auto => "Авто",
-            Self::Bits16 => "16 бит",
-            Self::Bits24 => "24 бит",
-            Self::Bits32 => "32 бит",
-            Self::Float32 => "32-bit float",
+            Self::Auto => crate::i18n::t("audio.output.bit_auto"),
+            Self::Bits16 => crate::i18n::t("audio.output.bit_16"),
+            Self::Bits24 => crate::i18n::t("audio.output.bit_24"),
+            Self::Bits32 => crate::i18n::t("audio.output.bit_32"),
+            Self::Float32 => crate::i18n::t("audio.output.bit_float"),
         }
     }
 }
@@ -411,8 +543,8 @@ pub enum ResamplerQuality {
 impl ResamplerQuality {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Standard => "Стандарт · 16 тапов",
-            Self::High => "Высокое · 32 тапа",
+            Self::Standard => crate::i18n::t("audio.output.resampler_standard"),
+            Self::High => crate::i18n::t("audio.output.resampler_high"),
         }
     }
 }
@@ -453,8 +585,8 @@ pub enum DopDspPolicy {
 impl DopDspPolicy {
     pub fn label(self) -> &'static str {
         match self {
-            Self::AutoPcm => "Авто: DSP → DSD→PCM",
-            Self::BlockDsp => "Только чистый DoP",
+            Self::AutoPcm => crate::i18n::t("audio.output.dop_policy_auto"),
+            Self::BlockDsp => crate::i18n::t("audio.output.dop_policy_pure"),
         }
     }
 }
@@ -472,8 +604,8 @@ pub enum VolumeMode {
 impl VolumeMode {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Internal => "Внутренняя",
-            Self::Disabled => "Отключена (внешний регулятор)",
+            Self::Internal => crate::i18n::t("audio.volume.mode_internal"),
+            Self::Disabled => crate::i18n::t("audio.volume.mode_disabled"),
         }
     }
 }
@@ -537,9 +669,9 @@ pub enum LevelingMode {
 impl LevelingMode {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Off => "Выключено",
-            Self::Track => "По трекам",
-            Self::Album => "По альбомам",
+            Self::Off => crate::i18n::t("common.disabled"),
+            Self::Track => crate::i18n::t("audio.volume.leveling_track"),
+            Self::Album => crate::i18n::t("audio.volume.leveling_album"),
         }
     }
 }
@@ -613,11 +745,11 @@ impl CrossfeedPreset {
     ];
     pub fn label(self) -> &'static str {
         match self {
-            Self::Subtle => "Тонкий",
-            Self::Standard => "Стандарт",
-            Self::StandardPlus => "Стандарт +",
-            Self::Pronounced => "Выраженный",
-            Self::PronouncedPlus => "Выраженный +",
+            Self::Subtle => crate::i18n::t("audio.crossfeed.preset_subtle"),
+            Self::Standard => crate::i18n::t("audio.crossfeed.preset_standard"),
+            Self::StandardPlus => crate::i18n::t("audio.crossfeed.preset_standard_plus"),
+            Self::Pronounced => crate::i18n::t("audio.crossfeed.preset_pronounced"),
+            Self::PronouncedPlus => crate::i18n::t("audio.crossfeed.preset_pronounced_plus"),
         }
     }
     /// (delay ms, low-pass cutoff Hz, crossfeed mix)
@@ -687,6 +819,9 @@ impl Default for EqPreset {
 pub struct AudioSettings {
     pub device_key: String,
     pub native_output: bool,
+    /// Decoded read-ahead ring size in MiB (clamped to 50..=500).
+    #[serde(default = "default_readahead_mb")]
+    pub readahead_mb: u32,
     pub dsd_mode: DsdMode,
     pub dsd_pcm_ratio: DsdPcmRatio,
     pub dop_dsp_policy: DopDspPolicy,
@@ -704,11 +839,19 @@ pub struct AudioSettings {
     pub room: RoomSettings,
 }
 
+pub(crate) fn default_readahead_mb() -> u32 {
+    100
+}
+
+pub(crate) const MIN_READAHEAD_MB: u32 = 50;
+pub(crate) const MAX_READAHEAD_MB: u32 = 500;
+
 impl Default for AudioSettings {
     fn default() -> Self {
         Self {
             device_key: String::new(),
             native_output: false,
+            readahead_mb: default_readahead_mb(),
             dsd_mode: DsdMode::Dop,
             dsd_pcm_ratio: DsdPcmRatio::X16,
             dop_dsp_policy: DopDspPolicy::AutoPcm,
@@ -761,6 +904,14 @@ impl AudioSettings {
         } else {
             10f32.powf(VolumeSettings::clamp_db(self.volume.level_db) / 20.0)
         }
+    }
+
+    pub fn readahead_mb_clamped(&self) -> u32 {
+        self.readahead_mb.clamp(MIN_READAHEAD_MB, MAX_READAHEAD_MB)
+    }
+
+    pub fn readahead_bytes(&self) -> usize {
+        self.readahead_mb_clamped() as usize * 1024 * 1024
     }
 
     pub fn device_matches(&self, device: &OutputDevice) -> bool {
