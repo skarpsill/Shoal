@@ -56,6 +56,9 @@ jobs:
             ~/.cargo/git/db
             target
           key: cargo-${{ runner.os }}-${{ runner.arch }}-${{ matrix.target }}-${{ hashFiles('.github/rust-toolchain.toml', 'Cargo.toml', 'Cargo.lock') }}
+      - name: Clean stale package output
+        shell: bash
+        run: rm -rf target/packages
       # Reuse release dependencies. Test once on the native macOS host, compile releases for both architectures.
       - name: Run native tests
         if: runner.os != 'macOS' || startsWith(matrix.target, 'aarch64-')
@@ -142,6 +145,7 @@ jobs:
           persist-credentials: false
       - name: Build and test in Arch Linux
         run: |
+          rm -rf target/packages
           mkdir -p target/packages
           docker run --rm -e SHOAL_BUILD_NUMBER="$SHOAL_BUILD_NUMBER" -e GITHUB_REF_TYPE="$GITHUB_REF_TYPE" -e GITHUB_REF_NAME="$GITHUB_REF_NAME" -v "$PWD:/checkout:ro" -v "$PWD/target/packages:/out" archlinux:base-devel bash -eu -c '
             pacman -Syu --noconfirm --needed rust pkgconf alsa-lib libx11 libxkbcommon wayland libglvnd hicolor-icon-theme namcap
@@ -178,6 +182,7 @@ jobs:
         run: |
           cp .github/rust-toolchain.toml rust-toolchain.toml
           cargo fetch --locked --target x86_64-unknown-linux-gnu
+          rm -rf target/packages
           packaging/flathub/build.sh
           flatpak install --user --noninteractive -y target/packages/Shoal-*-x86_64.flatpak
           flatpak run app.shoal.Shoal --help
