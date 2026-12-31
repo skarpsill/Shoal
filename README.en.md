@@ -75,4 +75,4 @@ For a one-off local check in Bash, run `./scripts/check-local.sh`. It checks for
 
 Packaging scripts number builds automatically: `0.6.1`, `0.6.2`, `0.6.3` and so on. The local counter is stored in `.package-build-number`; CI uses the GitHub Actions run number. Set `SHOAL_PACKAGE_VERSION=0.6.10` to choose a version explicitly. The base version in `Cargo.toml` is not changed.
 
-GitHub Actions builds packages for Linux, Windows and macOS. After successful checks on a pushed `v<version from Cargo.toml>` tag, it creates a GitHub Release draft with seven packages and `SHA256SUMS`. Versions with a suffix such as `-beta.1` are marked as prereleases. Publish the draft manually after testing the packages.
+GitHub Actions builds packages for Linux, Windows and macOS. When a tag such as `v0.6.27` is pushed, its series must match `Cargo.toml` (`0.6`); packages take the version from the tag, and after successful checks a GitHub Release draft with seven packages and `SHA256SUMS` is created. While the base version in `Cargo.toml` has a prerelease suffix (`-beta`), the release is marked as a prerelease. Publish the draft manually after testing the packages.

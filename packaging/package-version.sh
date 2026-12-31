@@ -16,6 +16,16 @@ base=${cargo_version%%-*}
 IFS=. read -r major minor _ <<< "$base"
 series="$major.$minor"
 
+if [[ "${GITHUB_REF_TYPE:-}" == "tag" && "${GITHUB_REF_NAME:-}" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
+    tag_version="${BASH_REMATCH[1]}"
+    if [[ "$tag_version" != "$series".* ]]; then
+        echo "Tag $GITHUB_REF_NAME does not match Cargo.toml series $series" >&2
+        exit 1
+    fi
+    printf '%s\n' "$tag_version"
+    exit 0
+fi
+
 if [[ -n "${SHOAL_BUILD_NUMBER:-}" ]]; then
     [[ "$SHOAL_BUILD_NUMBER" =~ ^[1-9][0-9]*$ ]] || {
         echo "Invalid SHOAL_BUILD_NUMBER: $SHOAL_BUILD_NUMBER" >&2

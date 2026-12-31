@@ -17,6 +17,15 @@ $base = ($cargoVersion -split '-')[0]
 $parts = $base.Split('.')
 $series = "$($parts[0]).$($parts[1])"
 
+if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -match '^v(\d+\.\d+\.\d+)$') {
+    $tagVersion = $Matches[1]
+    if (-not $tagVersion.StartsWith("$series.")) {
+        throw "Tag $($env:GITHUB_REF_NAME) does not match Cargo.toml series $series"
+    }
+    Write-Output $tagVersion
+    exit 0
+}
+
 if ($env:SHOAL_BUILD_NUMBER) {
     if ($env:SHOAL_BUILD_NUMBER -notmatch '^[1-9][0-9]*$') {
         throw "Invalid SHOAL_BUILD_NUMBER: $env:SHOAL_BUILD_NUMBER"
