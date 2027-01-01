@@ -5,5 +5,6 @@
 //! here must not depend on `egui`, `eframe`, or the application UI.
 
 pub mod legacy_text;
+pub mod playlist_text;
 pub mod tag_repair;
 pub mod tagging;
