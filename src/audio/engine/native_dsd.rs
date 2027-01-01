@@ -10,7 +10,14 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::thread::JoinHandle;
 
+#[cfg(target_os = "linux")]
 use crate::audio::formats::dsd::DsdNativeSource;
+use std::path::PathBuf;
+#[cfg(target_os = "linux")]
+use std::{
+    sync::mpsc,
+    time::{Duration, Instant},
+};
 
 #[derive(Default)]
 pub(crate) struct StreamErrorSlot(Mutex<Option<String>>);
@@ -42,7 +49,9 @@ impl StreamErrorSlot {
 }
 
 pub(crate) struct NativeDsdShared {
-    pub(crate) source: Mutex<DsdNativeSource>,
+    // Never hold this lock over I/O. Serializes seek and position commit.
+    seek: Mutex<(u64, u64)>,
+    pub(crate) waiting: AtomicBool,
     pub(crate) playing: AtomicBool,
     pub(crate) finished: AtomicBool,
     pub(crate) muted: AtomicBool,
@@ -51,9 +60,10 @@ pub(crate) struct NativeDsdShared {
 }
 
 impl NativeDsdShared {
-    pub(crate) fn new(source: DsdNativeSource, frames: u64, muted: bool) -> Self {
+    pub(crate) fn new(frames: u64, muted: bool) -> Self {
         Self {
-            source: Mutex::new(source),
+            seek: Mutex::new((0, frames)),
+            waiting: AtomicBool::new(false),
             playing: AtomicBool::new(false),
             finished: AtomicBool::new(false),
             muted: AtomicBool::new(muted),
@@ -68,30 +78,109 @@ impl NativeDsdShared {
         } else {
             0.0
         };
-        let mut source = self
-            .source
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        source.seek(target);
-        self.frames.store(
-            (target * word_rate as f64).floor() as u64,
-            Ordering::Relaxed,
-        );
+        let frames = (target * word_rate as f64).floor() as u64;
+        let mut seek = self.seek.lock().unwrap();
+        *seek = (seek.0.wrapping_add(1), frames);
+        self.frames.store(frames, Ordering::Relaxed);
         self.finished.store(false, Ordering::Relaxed);
+    }
+    #[cfg(any(target_os = "linux", test))]
+    fn commit(&self, generation: u64, count: u64, end: bool) {
+        let seek = self.seek.lock().unwrap();
+        if seek.0 != generation {
+            return;
+        }
+        self.frames.fetch_add(count, Ordering::Relaxed);
+        if end {
+            self.finished.store(true, Ordering::Relaxed);
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+struct Block {
+    generation: u64,
+    bytes: Vec<u8>,
+    end: bool,
+    error: Option<String>,
+}
+
+#[cfg(target_os = "linux")]
+fn read_native(
+    path: PathBuf,
+    rate: u32,
+    period: usize,
+    shared: Arc<NativeDsdShared>,
+    stop: Arc<AtomicBool>,
+    output: mpsc::SyncSender<Block>,
+) {
+    let mut source = match DsdNativeSource::open(&path) {
+        Ok(source) if source.word_rate == rate && source.dsd_rate == rate.saturating_mul(32) => {
+            source
+        }
+        Ok(_) => {
+            shared
+                .error
+                .set("Native DSD: частота файла изменилась".into());
+            return;
+        }
+        Err(e) => {
+            shared.error.set(e);
+            return;
+        }
+    };
+    let mut previous = None;
+    let mut eof = false;
+    while !stop.load(Ordering::Acquire) {
+        let (generation, word) = *shared.seek.lock().unwrap();
+        if previous != Some(generation) {
+            source.seek_word(word);
+            previous = Some(generation);
+            eof = false;
+        }
+        if eof {
+            thread::sleep(Duration::from_millis(5));
+            continue;
+        }
+        let mut bytes = Vec::with_capacity(period * 8);
+        let mut words = [[0; 4]; 2];
+        for _ in 0..period {
+            if !source.read_word(&mut words) {
+                eof = true;
+                break;
+            }
+            bytes.extend_from_slice(&words[0]);
+            bytes.extend_from_slice(&words[1]);
+        }
+        let error = source.decode_error();
+        if output
+            .send(Block {
+                generation,
+                bytes,
+                end: eof,
+                error,
+            })
+            .is_err()
+        {
+            break;
+        }
     }
 }
 
 pub(crate) struct NativeDsdHandle {
     stop: Arc<AtomicBool>,
-    thread: Option<JoinHandle<()>>,
+    threads: Vec<JoinHandle<()>>,
 }
 
 impl Drop for NativeDsdHandle {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
-        }
+        // Reap completed workers on the next start. A blocked NAS read
+        // must never keep the UI in Drop.
+        super::STOPPING
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .append(&mut self.threads);
     }
 }
 
@@ -100,10 +189,10 @@ pub(crate) fn build_native_dsd_output(
     pcm_id: &str,
     word_rate: u32,
     shared: Arc<NativeDsdShared>,
+    path: PathBuf,
 ) -> Result<NativeDsdHandle, String> {
     use alsa::pcm::{Access, Format, HwParams, PCM};
     use alsa::{Direction, ValueOr};
-    use std::sync::mpsc;
 
     if !pcm_id.starts_with("hw:") {
         return Err("Native DSD требует ALSA hw: устройство".into());
@@ -114,13 +203,31 @@ pub(crate) fn build_native_dsd_output(
     let pcm_id = pcm_id.to_string();
     let stop = Arc::new(AtomicBool::new(false));
     let stopping = stop.clone();
-    let (tx, rx) = mpsc::channel::<Result<(), String>>();
+    let (tx, rx) = mpsc::channel::<Result<usize, String>>();
+    let (output, input) = mpsc::sync_channel::<Block>(8);
+    let reader_shared = shared.clone();
     let thread = thread::Builder::new()
         .name("Shoal Native DSD".into())
         .spawn(move || {
             let result = (|| -> Result<(), String> {
-                let pcm = PCM::new(&pcm_id, Direction::Playback, false)
-                    .map_err(|e| format!("Native DSD: не удалось открыть {pcm_id}: {e}"))?;
+                // The previous writer releases hw: asynchronously. Give it a
+                // short handover window without joining its file reader.
+                let deadline = Instant::now() + Duration::from_millis(50);
+                let pcm = loop {
+                    match PCM::new(&pcm_id, Direction::Playback, true) {
+                        Ok(pcm) => break pcm,
+                        Err(e)
+                            if std::io::Error::from_raw_os_error(e.errno()).kind()
+                                == std::io::ErrorKind::ResourceBusy
+                                && Instant::now() < deadline =>
+                        {
+                            thread::sleep(Duration::from_millis(2));
+                        }
+                        Err(e) => {
+                            return Err(format!("Native DSD: не удалось открыть {pcm_id}: {e}"))
+                        }
+                    }
+                };
                 let period = {
                     let hwp =
                         HwParams::any(&pcm).map_err(|e| format!("Native DSD: HwParams: {e}"))?;
@@ -157,44 +264,82 @@ pub(crate) fn build_native_dsd_output(
                 };
                 pcm.prepare()
                     .map_err(|e| format!("Native DSD: prepare: {e}"))?;
-                let _ = tx.send(Ok(()));
+                if !(1..=65536).contains(&period) {
+                    return Err("Native DSD: недопустимый период ALSA".into());
+                }
+                if tx.send(Ok(period)).is_err() {
+                    return Ok(());
+                }
                 let io = pcm.io_bytes();
-                let frame_bytes = 2 * 4;
-                let mut buf = vec![0x69u8; period * frame_bytes];
-                let mut words = [[0u8; 4]; 2];
-                let mut consecutive_epipe = 0usize;
+                let idle = vec![0x69; period * 8];
+                let mut consecutive_epipe = 0;
+                let mut generation = 0;
+                let mut started = false;
+                let mut stalled = None;
                 while !stopping.load(Ordering::Acquire) {
-                    let playing = shared.playing.load(Ordering::Relaxed);
-                    let finished = shared.finished.load(Ordering::Relaxed);
-                    let muted = shared.muted.load(Ordering::Relaxed);
-                    let mut written_words = 0usize;
-                    if playing && !finished && !muted {
-                        let mut source = shared
-                            .source
-                            .lock()
-                            .unwrap_or_else(|poisoned| poisoned.into_inner());
-                        while written_words < period {
-                            if !source.read_word(&mut words) {
-                                if let Some(err) = source.decode_error() {
-                                    shared.error.set(err);
-                                }
-                                shared.finished.store(true, Ordering::Relaxed);
-                                shared.playing.store(false, Ordering::Relaxed);
-                                break;
-                            }
-                            let off = written_words * frame_bytes;
-                            buf[off..off + 4].copy_from_slice(&words[0]);
-                            buf[off + 4..off + 8].copy_from_slice(&words[1]);
-                            written_words += 1;
+                    let current = shared.seek.lock().unwrap().0;
+                    if generation != current {
+                        generation = current;
+                        started = false;
+                        stalled = None;
+                        if pcm.state() != alsa::pcm::State::Setup {
+                            pcm.drop().map_err(|e| e.to_string())?;
                         }
+                        pcm.prepare().map_err(|e| e.to_string())?;
                     }
-                    for i in written_words..period {
-                        let off = i * frame_bytes;
-                        buf[off..off + frame_bytes].fill(0x69);
+                    if shared.finished.load(Ordering::Relaxed) {
+                        thread::sleep(Duration::from_millis(5));
+                        continue;
                     }
-                    let mut offset = 0usize;
-                    while offset < period {
-                        match io.writei(&buf[offset * frame_bytes..]) {
+                    let active = shared.playing.load(Ordering::Relaxed)
+                        && !shared.muted.load(Ordering::Relaxed);
+                    let block = if active {
+                        match input.try_recv() {
+                            Ok(block) if block.generation != generation => continue,
+                            Ok(block) => Some(block),
+                            Err(mpsc::TryRecvError::Empty) => None,
+                            Err(mpsc::TryRecvError::Disconnected) => {
+                                return Err("Native DSD: поток чтения завершился".into())
+                            }
+                        }
+                    } else {
+                        None
+                    };
+                    shared
+                        .waiting
+                        .store(active && block.is_none(), Ordering::Relaxed);
+                    if active && block.is_none() {
+                        if stalled.get_or_insert_with(Instant::now).elapsed()
+                            >= if started {
+                                Duration::from_secs(15)
+                            } else {
+                                crate::media_io::WAKE
+                            }
+                        {
+                            return Err("Native DSD: истекло время ожидания накопителя".into());
+                        }
+                    } else {
+                        stalled = None;
+                    }
+                    let bytes = block
+                        .as_ref()
+                        .map_or(idle.as_slice(), |b| b.bytes.as_slice());
+                    let mut offset = 0;
+                    let mut last_write = Instant::now();
+                    while offset < bytes.len() / 8 && !stopping.load(Ordering::Acquire) {
+                        if shared.seek.lock().unwrap().0 != generation {
+                            break;
+                        }
+                        match io.writei(&bytes[offset * 8..]) {
+                            Err(e)
+                                if std::io::Error::from_raw_os_error(e.errno()).kind()
+                                    == std::io::ErrorKind::WouldBlock =>
+                            {
+                                if last_write.elapsed() > Duration::from_secs(2) {
+                                    return Err("Native DSD: ALSA не принимает данные".into());
+                                }
+                                thread::sleep(Duration::from_millis(1));
+                            }
                             Ok(0) => {
                                 shared
                                     .error
@@ -203,6 +348,7 @@ pub(crate) fn build_native_dsd_output(
                                 return Ok(());
                             }
                             Ok(n) => {
+                                last_write = Instant::now();
                                 offset += n;
                                 consecutive_epipe = 0;
                             }
@@ -226,24 +372,60 @@ pub(crate) fn build_native_dsd_output(
                             }
                         }
                     }
-                    shared
-                        .frames
-                        .fetch_add(written_words as u64, Ordering::Relaxed);
+                    if let Some(block) = block {
+                        if let Some(err) = block.error {
+                            if shared.seek.lock().unwrap().0 == generation {
+                                shared.error.set(err);
+                            }
+                        }
+                        started = true;
+                        // EOF is visible only after ALSA has consumed the last
+                        // short period. Never wait for the device on the UI.
+                        if block.end {
+                            let deadline = Instant::now() + Duration::from_secs(2);
+                            while !stopping.load(Ordering::Acquire)
+                                && shared.seek.lock().unwrap().0 == generation
+                            {
+                                match pcm.drain() {
+                                    Ok(()) => break,
+                                    Err(e)
+                                        if std::io::Error::from_raw_os_error(e.errno()).kind()
+                                            == std::io::ErrorKind::WouldBlock
+                                            && Instant::now() < deadline =>
+                                    {
+                                        thread::sleep(Duration::from_millis(2));
+                                    }
+                                    Err(e) => return Err(format!("Native DSD: ALSA drain: {e}")),
+                                }
+                            }
+                        }
+                        shared.commit(generation, offset as u64, block.end);
+                    }
                 }
                 let _ = pcm.drop();
                 Ok(())
             })();
             if let Err(err) = result {
+                shared.error.set(err.clone());
                 let _ = tx.send(Err(err));
             }
         })
         .map_err(|e| e.to_string())?;
-    rx.recv()
-        .map_err(|_| "Native DSD: поток закрыт при открытии".to_string())??;
-    Ok(NativeDsdHandle {
+    let mut handle = NativeDsdHandle {
         stop,
-        thread: Some(thread),
-    })
+        threads: vec![thread],
+    };
+    let period = rx
+        .recv_timeout(Duration::from_millis(500))
+        .map_err(|_| "Native DSD: нет ответа ALSA".to_string())??;
+    let stop = handle.stop.clone();
+    handle.threads.push(
+        thread::Builder::new()
+            .name("Shoal Native DSD reader".into())
+            .spawn(move || read_native(path, word_rate, period, reader_shared, stop, output))
+            .map_err(|e| e.to_string())?,
+    );
+    Ok(handle)
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -251,8 +433,9 @@ pub(crate) fn build_native_dsd_output(
     pcm_id: &str,
     word_rate: u32,
     shared: Arc<NativeDsdShared>,
+    path: PathBuf,
 ) -> Result<NativeDsdHandle, String> {
-    let _ = (pcm_id, word_rate, shared);
+    let _ = (pcm_id, word_rate, shared, path);
     Err("Native DSD поддерживается только на Linux/ALSA".into())
 }
 
@@ -282,4 +465,49 @@ mod tests {
         assert_eq!(slot.take().as_deref(), Some("stream failed"));
         assert_eq!(slot.take(), None);
     }
+}
+
+#[test]
+fn native_seek_rejects_stale_position_and_eof() {
+    let shared = NativeDsdShared::new(0, false);
+    shared.request_seek(2., 88200);
+    shared.request_seek(1., 88200);
+    shared.commit(0, 1024, true);
+    shared.commit(1, 1024, true);
+    assert_eq!(shared.frames.load(Ordering::Relaxed), 88200);
+    assert!(!shared.finished.load(Ordering::Relaxed));
+    shared.commit(2, 10, true);
+    assert_eq!(shared.frames.load(Ordering::Relaxed), 88210);
+    assert!(shared.finished.load(Ordering::Relaxed));
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn native_reader_recovers_from_seek_with_full_queue() {
+    use crate::audio::tests::test_dsd::{temp_audio_path, write_test_dsf};
+    let path = temp_audio_path("native-reader", "dsf");
+    write_test_dsf(&path);
+    let shared = Arc::new(NativeDsdShared::new(0, false));
+    let stop = Arc::new(AtomicBool::new(false));
+    let (tx, rx) = mpsc::sync_channel(1);
+    let reader = {
+        let (path, state, stop) = (path.clone(), shared.clone(), stop.clone());
+        thread::spawn(move || read_native(path, 88200, 128, state, stop, tx))
+    };
+    let first = rx.recv_timeout(Duration::from_secs(2)).unwrap();
+    assert_eq!(first.generation, 0);
+    assert_eq!(&first.bytes[..8], &[255, 255, 255, 255, 0, 0, 0, 0]);
+    shared.request_seek(2046.5 / 88200., 88200);
+    let tail = loop {
+        let b = rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        if b.generation == 1 {
+            break b;
+        }
+    };
+    assert!(tail.end);
+    assert_eq!(tail.bytes.len(), 16);
+    stop.store(true, Ordering::Release);
+    drop(rx);
+    reader.join().unwrap();
+    std::fs::remove_file(path).unwrap();
 }

@@ -2,7 +2,7 @@ use super::*;
 
 // --- DSD / DSF / DFF / DoP ---------------------------------------------
 
-pub(super) fn temp_audio_path(tag: &str, ext: &str) -> std::path::PathBuf {
+pub(in crate::audio) fn temp_audio_path(tag: &str, ext: &str) -> std::path::PathBuf {
     let unique = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos())
@@ -16,7 +16,7 @@ pub(super) fn temp_audio_path(tag: &str, ext: &str) -> std::path::PathBuf {
     ))
 }
 
-pub(super) fn write_test_dsf(path: &Path) {
+pub(in crate::audio) fn write_test_dsf(path: &Path) {
     let block_size: u32 = 4096;
     let channels: u32 = 2;
     let sample_rate: u32 = 2_822_400;

@@ -24,7 +24,7 @@ use super::device::{
 };
 use super::formats::aiff::AiffRawSource;
 use super::formats::alac::AlacRawSource;
-use super::formats::dsd::{DsdDopSource, DsdNativeSource, DsdRawSource};
+use super::formats::dsd::{DsdDopSource, DsdRawSource};
 use super::formats::flac::FlacRawSource;
 use super::formats::segment::SegmentRawSource;
 use super::formats::symphonia::SymphoniaRawSource;
@@ -225,7 +225,11 @@ impl AudioEngine {
     }
 
     pub(crate) fn waiting_for_storage(&self) -> bool {
-        matches!(&self.backend,EngineBackend::Pcm(shared) if shared.storage_wait.load(Ordering::Relaxed))
+        match &self.backend {
+            EngineBackend::Pcm(shared) => shared.storage_wait.load(Ordering::Relaxed),
+            EngineBackend::NativeDsd(shared) => shared.waiting.load(Ordering::Relaxed),
+            EngineBackend::Dop(_) => false,
+        }
     }
 
     pub fn stream_failure(&self) -> Option<String> {
@@ -259,11 +263,11 @@ impl AudioEngine {
                 Ok(())
             }
             EngineBackend::Dop(shared) => {
-                if track.is_dsd() {
+                if track.is_dsd() && !track.is_segment() {
                     shared.prepare_next(track);
                     Ok(())
                 } else {
-                    Err("gapless: DoP next track is not DSD".into())
+                    Err("gapless: DoP requires a whole DSD track".into())
                 }
             }
             EngineBackend::NativeDsd(_) => {
@@ -345,69 +349,64 @@ impl AudioEngine {
                     fallback_notes
                         .push("Native DSD: нужен ALSA hw: (не микшер и не системный вывод)".into());
                 } else {
-                    match DsdNativeSource::open(path) {
-                        Err(err) => fallback_notes.push(format!("Native DSD: {err}")),
-                        Ok(mut source) => {
-                            let dsd_rate = source.dsd_rate;
-                            let word_rate = source.word_rate;
-                            if DsdRate::from_native_hz(dsd_rate).is_none() {
-                                fallback_notes.push(format!(
-                                    "Native DSD: неподдерживаемая частота DSD {dsd_rate} Гц"
-                                ));
-                            } else {
-                                let duration =
-                                    if source.duration.is_finite() && source.duration > 0.0 {
-                                        source.duration
-                                    } else {
-                                        track.duration.max(0.0)
-                                    };
-                                let start = clamp_start_secs(start_secs, duration);
-                                source.seek(start);
-                                let start_word = (start * word_rate as f64).floor() as u64;
-                                let muted = settings.volume.muted
-                                    || (settings.volume.mode == super::types::VolumeMode::Internal
-                                        && settings.volume.level_db <= -59.9);
-                                let shared =
-                                    Arc::new(NativeDsdShared::new(source, start_word, muted));
-                                match build_native_dsd_output(&pcm_id, word_rate, shared.clone()) {
-                                    Ok(handle) => {
-                                        shared.playing.store(playing, Ordering::Relaxed);
-                                        let info = OutputInfo {
-                                            device_name: device_name.clone(),
-                                            sample_rate: word_rate,
-                                            channels: 2,
-                                            format_label: "Native DSD · DSD_U32_BE".into(),
-                                            format_bits: 32,
-                                            source_rate: dsd_rate,
-                                            source_bit_depth: 1,
-                                            resampled: false,
-                                            bit_perfect: true,
-                                            dop_active: false,
-                                            native_dsd_active: true,
-                                            mp3_enhance_active: false,
-                                            path: output_path,
-                                            path_fallback: None,
-                                            integer_format: true,
-                                        };
-                                        return Ok(Self {
-                                            backend: EngineBackend::NativeDsd(shared),
-                                            stream: output_stream::OutputStream::NativeDsd(handle),
-                                            pcm_worker: None,
-                                            dop_worker: None,
-                                            info,
-                                            duration,
-                                            dop_fallback: None,
-                                            settings: settings.clone(),
-                                            leveling_gain_db,
-                                            source_exact_bits: None,
-                                            trace: None,
-                                            mp3_bitrate_kbps: None,
-                                        });
-                                    }
-                                    Err(err) => {
-                                        fallback_notes.push(format!("Native DSD: {err}"));
-                                    }
-                                }
+                    // Use the scan for negotiation. The reader validates the actual
+                    // stream before any payload reaches the device.
+                    let dsd_rate = track.sample_rate;
+                    if track.channels != 2 || DsdRate::from_native_hz(dsd_rate).is_none() {
+                        fallback_notes.push(format!(
+                            "Native DSD: нужен стерео DSD с известной частотой ({dsd_rate} Гц)"
+                        ));
+                    } else {
+                        let word_rate = dsd_rate / 32;
+                        let duration = track.duration.max(0.0);
+                        let start = clamp_start_secs(start_secs, duration);
+                        let start_word = (start * word_rate as f64).floor() as u64;
+                        let muted = settings.volume.muted
+                            || (settings.volume.mode == super::types::VolumeMode::Internal
+                                && settings.volume.level_db <= -59.9);
+                        let shared = Arc::new(NativeDsdShared::new(start_word, muted));
+                        match build_native_dsd_output(
+                            &pcm_id,
+                            word_rate,
+                            shared.clone(),
+                            path.to_owned(),
+                        ) {
+                            Ok(handle) => {
+                                shared.playing.store(playing, Ordering::Relaxed);
+                                let info = OutputInfo {
+                                    device_name: device_name.clone(),
+                                    sample_rate: word_rate,
+                                    channels: 2,
+                                    format_label: "Native DSD · DSD_U32_BE".into(),
+                                    format_bits: 32,
+                                    source_rate: dsd_rate,
+                                    source_bit_depth: 1,
+                                    resampled: false,
+                                    bit_perfect: true,
+                                    dop_active: false,
+                                    native_dsd_active: true,
+                                    mp3_enhance_active: false,
+                                    path: output_path,
+                                    path_fallback: None,
+                                    integer_format: true,
+                                };
+                                return Ok(Self {
+                                    backend: EngineBackend::NativeDsd(shared),
+                                    stream: output_stream::OutputStream::NativeDsd(handle),
+                                    pcm_worker: None,
+                                    dop_worker: None,
+                                    info,
+                                    duration,
+                                    dop_fallback: None,
+                                    settings: settings.clone(),
+                                    leveling_gain_db,
+                                    source_exact_bits: None,
+                                    trace: None,
+                                    mp3_bitrate_kbps: None,
+                                });
+                            }
+                            Err(err) => {
+                                fallback_notes.push(format!("Native DSD: {err}"));
                             }
                         }
                     }
@@ -566,8 +565,8 @@ impl AudioEngine {
         let (out_rate, out_channels) = plan.layout();
         let start = clamp_start_secs(start_secs, duration);
         let mut player = SourcePlayer::with_audio(raw, out_rate, settings, start);
-        let is_mp3_track = track.is_mp3();
-        let mp3_bitrate = if is_mp3_track {
+        let inline_mp3 = track.is_mp3() && settings.mp3_enhance.enabled;
+        let mp3_bitrate = if inline_mp3 {
             let b = track.bitrate_kbps.min(u16::MAX as u32) as u16;
             player.set_mp3_enhancer(settings.mp3_enhance, b, out_rate);
             Some(b)
@@ -578,7 +577,7 @@ impl AudioEngine {
             mp3_bitrate.is_some_and(|b| settings.mp3_enhance.active_for(b, out_rate));
         // For MP3 the final volume must run before the look-ahead limiter, so
         // SourcePlayer owns output gain and the callback stays at unity.
-        if !is_mp3_track {
+        if !inline_mp3 {
             player.defer_output_gain();
         }
         player.set_volume_now(settings.volume_linear() as f64);
@@ -595,7 +594,7 @@ impl AudioEngine {
             commands.clone(),
             consumer,
         ));
-        shared.set_inline_output_gain(is_mp3_track);
+        shared.set_inline_output_gain(inline_mp3);
 
         let backend = EngineBackend::Pcm(shared.clone());
         let (stream, sample_format) =

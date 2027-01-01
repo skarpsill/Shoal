@@ -825,6 +825,15 @@ impl ShoalApp {
         if audio == self.audio {
             return;
         }
+        if audio.mp3_enhance.enabled != self.audio.mp3_enhance.enabled {
+            // Gain lives before the limiter only for enhanced MP3. Rebuild
+            // that path and invalidate any queued bypass transition.
+            if self.current_track().is_some_and(|t| t.is_mp3()) {
+                self.apply_audio_output(audio);
+                return;
+            }
+            self.cancel_prepared_next();
+        }
         self.audio = audio;
         let gain = self.current_leveling_gain();
         if let Some(engine) = &mut self.engine {

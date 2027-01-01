@@ -13,10 +13,12 @@
 </p>
 <p align="center"><strong>Русский</strong> · <a href="README.en.md">English</a></p>
 <p align="center">
-  <a href="https://github.com/skarpsill/Shoal/releases/tag/v0.6.0-beta.1"><strong>Скачать 0.6.0 Beta 1</strong></a> &nbsp; · &nbsp;
+  <a href="https://github.com/skarpsill/Shoal/releases/tag/v0.6.28"><strong>Скачать 0.6.28</strong></a> &nbsp; · &nbsp;
   <a href="https://github.com/skarpsill/Shoal/releases">Все релизы</a> &nbsp; · &nbsp;
   <a href="GUIDE.md">Техническое руководство</a>
 </p>
+
+> **Новое в 0.6.28** — импорт CUE и плейлистов, бесшовные переходы MP3 и отдельная очередь чтения Native DSD.
 
 > **Коротко:** Shoal — лёгкий локальный аудиоплеер на Rust с честным bit-perfect трактом, Native DSD/DoP, gapless-воспроизведением и полноценной DSP-студией. Без аккаунтов, подписок и телеметрии.
 
@@ -28,49 +30,28 @@ Shoal — настольный плеер для тех, кто хранит м�
 
 - **Честный bit-perfect.** Метка `bit-perfect` появляется только тогда, когда целочисленный источник идёт в целочисленный вывод без ресемплинга, DSP, громкости и выравнивания громкости, а путь вывода прямой. Целочисленные сэмплы проходят через тракт как left-justified `i32` без лишнего преобразования в `f32`.
 - **DSD без магии.** Native DSD через Linux ALSA `hw:` (`DSD_U32_BE`), DoP на прямом пути и честный fallback DSD → PCM с 512-таповым FIR-дециматором, если DAC или драйвер не поддерживает DSD-режим.
-- **Gapless без склеек.** Следующий совместимый трек открывается заранее и вклеивается в тот же поток с сохранением состояния ресемплера и DSP; для DoP сохраняется фаза маркеров. Несовместимые треки аккуратно переоткрываются.
+- **Бесшовное воспроизведение.** Совместимые треки используют один поток PCM. Для MP3 выключите экспериментальную обработку. При переходе между целыми DSD-файлами в DoP сохраняется фаза маркеров. Сегменты CUE воспроизводятся через PCM.
 - **DSP-студия, а не «улучшайзер».** 15-полосный графический и параметрический EQ, EBU R128, кроссфид, защита от клиппинга, пиковый метр, TPDF-дизер и опциональный ресемплер — всё в `f64` и всё можно выключить.
 - **Библиотека для больших коллекций.** Инкрементальное сканирование, фоновые обложки, виртуализированные списки, умные плейлисты, CUE и M3U/PLS/XSPF/WPL/ASX, аккуратная работа с сетевыми SMB/NAS-каталогами.
 - **Кроссплатформенность и локальность.** Один бинарник на Rust (egui/eframe) для Windows, Linux и macOS. Без Electron, аккаунтов, стриминговых сервисов и телеметрии.
 
 ## Архитектура
 
-Shoal разделяет интерфейс, подготовку данных и реальное время вывода. Тяжёлая работа — декодирование, DSD → PCM, ресемплинг и DSP — выполняется в фоновых worker-потоках. Real-time callback или выделенный render-поток только забирает уже подготовленные кадры из буфера.
+AudioEngine выбирает маршрут для каждого трека. Фоновые потоки готовят звук. При выводе колбэк или выделенный поток читает буфер и приводит данные к формату устройства.
 
 ```mermaid
-flowchart TB
-    UI["Библиотека и интерфейс<br/>egui / eframe"]
-    SCAN["Фоновый скан<br/>локальные и сетевые папки"]
-    ENG["AudioEngine<br/>устройство · путь · DSD · DSP"]
-    SRC["RawSource<br/>собственные декодеры + Symphonia"]
-    EXACT["exact i32 path<br/>bit-exact bypass"]
-    DSP["f64 DSP-цепочка<br/>EQ · R128 · crossfeed · limiter"]
-    FMT["ресемплер / TPDF dither"]
-    WORK["PCM · DoP · Native DSD<br/>фоновые worker-потоки"]
-    BUF["rtrb ring buffer<br/>read-ahead 50–500 МБ"]
-    CALL["Real-time callback /<br/>выделенный render-поток"]
-    OUT["ALSA hw · WASAPI shared/exclusive<br/>ASIO · CoreAudio shared/hog"]
-
-    SCAN --> UI
-    UI -->|"команды и настройки"| ENG
-    ENG --> SRC
-    SRC --> EXACT
-    SRC --> DSP
-    DSP --> FMT
-    EXACT --> WORK
-    FMT --> WORK
-    WORK --> BUF
-    BUF --> CALL
-    CALL --> OUT
+flowchart LR
+    PCM["PCM"] --> DEC["Декодирование"] --> PATH["Точный i32<br/>или f64 · SRC → DSP"] --> R["Буфер PCM"] --> OUT["Вывод PCM"]
+    DSD["DSD"] --> FIR["FIR → PCM"] --> PATH
+    DSD --> DOP["Байты DSD"] --> DR["Буфер DoP"] --> MARK["Маркеры DoP"] --> PORT["Прямой вывод"]
+    DSD --> N["Native DSD"] --> Q["Очередь блоков"] --> ALSA["Linux · ALSA hw"]
 ```
-
-<sub>Схема упрощённая. PCM, DoP и Native DSD используют разные обработчики, но общий принцип один: worker готовит данные заранее, callback не читает файлы и не блокируется на интерфейсе.</sub>
 
 ### Что внутри
 
 - **Декодеры.** Собственные реализации на Rust для WAV/RF64/BW64/BWF/Wave64, AIFF/AIFF-C, FLAC, ALAC, WavPack и DSD; Symphonia — для MP3, AAC и Ogg Vorbis. `RawSource` умеет отдавать как `f64`, так и точный left-justified `i32`.
-- **Два пути сигнала.** Целочисленный `exact i32` идёт в обход `f64`-обработки, когда DSP выключен. Если включены EQ, громкость, R128, кроссфид или ресемплер, сигнал переходит в `f64`-цепочку, а перед целочисленным выводом проходит квантование с TPDF-дизером.
-- **Буферы и потоки.** PCM/DoP-кольца на `rtrb` заполняются вперёд; объём read-ahead настраивается от 50 до 500 МБ — это запас на медленных HDD и SMB/NAS. DSD → PCM считается в отдельном producer-потоке.
+- **PCM.** Для передачи `i32` без изменений нужны точные целочисленные отсчёты, совместимый целочисленный выход, одинаковая частота дискретизации, усиление 0 дБ и отключённый DSP. В тракте `f64` ресемплинг (SRC) при необходимости выполняется до DSP. При преобразовании в целые числа разрядностью менее 32 бит на выходе можно включить TPDF-дизеринг.
+- **Буферизация.** Настройка 50–500 МиБ задаёт объём предварительного чтения PCM до DSP или размер кольцевого буфера DoP. Для готовых кадров PCM есть отдельный короткий кольцевой буфер. Преобразование DSD → PCM выполняется в отдельном потоке.
 - **Вывод.** `OutputStream` выбирает ALSA `hw:`, WASAPI shared/exclusive, опциональный ASIO или CoreAudio shared/hog. Ошибка прямого пути приводит к управляемому откату на shared/PCM с показом причины, а не к тишине или падению.
 - **Диагностика.** `shoal --audio-diag` показывает устройства, пути, форматы и кандидатов на DoP. `SHOAL_PCM_TRACE=1` включает счётчики underrun, ошибок устройства и времени рендера в stderr.
 
@@ -134,19 +115,19 @@ ASIO-драйверы не входят в поставку Shoal: это вне
 
 ## Скачать и установить
 
-**0.6.0 Beta 1** — предварительная версия для тестирования. Выберите пакет для своей системы.
+**0.6.28** — предварительная версия для тестирования. Выберите пакет для своей системы.
 
 | Система | Скачать | Что учесть |
 |---|---|---|
-| Windows x64 | [EXE](https://github.com/skarpsill/Shoal/releases/download/v0.6.0-beta.1/Shoal-0.6.0-beta.1-windows-x64-wasapi-unsigned.exe) | WASAPI Shared / Exclusive. Установщик без цифровой подписи. |
-| macOS 12+ | [DMG](https://github.com/skarpsill/Shoal/releases/download/v0.6.0-beta.1/Shoal-0.6.0-beta.1-universal-adhoc.dmg) | Apple Silicon и Intel. Подпись ad hoc, без нотариального заверения Apple. |
-| Arch Linux | [pkg.tar.zst](https://github.com/skarpsill/Shoal/releases/download/v0.6.0-beta.1/shoal-0.6.0beta1-1-x86_64.pkg.tar.zst) | Установите через `sudo pacman -U ./shoal-0.6.0beta1-1-x86_64.pkg.tar.zst` |
-| Debian / Ubuntu | [DEB](https://github.com/skarpsill/Shoal/releases/download/v0.6.0-beta.1/shoal_0.6.0~beta.1_amd64.deb) | glibc 2.43+ |
-| Fedora | [RPM](https://github.com/skarpsill/Shoal/releases/download/v0.6.0-beta.1/shoal-0.6.0~beta.1-1.x86_64.rpm) | glibc 2.43+ |
-| Linux | [AppImage](https://github.com/skarpsill/Shoal/releases/download/v0.6.0-beta.1/Shoal-0.6.0-beta.1-x86_64.AppImage) | glibc 2.43+. Разрешите запуск файла в его свойствах. |
-| Linux | [Flatpak](https://github.com/skarpsill/Shoal/releases/download/v0.6.0-beta.1/Shoal-0.6.0-beta.1-x86_64.flatpak) | Freedesktop 25.08. Звук через системный аудиосервер. |
+| Windows x64 | [EXE](https://github.com/skarpsill/Shoal/releases/download/v0.6.28/Shoal-0.6.28-windows-x64-wasapi-unsigned.exe) | WASAPI Shared / Exclusive. Установщик без цифровой подписи. |
+| macOS 12+ | [DMG](https://github.com/skarpsill/Shoal/releases/download/v0.6.28/Shoal-0.6.28-universal-adhoc.dmg) | Apple Silicon и Intel. Подпись ad hoc, без нотариального заверения Apple. |
+| Arch Linux | [pkg.tar.zst](https://github.com/skarpsill/Shoal/releases/download/v0.6.28/shoal-0.6.28-1-x86_64.pkg.tar.zst) | Установите через `sudo pacman -U ./shoal-0.6.28-1-x86_64.pkg.tar.zst` |
+| Debian / Ubuntu | [DEB](https://github.com/skarpsill/Shoal/releases/download/v0.6.28/shoal_0.6.28_amd64.deb) | glibc 2.43+ |
+| Fedora | [RPM](https://github.com/skarpsill/Shoal/releases/download/v0.6.28/shoal-0.6.28-1.x86_64.rpm) | glibc 2.43+ |
+| Linux | [AppImage](https://github.com/skarpsill/Shoal/releases/download/v0.6.28/Shoal-0.6.28-x86_64.AppImage) | glibc 2.43+. Разрешите запуск файла в его свойствах. |
+| Linux | [Flatpak](https://github.com/skarpsill/Shoal/releases/download/v0.6.28/Shoal-0.6.28-x86_64.flatpak) | Freedesktop 25.08. Звук через системный аудиосервер. |
 
-Все пакеты Linux рассчитаны на x86_64. [Контрольные суммы SHA-256](https://github.com/skarpsill/Shoal/releases/download/v0.6.0-beta.1/SHA256SUMS) доступны для всех семи пакетов.
+Все пакеты Linux рассчитаны на x86_64. [Контрольные суммы SHA-256](https://github.com/skarpsill/Shoal/releases/download/v0.6.28/SHA256SUMS) доступны для всех семи пакетов.
 
 Flatpak — удобный путь для Steam Deck и систем с Flatpak; он выводит звук через системный аудиосервер. Для прямого ALSA `hw:` и DoP используйте нативную сборку (Arch/DEB/RPM/AppImage).
 
@@ -163,7 +144,7 @@ cargo test --locked
 
 Скрипты упаковки автоматически нумеруют сборки: `0.6.1`, `0.6.2`, `0.6.3` и далее. Локальный счётчик хранится в `.package-build-number`; в CI используется номер запуска GitHub Actions. Для явного выбора версии задайте `SHOAL_PACKAGE_VERSION=0.6.10`. Базовая версия в `Cargo.toml` при этом не меняется.
 
-GitHub Actions собирает пакеты для Linux, Windows и macOS. При отправке тега вида `v0.6.27` серия должна совпадать с `Cargo.toml` (`0.6`); пакеты получают версию из тега, а после успешных проверок создаётся черновик GitHub Release с семью пакетами и файлом `SHA256SUMS`. Пока базовая версия в `Cargo.toml` содержит суффикс предвыпуска (`-beta`), релиз получает отметку предварительного выпуска. Публикация выполняется вручную после проверки пакетов.
+GitHub Actions собирает пакеты для Linux, Windows и macOS. При отправке тега вида `v0.6.28` серия должна совпадать с `Cargo.toml` (`0.6`); пакеты получают версию из тега, а после успешных проверок создаётся черновик GitHub Release с семью пакетами и файлом `SHA256SUMS`. Пока базовая версия в `Cargo.toml` содержит суффикс предвыпуска (`-beta`), релиз получает отметку предварительного выпуска. Публикация выполняется вручную после проверки пакетов.
 
 ## Статус беты и ограничения
 

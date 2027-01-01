@@ -461,6 +461,53 @@ fn attr_paths(base_dir: &Path, text: &str, tags: &[&str], attr: &str) -> Vec<Pla
     out
 }
 
+/// Preflight before expanding relative paths and cloning CUE metadata.
+/// The scanner also charges actual parsed entries to the nested budget.
+pub(crate) fn within_budget(ext: &str, text: &str, mut left: usize) -> bool {
+    if matches!(ext, "xspf" | "wpl" | "asx") {
+        for tag in text.split('<').skip(1) {
+            let name = tag
+                .split(|c: char| c.is_whitespace() || c == '/' || c == '>')
+                .next()
+                .unwrap_or("");
+            if ["track", "media", "ref", "entryref"]
+                .iter()
+                .any(|t| name.eq_ignore_ascii_case(t))
+            {
+                if left == 0 {
+                    return false;
+                }
+                left -= 1;
+            }
+        }
+        return true;
+    }
+    for line in text.lines() {
+        let line = line.trim();
+        let entry = match ext {
+            "cue" => {
+                if line.len() > 4096 {
+                    return false;
+                }
+                line.split_whitespace()
+                    .next()
+                    .is_some_and(|s| s.eq_ignore_ascii_case("TRACK"))
+            }
+            "pls" => line
+                .get(..4)
+                .is_some_and(|s| s.eq_ignore_ascii_case("File")),
+            _ => !line.is_empty() && !line.starts_with('#'),
+        };
+        if entry {
+            if left == 0 {
+                return false;
+            }
+            left -= 1;
+        }
+    }
+    true
+}
+
 pub(crate) fn parse_playlist(path: &Path, text: &str) -> Vec<PlaylistEntry> {
     let base_dir = path.parent().unwrap_or_else(|| Path::new("."));
     match ext_lower(path).as_deref() {
@@ -498,16 +545,14 @@ fn parse_cue_file_line(rest: &str) -> Option<String> {
 
 fn parse_cue_timestamp(value: &str) -> Option<f64> {
     let mut parts = value.trim().split(':');
-    let minutes = parts.next()?.parse::<f64>().ok()?;
-    let seconds = parts.next()?.parse::<f64>().ok()?;
-    let frames = parts
-        .next()
-        .and_then(|v| v.parse::<f64>().ok())
-        .unwrap_or(0.0);
-    if parts.next().is_some() || seconds >= 60.0 || frames >= 75.0 {
+    let minutes = parts.next()?.parse::<u32>().ok()?;
+    let seconds = parts.next()?.parse::<u8>().ok()?;
+    let frames = parts.next().unwrap_or("0").parse::<u8>().ok()?;
+    if parts.next().is_some() || seconds >= 60 || frames >= 75 {
         return None;
     }
-    Some(minutes * 60.0 + seconds + frames / 75.0)
+    let ticks = (u64::from(minutes) * 60 + u64::from(seconds)) * 75 + u64::from(frames);
+    Some(ticks as f64 / 75.)
 }
 
 struct CuePending {

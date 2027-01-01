@@ -145,6 +145,22 @@ fn flac_bitdepths_rates_channels_matrix() {
 }
 
 #[test]
+fn cue_split_flac_reassembles_exact_stereo_pcm() {
+    use crate::audio::formats::segment::SegmentRawSource;
+    let name = "pcm16_44100_stereo";
+    let expected = flac_raw_left_i32(&flac_fixture_raw(name), 16);
+    let path = flac_fixture_path(&format!("{name}.flac"));
+    let mut actual = Vec::new();
+    for (start, duration) in [(0., 1. / 75.), (1. / 75., 0.)] {
+        let source = FlacRawSource::open(&path).unwrap();
+        let mut part = SegmentRawSource::new(Box::new(source), start, duration).unwrap();
+        part.seek(0.);
+        assert!(part.read_exact_i32(&mut actual, 2000));
+    }
+    assert_eq!(actual, expected);
+}
+
+#[test]
 fn flac_seek_is_sample_exact_and_variable_blocks() {
     let name = "pcm16_44100_stereo";
     let path = flac_fixture_path(&format!("{name}.flac"));

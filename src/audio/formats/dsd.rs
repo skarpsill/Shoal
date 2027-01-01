@@ -670,7 +670,6 @@ pub(crate) struct DsdNativeSource {
     reader: DsdStreamReader,
     pub(crate) dsd_rate: u32,
     pub(crate) word_rate: u32,
-    pub(crate) duration: f64,
 }
 
 impl DsdNativeSource {
@@ -684,12 +683,10 @@ impl DsdNativeSource {
             return Err("Частота DSD не делится на 32 для native DSD".to_string());
         }
         let word_rate = dsd_rate / 32;
-        let duration = reader.duration();
         Ok(Self {
             reader,
             dsd_rate,
             word_rate,
-            duration,
         })
     }
 
@@ -708,9 +705,13 @@ impl DsdNativeSource {
         true
     }
 
+    #[cfg(test)]
     pub(crate) fn seek(&mut self, secs: f64) {
         let target = if secs.is_finite() { secs.max(0.0) } else { 0.0 };
         let word = (target * self.word_rate as f64).floor() as u64;
+        self.seek_word(word);
+    }
+    pub(crate) fn seek_word(&mut self, word: u64) {
         self.reader.seek_frame16(word.saturating_mul(2));
     }
 

@@ -173,4 +173,15 @@ pub(crate) trait RawSource: Send {
         Md5Status::NotVerified
     }
     fn seek(&mut self, secs: f64);
+    fn seek_to_frame(&mut self, frame: u64) {
+        // Legacy decoders floor seconds * rate. Correct a downward rounding
+        // at the conversion boundary without shifting half a sample.
+        let rate = self.sample_rate().max(1) as f64;
+        let secs = frame as f64 / rate;
+        self.seek(if secs * rate < frame as f64 {
+            secs.next_up()
+        } else {
+            secs
+        });
+    }
 }

@@ -24,7 +24,7 @@ use super::*;
 
 mod test_aiff;
 mod test_alac;
-mod test_dsd;
+pub(super) mod test_dsd;
 mod test_dsp;
 mod test_flac;
 mod test_mp3;

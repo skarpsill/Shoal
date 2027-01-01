@@ -474,7 +474,10 @@ impl RawSource for FlacRawSource {
 
     fn seek(&mut self, secs: f64) {
         let secs = if secs.is_finite() { secs.max(0.0) } else { 0.0 };
-        let mut target = (secs * self.info.sample_rate as f64).floor() as u64;
+        self.seek_to_frame((secs * self.info.sample_rate as f64).floor() as u64);
+    }
+
+    fn seek_to_frame(&mut self, mut target: u64) {
         if let Some(total) = self.info.total_samples {
             target = target.min(total);
         }

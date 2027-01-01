@@ -5,7 +5,7 @@ use super::{Md5Status, RawSource};
 pub(crate) struct SegmentRawSource {
     inner: Box<dyn RawSource>,
     sample_rate: u32,
-    start_secs: f64,
+    start_frame: u64,
     total_frames: u64,
     remaining_frames: u64,
 }
@@ -39,14 +39,19 @@ impl SegmentRawSource {
         if !duration.is_finite() || duration <= 0.0 {
             return Err("Некорректная длина сегмента CUE".into());
         }
-        let total_frames = (duration * sample_rate as f64).round().max(1.0) as u64;
-        if start > 0.0 {
-            inner.seek(start);
+        let start_frame = (start * sample_rate as f64).round() as u64;
+        let end_frame = ((start + duration) * sample_rate as f64).round() as u64;
+        let total_frames = end_frame.saturating_sub(start_frame);
+        if total_frames == 0 {
+            return Err("Пустой сегмент CUE".into());
+        }
+        if start_frame > 0 {
+            inner.seek_to_frame(start_frame);
         }
         Ok(Self {
             inner,
             sample_rate,
-            start_secs: start,
+            start_frame,
             total_frames,
             remaining_frames: total_frames,
         })
@@ -117,9 +122,9 @@ impl RawSource for SegmentRawSource {
         } else {
             0.0
         };
-        let offset = (rel * self.sample_rate as f64).floor() as u64;
+        let offset = ((rel * self.sample_rate as f64).round() as u64).min(self.total_frames);
         self.remaining_frames = self.total_frames.saturating_sub(offset);
-        self.inner.seek(self.start_secs + rel);
+        self.inner.seek_to_frame(self.start_frame + offset);
     }
 }
 
@@ -165,6 +170,36 @@ mod tests {
         fn seek(&mut self, secs: f64) {
             let frame = (secs * self.sr as f64).floor() as u64;
             self.pos = frame.min(self.frames);
+        }
+    }
+
+    #[test]
+    fn cue_boundaries_match_continuous_samples_after_seek() {
+        for sr in [44100, 48000, 88200, 96000, 192000] {
+            let mut out = Vec::new();
+            for pair in [0, 23, 46, 55, 75].windows(2) {
+                let inner = Box::new(RampSource {
+                    sr,
+                    frames: sr as u64,
+                    pos: 0,
+                });
+                let mut seg = SegmentRawSource::new(
+                    inner,
+                    pair[0] as f64 / 75.,
+                    (pair[1] - pair[0]) as f64 / 75.,
+                )
+                .unwrap();
+                let mut first = vec![];
+                assert!(seg.read_exact_i32(&mut first, 1));
+                seg.seek(0.);
+                let start = out.len();
+                assert!(seg.read_exact_i32(&mut out, sr as usize));
+                assert_eq!(first[0], out[start]);
+            }
+            assert_eq!(out.len(), 2 * sr as usize);
+            for (frame, pair) in out.chunks_exact(2).enumerate() {
+                assert_eq!(pair, [100 * frame as i32; 2]);
+            }
         }
     }
 

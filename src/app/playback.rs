@@ -35,12 +35,15 @@ fn gapless_track_compatible(
 ) -> bool {
     // The experimental MP3 enhancer is per-track (bitrate/cutoff/state) and
     // must never leak across a gapless boundary in either direction.
-    if current.is_mp3() || next.is_mp3() {
+    if settings.mp3_enhance.enabled && (current.is_mp3() || next.is_mp3()) {
         return false;
     }
     let current_source_rate = info.source_rate.max(1);
     if info.dop_active {
-        next.is_dsd() && matches!(next.channels, 0 | 2) && next.sample_rate == current_source_rate
+        !next.is_segment()
+            && next.is_dsd()
+            && matches!(next.channels, 0 | 2)
+            && next.sample_rate == current_source_rate
     } else {
         decoded_source_rate(next, settings) == current_source_rate
     }
@@ -203,7 +206,7 @@ impl ShoalApp {
             || self.engine.as_ref().is_some_and(|e| {
                 matches!(
                     e.info().path,
-                    OutputPath::WasapiExclusive | OutputPath::CoreAudioHog
+                    OutputPath::WasapiExclusive | OutputPath::CoreAudioHog | OutputPath::AlsaHw
                 )
             })
         {
@@ -1179,6 +1182,21 @@ mod tests {
     }
 
     #[test]
+    fn dop_rejects_cue_segments() {
+        let mut next = compat_track("DSD64", 2822400, 2);
+        next.playlist_path = Some("album.cue".into());
+        next.start_secs = 30.;
+        let current = compat_track("DSD64", 2822400, 2);
+        assert!(next.is_segment());
+        assert!(!gapless_track_compatible(
+            &compat_info(true, 2822400),
+            &current,
+            &next,
+            &AudioSettings::default()
+        ));
+    }
+
+    #[test]
     fn gapless_compatibility_classifies_mixed_folder_transitions() {
         let settings = AudioSettings::default();
         let flac = compat_track("FLAC", 48_000, 2);
@@ -1249,9 +1267,14 @@ mod tests {
             &compat_track("FLAC", 176_400, 2),
             &settings
         ));
-        // MP3 transitions reopen the engine so the per-track enhancer is
-        // created/removed with the right bitrate, cutoff and clean state.
+        // Only the enabled enhancer requires per-track setup.
         let mp3 = compat_track("MP3", 48_000, 2);
+        let mut settings = settings;
+        settings.mp3_enhance.enabled = false;
+        assert!(gapless_track_compatible(&pcm48, &mp3, &flac, &settings));
+        assert!(gapless_track_compatible(&pcm48, &flac, &mp3, &settings));
+        assert!(gapless_track_compatible(&pcm48, &mp3, &mp3, &settings));
+        settings.mp3_enhance.enabled = true;
         assert!(!gapless_track_compatible(&pcm48, &mp3, &flac, &settings));
         assert!(!gapless_track_compatible(&pcm48, &flac, &mp3, &settings));
         assert!(!gapless_track_compatible(&pcm48, &mp3, &mp3, &settings));
