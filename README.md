@@ -3,7 +3,7 @@
 </p>
 <h1 align="center">Shoal</h1>
 <p align="center">
-  <strong>Hi-Fi плеер для вашей локальной музыкальной коллекции</strong><br>
+  <strong>A hi-fi player for your local music collection</strong><br>
   Windows &nbsp; · &nbsp; Linux &nbsp; · &nbsp; macOS
 </p>
 <p align="center">
@@ -11,150 +11,154 @@
   <img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-blue">
   <img alt="Local-first" src="https://img.shields.io/badge/local--first-no%20telemetry-success">
 </p>
-<p align="center"><strong>Русский</strong> · <a href="README.en.md">English</a></p>
+<p align="center"><strong>English</strong> · <a href="README.ru.md">Русский</a></p>
 <p align="center">
-  <a href="https://github.com/skarpsill/Shoal/releases/tag/v0.6.28"><strong>Скачать 0.6.28</strong></a> &nbsp; · &nbsp;
-  <a href="https://github.com/skarpsill/Shoal/releases">Все релизы</a> &nbsp; · &nbsp;
-  <a href="GUIDE.md">Техническое руководство</a>
+  <a href="https://github.com/skarpsill/Shoal/releases/tag/v0.6.28"><strong>Download 0.6.28</strong></a> &nbsp; · &nbsp;
+  <a href="https://github.com/skarpsill/Shoal/releases">All releases</a> &nbsp; · &nbsp;
+  <a href="GUIDE.md">Technical guide (RU)</a>
 </p>
 
-> **Новое в 0.6.28** — импорт CUE и плейлистов, бесшовные переходы MP3 и отдельная очередь чтения Native DSD.
+> **New in 0.6.28** — CUE and playlist import, gapless MP3 transitions and a dedicated Native DSD read queue.
 
-> **Коротко:** Shoal — лёгкий локальный аудиоплеер на Rust с честным bit-perfect трактом, Native DSD/DoP, gapless-воспроизведением и полноценной DSP-студией. Без аккаунтов, подписок и телеметрии.
+> **In short:** Shoal is a lightweight local audio player written in Rust, with an honest bit-perfect path, Native DSD/DoP, gapless playback, and a full DSP studio. No accounts, subscriptions, or telemetry.
 
-Shoal — настольный плеер для тех, кто хранит музыку файлами и хочет понимать, что происходит с сигналом. Перетащите папку с музыкой в окно и включите первый трек: плеер пройдёт по файлам в порядке имён и сам перейдёт к следующей папке — это удобно для концертных записей и сборников даже без тегов.
+Shoal is a desktop player for people who keep their music as files and want to know what is happening to the signal. Drop a music folder into the window and play the first track: Shoal plays files in filename order and moves on to the next folder automatically, which works well for live recordings and compilations even without tags.
 
-При этом Shoal не прячет обработку звука за красивыми графиками. В интерфейсе видно, какой путь вывода выбран, в каком формате идёт поток, активен ли DSP, используется ли DoP или Native DSD и почему плеер откатился в PCM, если прямой путь недоступен.
+At the same time, Shoal does not hide processing behind pretty meters. The UI shows the selected output path, the stream format, whether DSP is active, whether DoP or Native DSD is in use, and why the player fell back to PCM when a direct path was unavailable.
 
-## Преимущества
+## Why Shoal
 
-- **Честный bit-perfect.** Метка `bit-perfect` появляется только тогда, когда целочисленный источник идёт в целочисленный вывод без ресемплинга, DSP, громкости и выравнивания громкости, а путь вывода прямой. Целочисленные сэмплы проходят через тракт как left-justified `i32` без лишнего преобразования в `f32`.
-- **DSD без магии.** Native DSD через Linux ALSA `hw:` (`DSD_U32_BE`), DoP на прямом пути и честный fallback DSD → PCM с 512-таповым FIR-дециматором, если DAC или драйвер не поддерживает DSD-режим.
-- **Бесшовное воспроизведение.** Совместимые треки используют один поток PCM. Для MP3 выключите экспериментальную обработку. При переходе между целыми DSD-файлами в DoP сохраняется фаза маркеров. Сегменты CUE воспроизводятся через PCM.
-- **DSP-студия, а не «улучшайзер».** 15-полосный графический и параметрический EQ, EBU R128, кроссфид, защита от клиппинга, пиковый метр, TPDF-дизер и опциональный ресемплер — всё в `f64` и всё можно выключить.
-- **Библиотека для больших коллекций.** Инкрементальное сканирование, фоновые обложки, виртуализированные списки, умные плейлисты, CUE и M3U/PLS/XSPF/WPL/ASX, аккуратная работа с сетевыми SMB/NAS-каталогами.
-- **Кроссплатформенность и локальность.** Один бинарник на Rust (egui/eframe) для Windows, Linux и macOS. Без Electron, аккаунтов, стриминговых сервисов и телеметрии.
+- **Honest bit-perfect.** The `bit-perfect` flag is set only when an integer source reaches an integer output with no resampling, DSP, volume, or loudness leveling, and the output path is direct. Integer samples travel through the chain as left-justified `i32` without an unnecessary `f32` conversion.
+- **DSD without magic.** Native DSD via Linux ALSA `hw:` (`DSD_U32_BE`), DoP on a direct path, and an honest DSD → PCM fallback using a 512-tap FIR decimator when the DAC or driver does not support DSD mode.
+- **Gapless playback.** Compatible tracks share one PCM stream. For MP3, turn off the experimental enhancer. DoP keeps its marker phase between compatible whole DSD files. CUE segments play through PCM.
+- **A DSP studio, not an “enhancer.”** 15-band graphic and parametric EQ, EBU R128 loudness leveling, crossfeed, clip protection, peak meter, TPDF dither, and an optional resampler — all in `f64`, and all switchable.
+- **A library for large collections.** Incremental scanning, background cover loading, virtualized lists, smart playlists, CUE and M3U/PLS/XSPF/WPL/ASX support, and careful handling of SMB/NAS folders.
+- **Cross-platform and local.** One Rust binary (egui/eframe) for Windows, Linux, and macOS. No Electron, accounts, streaming services, or telemetry.
 
-## Архитектура
+## Architecture
 
-AudioEngine выбирает маршрут для каждого трека. Фоновые потоки готовят звук. При выводе колбэк или выделенный поток читает буфер и приводит данные к формату устройства.
+AudioEngine selects a route for each track. Background threads prepare the audio. The output callback or render thread reads the buffer and formats the samples for the device.
 
 ```mermaid
 flowchart LR
-    PCM["PCM"] --> DEC["Декодирование"] --> PATH["Точный i32<br/>или f64 · SRC → DSP"] --> R["Буфер PCM"] --> OUT["Вывод PCM"]
+    PCM["PCM"] --> DEC["Decode"] --> PATH["Exact i32<br/>or f64 · SRC → DSP"] --> R["PCM ring"] --> OUT["PCM output"]
     DSD["DSD"] --> FIR["FIR → PCM"] --> PATH
-    DSD --> DOP["Байты DSD"] --> DR["Буфер DoP"] --> MARK["Маркеры DoP"] --> PORT["Прямой вывод"]
-    DSD --> N["Native DSD"] --> Q["Очередь блоков"] --> ALSA["Linux · ALSA hw"]
+    DSD --> DOP["DSD bytes"] --> DR["DoP ring"] --> MARK["Add DoP markers"] --> PORT["Direct output"]
+    DSD --> N["Native DSD"] --> Q["Block queue"] --> ALSA["Linux · ALSA hw"]
 ```
 
-### Что внутри
+### Under the hood
 
-- **Декодеры.** Собственные реализации на Rust для WAV/RF64/BW64/BWF/Wave64, AIFF/AIFF-C, FLAC, ALAC, WavPack и DSD; Symphonia — для MP3, AAC и Ogg Vorbis. `RawSource` умеет отдавать как `f64`, так и точный left-justified `i32`.
-- **PCM.** Для передачи `i32` без изменений нужны точные целочисленные отсчёты, совместимый целочисленный выход, одинаковая частота дискретизации, усиление 0 дБ и отключённый DSP. В тракте `f64` ресемплинг (SRC) при необходимости выполняется до DSP. При преобразовании в целые числа разрядностью менее 32 бит на выходе можно включить TPDF-дизеринг.
-- **Буферизация.** Настройка 50–500 МиБ задаёт объём предварительного чтения PCM до DSP или размер кольцевого буфера DoP. Для готовых кадров PCM есть отдельный короткий кольцевой буфер. Преобразование DSD → PCM выполняется в отдельном потоке.
-- **Вывод.** `OutputStream` выбирает ALSA `hw:`, WASAPI shared/exclusive, опциональный ASIO или CoreAudio shared/hog. Ошибка прямого пути приводит к управляемому откату на shared/PCM с показом причины, а не к тишине или падению.
-- **Диагностика.** `shoal --audio-diag` показывает устройства, пути, форматы и кандидатов на DoP. `SHOAL_PCM_TRACE=1` включает счётчики underrun, ошибок устройства и времени рендера в stderr.
+- **Decoders.** In-tree Rust implementations for WAV/RF64/BW64/BWF/Wave64, AIFF/AIFF-C, FLAC, ALAC, WavPack, and DSD; Symphonia handles MP3, AAC, and Ogg Vorbis. `RawSource` can return either `f64` or exact left-justified `i32`.
+- **PCM.** Exact `i32` bypass requires an exact integer source, compatible integer output, matching sample rates, unity gain, and no active DSP. The `f64` path resamples (SRC) as needed before DSP. At output, conversion to integers below 32 bits can use TPDF dither.
+- **Buffering.** The 50–500 MiB setting controls PCM read-ahead before DSP or the DoP payload ring. Processed PCM uses a separate short ring. DSD → PCM conversion runs on a dedicated thread.
+- **Output.** `OutputStream` selects ALSA `hw:`, WASAPI shared/exclusive, optional ASIO, or CoreAudio shared/hog. A direct-path failure falls back to shared/PCM with the reason shown in the UI instead of silence or a crash.
+- **Diagnostics.** `shoal --audio-diag` reports devices, paths, formats, and DoP candidates. `SHOAL_PCM_TRACE=1` enables underrun, device-error, and render-time counters on stderr.
 
-## Форматы и DSD
+## Formats and DSD
 
-| Категория | Поддержка |
+| Category | Support |
 |---|---|
-| **Без потерь** | FLAC (4–32 бит, включая 352,8/384/768 кГц), WAV / RF64 / BW64 / BWF / Wave64, AIFF / AIFF-C, ALAC в M4A/MP4/CAF, WavPack PCM и hybrid lossless с файлом `.wvc` |
-| **С потерями** | MP3, AAC, Ogg Vorbis |
-| **DSD** | DSF, DFF без сжатия DST, WavPack DSD64–DSD512 |
-| **Плейлисты и разметка** | CUE, M3U/M3U8, PLS, XSPF, WPL, ASX |
+| **Lossless** | FLAC (4–32-bit, including 352.8/384/768 kHz), WAV / RF64 / BW64 / BWF / Wave64, AIFF / AIFF-C, ALAC in M4A/MP4/CAF, WavPack PCM and hybrid lossless with a `.wvc` correction file |
+| **Lossy** | MP3, AAC, Ogg Vorbis |
+| **DSD** | DSF, DFF without DST compression, WavPack DSD64–DSD512 |
+| **Playlists and cuesheets** | CUE, M3U/M3U8, PLS, XSPF, WPL, ASX |
 
-При сканировании папок CUE-файл разворачивается в отдельные треки с метаданными и обложкой из CUE; M3U, PLS, XSPF, WPL и ASX добавляют ссылки на аудиофайлы как отдельные треки библиотеки. Если в папке найден плейлист, в просмотре показываются развёрнутые треки, а не исходный аудиофайл.
+During folder scans, a CUE sheet expands into individual tracks with CUE metadata and art; M3U, PLS, XSPF, WPL, and ASX add referenced audio files as individual library tracks. When a folder contains a playlist, the folder view shows the expanded tracks instead of the underlying audio file.
 
-Многоканальные 5.1/7.1 сводятся в стерео по ITU-R BS.775 (LFE игнорируется).
+Multichannel 5.1/7.1 sources are folded to stereo using ITU-R BS.775 (LFE is ignored).
 
-### DSD: Native, DoP и PCM
+### DSD: Native, DoP, and PCM
 
-- **Native DSD** — Linux/ALSA `hw:` с `DSD_U32_BE`, если ядро и DAC действительно отдают этот формат.
-- **DoP** — DSD over PCM: 24-битные PCM-кадры с маркерами `0x05`/`0xFA` на частоте DSD/16. Доступен только на прямом пути: ALSA `hw:`, WASAPI exclusive, CoreAudio hog или ASIO в сборке с поддержкой ASIO. В этом режиме громкость и эквалайзер обходятся — регулируйте громкость на ЦАП.
-- **DSD → PCM** — если ни Native, ни DoP недоступны, Shoal декодирует DSD в PCM 512-таповым `f64` FIR-фильтром с окном Кайзера (β = 12) и выбором децимации 16×/8×. Причина отката показывается в интерфейсе.
+- **Native DSD** — Linux/ALSA `hw:` with `DSD_U32_BE`, when the kernel and DAC actually expose that format.
+- **DoP** — DSD over PCM: 24-bit PCM frames carrying `0x05`/`0xFA` markers at DSD rate / 16. Available only on a direct path: ALSA `hw:`, WASAPI exclusive, CoreAudio hog, or ASIO in an ASIO-enabled build. In this mode software volume and EQ are bypassed — use the DAC’s volume control.
+- **DSD → PCM** — if neither Native nor DoP is available, Shoal decodes DSD to PCM with a 512-tap `f64` Kaiser-windowed FIR decimator (β = 12) and selectable 16×/8× decimation. The reason for the fallback is shown in the UI.
 
-MQA-файлы проигрываются как обычный FLAC и помечаются как MQA без unfold. DFF со сжатием DST не поддерживается.
+MQA files are played as ordinary FLAC and labeled as MQA without unfolding. DFF with DST compression is not supported.
 
-## DSP-студия
+## DSP studio
 
-DSP полностью опционален и работает в `f64`:
+DSP is entirely optional and runs in `f64`:
 
-- **Эквалайзер:** 15-полосный графический ISO 2/3-октавный EQ и параметрический PEQ на общем движке биквадов; preamp и auto-headroom.
-- **Громкость:** EBU R128-анализ и выравнивание по трекам или альбомам, Volume Protection, Clip Protection, L/R-пиковый метр, индикатор клиппинга, 20-мс ramp усиления.
-- **Наушники и каналы:** кроссфид, баланс, моно, инверсия полярности, loudness-компенсация.
-- **Ресемплинг:** опциональный полифазный windowed-sinc ресемплер (Kaiser β = 12, 512 фаз, 384/512 тапов, интерполяция фаз).
-- **Дизеринг:** TPDF только при понижении разрядности — и только в целочисленном выводе.
+- **Equalizer:** 15-band ISO 2/3-octave graphic EQ and parametric PEQ sharing one biquad engine; preamp and auto-headroom.
+- **Loudness:** EBU R128 analysis and track/album leveling, Volume Protection, Clip Protection, L/R peak meter, clip indicator, and a 20 ms gain ramp.
+- **Headphones and channels:** crossfeed, balance, mono, polarity inversion, loudness compensation.
+- **Resampling:** optional polyphase windowed-sinc resampler (Kaiser β = 12, 512 phases, 384/512 taps, phase interpolation).
+- **Dither:** TPDF only when reducing bit depth — and only on integer output.
 
-### Экспериментальные MP3
+### Experimental MP3
 
-Вкладка **«Звук → Экспериментальные MP3»** включает быструю real-time обработку только для `.mp3`. FLAC, WAV, AIFF, ALAC и DSD не затрагиваются. Это **не восстановление потерянных данных**: обработка меняет звучание и снимает `bit-perfect`. При выключенном тумблере или нулевой «Силе» возвращается точный bypass.
+The **“Audio → Experimental MP3”** tab enables fast real-time processing for `.mp3` files only. FLAC, WAV, AIFF, ALAC, and DSD are untouched. This is **not restoration of lost data**: processing changes the sound and clears the `bit-perfect` flag. Turning the switch off or setting Strength to zero restores exact bypass.
 
-- **Пресеты:** «Выкл», «Мягко», «Средне».
-- **Параметры:** «Сила» (dry/wet), «Мягкость» (De-Harsh выше ~5 кГц), «Воздух» (гармонический Air выше среза кодека, 2× oversampling), «Характер» (насыщение эксайтера), «Потолок» (look-ahead лимитер от −3 до −0,1 дБ).
-- **Срез:** автоматическая оценка по битрейту (64 → 11 кГц, 128 → 16 кГц, 320 → 20 кГц) или ручной выбор 8–20 кГц. В авто-режиме MP3 выше 160 кбит/с остаются нетронутыми, пока не включён ручной срез.
-- Настройки сохраняются в `settings.json`, выбранная вкладка — в `session.json`.
+- **Presets:** Off, Soft, and Medium.
+- **Controls:** Strength (dry/wet), Softness (De-Harsh above ~5 kHz), Air (harmonic content above the codec cutoff, 2× oversampling), Character (exciter drive), Ceiling (look-ahead limiter from −3 to −0.1 dB).
+- **Cutoff:** automatic bitrate estimate (64 → 11 kHz, 128 → 16 kHz, 320 → 20 kHz) or manual 8–20 kHz. In automatic mode, MP3 files above 160 kbps stay bypassed until manual cutoff is enabled.
+- Settings are stored in `settings.json`; the selected tab is stored in `session.json`.
 
-## Библиотека и интерфейс
+## Library and interface
 
-- **Навигация:** альбомы, исполнители, папки, избранное, обычные и умные плейлисты; очередь и позиция восстанавливаются при следующем запуске (на паузе).
-- **Папки без тегов:** воспроизведение по именам файлов и автоматический переход к следующей папке; порядок не зависит от тегов, поэтому кириллица, CJK и другие алфавиты не ломают очередь.
-- **Большие коллекции:** инкрементальный скан, параллельная обработка локальных дисков, щадящий режим для SMB/NAS/FUSE, фоновые обложки, виртуализированные списки и LRU-кэш обложек.
-- **Интерфейс:** нативный Rust/egui без Electron; семь языков интерфейса; настройки и библиотека хранятся в `<Документы>/Shoal` (атомарная запись с `.bak`).
-- **Локальность:** нет аккаунта, подписки, телеметрии и встроенных стриминговых сервисов. Сетевые папки читаются как смонтированные SMB/NFS/WebDAV-пути.
+- **Navigation:** albums, artists, folders, favorites, regular and smart playlists; the queue and position are restored on the next launch (paused).
+- **Untagged folders:** filename-order playback and automatic advance to the next folder; queue order does not depend on tags, so Cyrillic, CJK, and other scripts do not break playback.
+- **Large collections:** incremental scans, parallel local-disk processing, conservative SMB/NAS/FUSE scanning, background cover loading, virtualized lists, and an LRU cover cache.
+- **Interface:** native Rust/egui with no Electron; seven UI languages; settings and library live in `<Documents>/Shoal` (atomic writes with `.bak`).
+- **Local-first:** no account, subscription, telemetry, or built-in streaming services. Network folders are accessed as mounted SMB/NFS/WebDAV paths.
 
-## Платформы и вывод звука
+## Platforms and output paths
 
-| Платформа | Прямые пути | Что важно знать |
+| Platform | Direct paths | What to know |
 |---|---|---|
-| **Linux** | ALSA `hw:`, Native DSD `DSD_U32_BE`, DoP | PipeWire/PulseAudio/ALSA-плагины считаются путями через микшер, а не «прямым железом». |
-| **Windows** | WASAPI shared/exclusive; ASIO — в сборке с `--features asio` | При занятом exclusive или неподдерживаемом формате — откат на shared с причиной. Готовый Windows-пакет собран с WASAPI; ASIO требует Steinberg ASIO SDK и внешнего драйвера. |
-| **macOS** | CoreAudio shared/hog; DoP на hog-пути | CoreAudio hog/integer-путь есть в исходниках; проверка на реальном macOS-оборудовании продолжается. Native DSD на macOS не заявляется. |
+| **Linux** | ALSA `hw:`, Native DSD `DSD_U32_BE`, DoP | PipeWire/PulseAudio/ALSA plugins are treated as mixer paths, not as “direct hardware.” |
+| **Windows** | WASAPI shared/exclusive; ASIO in a `--features asio` build | A busy exclusive endpoint or unsupported format falls back to shared with a reason. The prebuilt Windows package is WASAPI-based; ASIO requires the Steinberg ASIO SDK and an external driver. |
+| **macOS** | CoreAudio shared/hog; DoP on the hog path | The CoreAudio hog/integer path is in the source tree; real-hardware macOS validation is still ongoing. Native DSD is not claimed on macOS. |
 
-ASIO-драйверы не входят в поставку Shoal: это внешние системные компоненты (вендорский драйвер или ASIO4ALL). В сборке с ASIO Shoal умеет показывать установленные драйверы и предлагает установить ASIO4ALL через WinGet или официальный установщик с проверкой подписи.
+ASIO drivers are not shipped with Shoal: they are external system components (a vendor driver or ASIO4ALL). In an ASIO-enabled build, Shoal lists installed drivers and can offer to install ASIO4ALL via WinGet or the official installer with signature verification.
 
-## Скачать и установить
+## Download and install
 
-**0.6.28** — предварительная версия для тестирования. Выберите пакет для своей системы.
+**0.6.28** is a pre-release for testing. Choose a package for your system.
 
-| Система | Скачать | Что учесть |
+| System | Download | Requirements and notes |
 |---|---|---|
-| Windows x64 | [EXE](https://github.com/skarpsill/Shoal/releases/download/v0.6.28/Shoal-0.6.28-windows-x64-wasapi-unsigned.exe) | WASAPI Shared / Exclusive. Установщик без цифровой подписи. |
-| macOS 12+ | [DMG](https://github.com/skarpsill/Shoal/releases/download/v0.6.28/Shoal-0.6.28-universal-adhoc.dmg) | Apple Silicon и Intel. Подпись ad hoc, без нотариального заверения Apple. |
-| Arch Linux | [pkg.tar.zst](https://github.com/skarpsill/Shoal/releases/download/v0.6.28/shoal-0.6.28-1-x86_64.pkg.tar.zst) | Установите через `sudo pacman -U ./shoal-0.6.28-1-x86_64.pkg.tar.zst` |
+| Windows x64 | [EXE](https://github.com/skarpsill/Shoal/releases/download/v0.6.28/Shoal-0.6.28-windows-x64-wasapi-unsigned.exe) | WASAPI Shared / Exclusive. Unsigned installer. |
+| macOS 12+ | [DMG](https://github.com/skarpsill/Shoal/releases/download/v0.6.28/Shoal-0.6.28-universal-adhoc.dmg) | Apple Silicon and Intel. Ad hoc signed, without Apple notarization. |
+| Arch Linux | [pkg.tar.zst](https://github.com/skarpsill/Shoal/releases/download/v0.6.28/shoal-0.6.28-1-x86_64.pkg.tar.zst) | Install with `sudo pacman -U ./shoal-0.6.28-1-x86_64.pkg.tar.zst` |
 | Debian / Ubuntu | [DEB](https://github.com/skarpsill/Shoal/releases/download/v0.6.28/shoal_0.6.28_amd64.deb) | glibc 2.43+ |
 | Fedora | [RPM](https://github.com/skarpsill/Shoal/releases/download/v0.6.28/shoal-0.6.28-1.x86_64.rpm) | glibc 2.43+ |
-| Linux | [AppImage](https://github.com/skarpsill/Shoal/releases/download/v0.6.28/Shoal-0.6.28-x86_64.AppImage) | glibc 2.43+. Разрешите запуск файла в его свойствах. |
-| Linux | [Flatpak](https://github.com/skarpsill/Shoal/releases/download/v0.6.28/Shoal-0.6.28-x86_64.flatpak) | Freedesktop 25.08. Звук через системный аудиосервер. |
+| Linux | [AppImage](https://github.com/skarpsill/Shoal/releases/download/v0.6.28/Shoal-0.6.28-x86_64.AppImage) | glibc 2.43+. Make the file executable before running it. |
+| Linux | [Flatpak](https://github.com/skarpsill/Shoal/releases/download/v0.6.28/Shoal-0.6.28-x86_64.flatpak) | Freedesktop 25.08. Uses the system audio server. |
 
-Все пакеты Linux рассчитаны на x86_64. [Контрольные суммы SHA-256](https://github.com/skarpsill/Shoal/releases/download/v0.6.28/SHA256SUMS) доступны для всех семи пакетов.
+All Linux packages target x86_64. [SHA-256 checksums](https://github.com/skarpsill/Shoal/releases/download/v0.6.28/SHA256SUMS) are available for all seven packages.
 
-Flatpak — удобный путь для Steam Deck и систем с Flatpak; он выводит звук через системный аудиосервер. Для прямого ALSA `hw:` и DoP используйте нативную сборку (Arch/DEB/RPM/AppImage).
+Flatpak is the convenient path for Steam Deck and Flatpak-based systems; it outputs through the system audio server. For direct ALSA `hw:` and DoP, use a native package (Arch/DEB/RPM/AppImage).
 
-## Сборка из исходников
+## Build from source
 
-Установите Rust и [зависимости для вашей системы](GUIDE.md#сборка), затем выполните команды из корня проекта.
+Install Rust and the dependencies for your platform, then run the commands below from the project root.
+
+- **Linux (Debian/Ubuntu)** — `sudo apt install build-essential pkg-config libasound2-dev libx11-dev libxkbcommon-dev libwayland-dev libgl1-mesa-dev`
+- **Windows** — use the Rust x64 MSVC toolchain and Visual Studio Build Tools with C++ and the Windows SDK.
+- **macOS** — install the Xcode Command Line Tools with `xcode-select --install`.
 
 ```sh
 cargo build --release --locked
 cargo test --locked
 ```
 
-Для разовой локальной проверки в Bash запустите `./scripts/check-local.sh`. Скрипт проверяет форматирование, запускает тесты и удаляет собственные файлы сборки при выходе. Обычные команды Cargo сохраняют кэш для повторных запусков.
+For a one-off local check in Bash, run `./scripts/check-local.sh`. It checks formatting, runs tests and removes its own build files on exit. Standard Cargo commands retain the cache for repeated runs.
 
-Скрипты упаковки автоматически нумеруют сборки: `0.6.1`, `0.6.2`, `0.6.3` и далее. Локальный счётчик хранится в `.package-build-number`; в CI используется номер запуска GitHub Actions. Для явного выбора версии задайте `SHOAL_PACKAGE_VERSION=0.6.10`. Базовая версия в `Cargo.toml` при этом не меняется.
+Packaging scripts number builds automatically: `0.6.1`, `0.6.2`, `0.6.3` and so on. The local counter is stored in `.package-build-number`; CI uses the GitHub Actions run number. Set `SHOAL_PACKAGE_VERSION=0.6.10` to choose a version explicitly. The base version in `Cargo.toml` is not changed.
 
-GitHub Actions собирает пакеты для Linux, Windows и macOS. При отправке тега вида `v0.6.28` серия должна совпадать с `Cargo.toml` (`0.6`); пакеты получают версию из тега, а после успешных проверок создаётся черновик GitHub Release с семью пакетами и файлом `SHA256SUMS`. Пока базовая версия в `Cargo.toml` содержит суффикс предвыпуска (`-beta`), релиз получает отметку предварительного выпуска. Публикация выполняется вручную после проверки пакетов.
+GitHub Actions builds packages for Linux, Windows and macOS. When a tag such as `v0.6.28` is pushed, its series must match `Cargo.toml` (`0.6`); packages take the version from the tag, and after successful checks a GitHub Release draft with seven packages and `SHA256SUMS` is created. While the base version in `Cargo.toml` has a prerelease suffix (`-beta`), the release is marked as a prerelease. Publish the draft manually after testing the packages.
 
-## Статус беты и ограничения
+## Beta status and limitations
 
-- Shoal находится в стадии беты. Автоматические тесты декодеров, DSP и качества сигнала есть в репозитории; проверка на реальном оборудовании продолжается.
-- Windows-пакеты без цифровой подписи; macOS-пакеты подписаны ad hoc и пока не заверены Apple. SmartScreen и Gatekeeper могут предупреждать.
-- Готовый Windows-пакет — WASAPI. ASIO — опциональная сборка из исходников с `--features asio`, Steinberg ASIO SDK и установленным внешним ASIO-драйвером.
-- Native DSD поддерживается на Linux/ALSA. На Windows и macOS DSD идёт через DoP на прямом пути либо через FIR-декодирование в PCM.
-- DFF со сжатием DST не поддерживается; MQA не разворачивается.
-- Вкладка «Комната» — задел под будущую коррекцию помещения, а не готовая функция.
+- Shoal is in beta. Automated decoder, DSP, and signal-quality tests are in the repository; real-hardware validation is still ongoing.
+- Windows packages are unsigned; macOS packages are ad hoc signed and not yet notarized by Apple. SmartScreen and Gatekeeper may warn.
+- The prebuilt Windows package is WASAPI. ASIO is an optional source build with `--features asio`, the Steinberg ASIO SDK, and an installed external ASIO driver.
+- Native DSD is supported on Linux/ALSA. On Windows and macOS, DSD uses DoP on a direct path or FIR decoding to PCM.
+- DFF with DST compression is not supported; MQA is not unfolded.
+- The Room tab is a stub for future room correction, not a finished feature.
 
-## Лицензия
+## License
 
-Shoal распространяется под лицензией [MIT](LICENSE). Сторонние компоненты и их лицензии перечислены в [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+Shoal is released under the [MIT License](LICENSE). Third-party components and their licenses are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
