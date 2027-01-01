@@ -28,6 +28,7 @@ pub(crate) struct TimingSummary {
 pub(crate) struct EngineStats {
     pub callbacks: u64,
     pub last_block_frames: u64,
+    pub max_block_frames: u64,
     pub lock_misses: u64,
     pub data_underruns: u64,
     pub device_errors: u64,
@@ -128,8 +129,19 @@ fn ring_capacity(sample_rate: u32) -> usize {
         .next_multiple_of(RING_CHUNK_FRAMES)
 }
 
-pub(super) fn new_ring(sample_rate: u32) -> (Producer<RenderedFrame>, Consumer<RenderedFrame>) {
-    RingBuffer::new(ring_capacity(sample_rate))
+// ALSA hw: defaults can exceed the entire 80 ms queue. Target roughly
+// 10–20 ms per period. Keep room for two callbacks even after rounding.
+#[cfg(target_os = "linux")]
+pub(super) fn alsa_period(rate: u32) -> u32 {
+    rate.div_ceil(100).clamp(256, 4096).next_power_of_two()
+}
+
+pub(super) fn new_ring(
+    sample_rate: u32,
+    period: usize,
+) -> (Producer<RenderedFrame>, Consumer<RenderedFrame>) {
+    let minimum = (period * 2).next_multiple_of(RING_CHUNK_FRAMES);
+    RingBuffer::new(ring_capacity(sample_rate).max(minimum))
 }
 
 pub(super) struct PrepareNext {
@@ -301,6 +313,7 @@ pub(crate) struct EngineShared {
     decode_timing: TimingWindow,
     dsp_timing: TimingWindow,
     last_block_frames: AtomicU64,
+    max_block_frames: AtomicU64,
     render_timing: TimingWindow,
     device_error: Mutex<Option<String>>,
     decoder_error: Mutex<Option<String>>,
@@ -344,6 +357,7 @@ impl EngineShared {
             decode_timing: TimingWindow::new(),
             dsp_timing: TimingWindow::new(),
             last_block_frames: AtomicU64::new(0),
+            max_block_frames: AtomicU64::new(0),
             render_timing: TimingWindow::new(),
             device_error: Mutex::new(None),
             decoder_error: Mutex::new(None),
@@ -498,6 +512,7 @@ impl EngineShared {
         EngineStats {
             callbacks,
             last_block_frames: self.last_block_frames.load(Ordering::Relaxed),
+            max_block_frames: self.max_block_frames.load(Ordering::Relaxed),
             lock_misses: self.lock_misses.load(Ordering::Relaxed),
             data_underruns: self.data_underruns.load(Ordering::Relaxed),
             device_errors: self.device_errors.load(Ordering::Relaxed),
@@ -1057,6 +1072,9 @@ pub(super) fn renderer<T: SizedSample + FromSample<f64> + FromSample<i32>>(
             shared
                 .last_block_frames
                 .store(frames_total as u64, Ordering::Relaxed);
+            shared
+                .max_block_frames
+                .fetch_max(frames_total as u64, Ordering::Relaxed);
             shared.render_timing.record(render_ns);
             let period_ns = (frames_total as u128 * 1_000_000_000u128) / sample_rate.max(1) as u128;
             if period_ns > 0 {
@@ -1495,7 +1513,7 @@ mod tests {
                 0.,
             );
             let commands = Arc::new(Mutex::new(RenderCommands::default()));
-            let (producer, consumer) = new_ring(48000);
+            let (producer, consumer) = new_ring(48000, 0);
             let shared = Arc::new(EngineShared::new(
                 0.,
                 0,
@@ -1867,6 +1885,76 @@ mod tests {
         );
         assert!(stats.callbacks >= 100);
     }
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn alsa_96k_period_keeps_continuous_pcm() {
+        assert_eq!(alsa_period(96_000), 1024);
+        for rate in [44100, 48000, 96000, 192000, 352800, 768000] {
+            let period = alsa_period(rate) as usize;
+            assert!(period * 2 <= ring_capacity(rate));
+            check_pcm_blocks(rate, period);
+        }
+        // Observed ALC897 default period at 96 kHz.
+        check_pcm_blocks(96_000, 16384);
+    }
+
+    #[test]
+    fn pcm_large_device_blocks_preserve_every_frame() {
+        assert!(ring_capacity(44100) < 4096);
+        for (rate, frames) in [(44100, 4096), (48000, 8192), (96000, 16384), (48000, 480)] {
+            check_pcm_blocks(rate, frames);
+        }
+    }
+
+    fn check_pcm_blocks(rate: u32, period: usize) {
+        let (mut producer, consumer) = new_ring(rate, period);
+        assert!(producer.buffer().capacity() >= 2 * period);
+        let shared = Arc::new(EngineShared::new(
+            0.,
+            0,
+            1.,
+            false,
+            Arc::new(Mutex::new(RenderCommands::default())),
+            consumer,
+        ));
+        shared.playing.store(true, Ordering::Relaxed);
+        let mut render = renderer::<i32>(shared.clone(), 2, Some(32), false, rate);
+        let mut block = vec![0; period * 2];
+        let mut next = 1i32;
+        for index in 0..6 {
+            // The decoder can completely refill between callbacks, but
+            // cannot be relied upon to run while this callback is executing.
+            while producer.slots() > 0 {
+                assert!(producer
+                    .push(RenderedFrame {
+                        generation: shared.generation.load(Ordering::Acquire),
+                        track_seq: 0,
+                        data: FrameData::Exact([next, -next])
+                    })
+                    .is_ok());
+                next += 1;
+            }
+            render(&mut block);
+            let silent = block.chunks_exact(2).filter(|f| f[0] == 0).count();
+            assert_eq!(
+                silent,
+                0,
+                "period={period}, ring={}, underruns={}",
+                producer.buffer().capacity(),
+                shared.stats().data_underruns
+            );
+            for (offset, pair) in block.chunks_exact(2).enumerate() {
+                let sample = (index * period + offset + 1) as i32;
+                assert_eq!(pair, [sample, -sample]);
+            }
+        }
+        assert_eq!(shared.stats().max_block_frames, period as u64);
+        render(&mut block[..period]);
+        assert_eq!(shared.stats().last_block_frames, period as u64 / 2);
+        assert_eq!(shared.stats().max_block_frames, period as u64);
+        assert_eq!(shared.stats().data_underruns, 0);
+    }
+
     #[test]
     fn rendered_queue_is_bounded_in_time() {
         for rate in [44100, 48000, 96000, 192000, 352800] {

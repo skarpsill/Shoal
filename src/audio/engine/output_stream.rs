@@ -16,6 +16,18 @@ pub(super) enum OutputStream {
     NativeDsd(super::native_dsd::NativeDsdHandle),
 }
 impl OutputStream {
+    pub(super) fn pcm_period(&self) -> Result<u32, String> {
+        use cpal::traits::StreamTrait;
+        match self {
+            Self::Cpal { _stream } => _stream.buffer_size().map_err(|e| e.to_string()),
+            #[cfg(windows)]
+            Self::Exclusive(s) => Ok(s.frames),
+            #[cfg(target_os = "macos")]
+            Self::CoreAudioHog(s) => Ok(s.frames),
+            Self::NativeDsd(_) => Err("Native DSD has no PCM queue".into()),
+        }
+    }
+
     pub fn failure(&self) -> Option<String> {
         match self {
             Self::Cpal { .. } => None,
@@ -28,6 +40,7 @@ impl OutputStream {
     }
 }
 
+#[derive(Clone)]
 pub(super) enum Plan {
     Cpal(StreamConfig, SampleFormat),
     #[cfg(windows)]
@@ -57,7 +70,9 @@ impl Plan {
             use cpal::traits::DeviceTrait;
             let rate = match settings.rate_policy {
                 _ if dop => rate,
-                SourceRate => rate,
+                SourceRate => {
+                    super::wasapi_excl::pcm_rate(&d.interface_id, rate, settings.bit_depth)?
+                }
                 Fixed => settings.fixed_rate,
                 DeviceDefault => device
                     .default_output_config()
@@ -76,7 +91,9 @@ impl Plan {
             use cpal::traits::DeviceTrait;
             let rate = match settings.rate_policy {
                 _ if dop => rate,
-                SourceRate => rate,
+                SourceRate => {
+                    super::coreaudio_hog::pcm_rate(&d.interface_id, rate, settings.bit_depth)?
+                }
                 Fixed => settings.fixed_rate,
                 DeviceDefault => device
                     .default_output_config()

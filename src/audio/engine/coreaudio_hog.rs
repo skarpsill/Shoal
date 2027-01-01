@@ -22,10 +22,10 @@ use coreaudio::audio_unit::{
 use cpal::SampleFormat;
 use objc2_audio_toolbox::kAudioOutputUnitProperty_CurrentDevice;
 use objc2_core_audio::{
-    kAudioDevicePropertyDeviceIsAlive, kAudioHardwareNoError, kAudioObjectPropertyElementMain,
-    kAudioObjectPropertyScopeGlobal, kAudioStreamPropertyPhysicalFormat,
-    AudioObjectGetPropertyData, AudioObjectID, AudioObjectPropertyAddress,
-    AudioObjectSetPropertyData,
+    kAudioDevicePropertyBufferFrameSize, kAudioDevicePropertyDeviceIsAlive, kAudioHardwareNoError,
+    kAudioObjectPropertyElementMain, kAudioObjectPropertyScopeGlobal,
+    kAudioStreamPropertyPhysicalFormat, AudioObjectGetPropertyData, AudioObjectID,
+    AudioObjectPropertyAddress, AudioObjectSetPropertyData,
 };
 use objc2_core_audio_types::AudioStreamBasicDescription;
 
@@ -35,7 +35,7 @@ use crate::audio::scan::macos::{
 };
 use crate::audio::OutputBitDepth;
 
-type Status = Result<SampleFormat, String>;
+type Status = Result<(SampleFormat, u32), String>;
 
 const LINEAR_PCM: u32 = 0x6c70_636d;
 const FLAG_FLOAT: u32 = 1 << 0;
@@ -134,6 +134,30 @@ fn choose_physical_format(
     None
 }
 
+/// Use HAL physical ranges, not the shared mix format, for hog mode.
+pub(super) fn pcm_rate(uid: &str, desired: u32, depth: OutputBitDepth) -> Result<u32, String> {
+    let device = find_output_device_id(uid)
+        .ok_or_else(|| "CoreAudio hog: устройство не найдено".to_string())?;
+    let formats = output_physical_formats(device);
+    let best = formats
+        .iter()
+        .filter_map(|item| {
+            let max = item.desc.mSampleRateRange.mMaximum;
+            if !max.is_finite() || max < 1. {
+                return None;
+            }
+            let rate = desired.min(max.floor() as u32);
+            HogFormat::candidates(depth, false)
+                .iter()
+                .any(|format| {
+                    choose_physical_format(std::slice::from_ref(item), rate, *format).is_some()
+                })
+                .then_some(rate)
+        })
+        .max();
+    Ok(best.unwrap_or(desired))
+}
+
 struct HogGuard {
     device: AudioObjectID,
     active: bool,
@@ -230,15 +254,15 @@ fn set_stream_physical_format(
     }
 }
 
-fn device_alive(device: AudioObjectID) -> bool {
+fn device_u32(device: AudioObjectID, selector: u32) -> Option<u32> {
     let addr = AudioObjectPropertyAddress {
-        mSelector: kAudioDevicePropertyDeviceIsAlive,
+        mSelector: selector,
         mScope: kAudioObjectPropertyScopeGlobal,
         mElement: kAudioObjectPropertyElementMain,
     };
-    let mut alive: u32 = 0;
+    let mut value: u32 = 0;
     let mut size = std::mem::size_of::<u32>() as u32;
-    // SAFETY: `alive` is a writable u32 and the property address is valid.
+    // SAFETY: `value` is a writable u32 and the property address is valid.
     let status = unsafe {
         AudioObjectGetPropertyData(
             device,
@@ -246,10 +270,14 @@ fn device_alive(device: AudioObjectID) -> bool {
             0,
             null(),
             NonNull::from(&mut size),
-            NonNull::from(&mut alive).cast(),
+            NonNull::from(&mut value).cast(),
         )
     };
-    status == kAudioHardwareNoError && alive != 0
+    (status == kAudioHardwareNoError && size == 4).then_some(value)
+}
+
+fn device_alive(device: AudioObjectID) -> bool {
+    device_u32(device, kAudioDevicePropertyDeviceIsAlive).unwrap_or(0) != 0
 }
 
 enum Renderer {
@@ -339,6 +367,7 @@ impl Renderer {
 }
 
 pub(super) struct Stream {
+    pub(super) frames: u32,
     stop: Arc<AtomicBool>,
     worker: Option<JoinHandle<()>>,
     status: mpsc::Receiver<Status>,
@@ -367,15 +396,17 @@ impl Stream {
                 }
             })
             .map_err(|e| e.to_string())?;
-        let stream = Self {
+        let mut stream = Self {
+            frames: 0,
             stop,
             worker: Some(worker),
             status,
         };
-        let format = stream
+        let (format, frames) = stream
             .status
             .recv()
             .map_err(|_| "Не удалось запустить поток CoreAudio".to_string())??;
+        stream.frames = frames;
         Ok((stream, format))
     }
 
@@ -479,9 +510,10 @@ fn run(
 
     unit.initialize()
         .map_err(|e| format!("CoreAudio hog: инициализация: {e}"))?;
+    let frames = device_u32(device_id, kAudioDevicePropertyBufferFrameSize).unwrap_or(0);
     unit.start()
         .map_err(|e| format!("CoreAudio hog: запуск: {e}"))?;
-    let _ = tx.send(Ok(format.sample()));
+    let _ = tx.send(Ok((format.sample(), frames)));
 
     while !stop.load(Ordering::Acquire) {
         if !device_alive(device_id) {

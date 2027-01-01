@@ -23,8 +23,9 @@ use windows::{
     },
 };
 
-type Status = Result<SampleFormat, String>;
+type Status = Result<(SampleFormat, u32), String>;
 pub(super) struct Stream {
+    pub(super) frames: u32,
     stop: Arc<AtomicBool>,
     worker: Option<JoinHandle<()>>,
     status: mpsc::Receiver<Status>,
@@ -51,15 +52,17 @@ impl Stream {
                 }
             })
             .map_err(|e| e.to_string())?;
-        let s = Self {
+        let mut s = Self {
+            frames: 0,
             stop,
             worker: Some(worker),
             status,
         };
-        let format = s
+        let (format, frames) = s
             .status
             .recv()
             .map_err(|_| "Не удалось запустить поток WASAPI")??;
+        s.frames = frames;
         Ok((s, format))
     }
     pub(super) fn failure(&self) -> Option<String> {
@@ -143,6 +146,63 @@ fn wave(rate: u32, format: Format, legacy: bool) -> WAVEFORMATEXTENSIBLE {
             [0x80, 0, 0, 0xaa, 0, 0x38, 0x9b, 0x71],
         ),
     }
+}
+
+/// Probe the physical endpoint before constructing the resampler. CPAL's
+/// shared-mode rates are not the exclusive capabilities of the DAC.
+pub(super) fn pcm_rate(id: &str, desired: u32, depth: OutputBitDepth) -> Result<u32, String> {
+    if id.is_empty() || id.contains('\0') {
+        return Err("Некорректный идентификатор WASAPI".into());
+    }
+    let id: Vec<_> = id.encode_utf16().chain([0]).collect();
+    thread::Builder::new()
+        .name("Shoal WASAPI formats".into())
+        .spawn(move || {
+            // SAFETY: this thread owns the COM apartment and all interfaces.
+            // The ID and each WAVEFORMAT remain valid throughout each probe.
+            unsafe {
+                CoInitializeEx(None, COINIT_MULTITHREADED)
+                    .ok()
+                    .map_err(message)?;
+                let _apartment = Apartment;
+                let enumerator: IMMDeviceEnumerator =
+                    CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).map_err(message)?;
+                let device = enumerator.GetDevice(PCWSTR(id.as_ptr())).map_err(message)?;
+                let client: IAudioClient = device.Activate(CLSCTX_ALL, None).map_err(message)?;
+                let rates = [
+                    1536000, 1411200, 768000, 705600, 384000, 352800, 192000, 176400, 96000, 88200,
+                    64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000,
+                ];
+                for rate in
+                    std::iter::once(desired).chain(rates.into_iter().filter(|&r| r < desired))
+                {
+                    for &format in Format::candidates(depth, false) {
+                        for legacy in [false, true] {
+                            if legacy && format == Format::Valid24 {
+                                continue;
+                            }
+                            let spec = wave(rate, format, legacy);
+                            let hr = client.IsFormatSupported(
+                                AUDCLNT_SHAREMODE_EXCLUSIVE,
+                                std::ptr::addr_of!(spec.Format),
+                                None,
+                            );
+                            if hr == AUDCLNT_E_UNSUPPORTED_FORMAT {
+                                continue;
+                            }
+                            hr.ok().map_err(message)?;
+                            return Ok(rate);
+                        }
+                    }
+                }
+                Err(format!(
+                    "WASAPI exclusive: нет совместимого стереоформата до {desired} Гц"
+                ))
+            }
+        })
+        .map_err(|e| e.to_string())?
+        .join()
+        .map_err(|_| "WASAPI: ошибка проверки частоты".to_string())?
 }
 
 fn initialize(
@@ -305,7 +365,8 @@ fn run(
         client.Start().map_err(message)?;
     }
     let _playing = Playing(&client);
-    tx.send(Ok(format.sample())).map_err(|_| "Запуск отменён")?;
+    tx.send(Ok((format.sample(), frames)))
+        .map_err(|_| "Запуск отменён")?;
     let mut last = Instant::now();
     while !stop.load(Ordering::Acquire) {
         // SAFETY: no other thread closes this event. Polling bounds stop latency.

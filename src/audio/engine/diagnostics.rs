@@ -79,9 +79,9 @@ impl AudioEngine {
         }
         let elapsed = now.duration_since(trace.start).as_millis();
         let _ = writeln!(std::io::stderr(),
-            "shoal-pcm unix_ms={} event={} elapsed_ms={} position_s={:.3} callbacks={} block_frames={} lock_misses={} data_underruns={} device_errors={} storage_wait={} min_fill_permille={} decode_p99_ns={} dsp_p99_ns={} render_p99_ns={} max_render_permille={}",
+            "shoal-pcm unix_ms={} event={} elapsed_ms={} position_s={:.3} callbacks={} block_frames={} max_block_frames={} lock_misses={} data_underruns={} device_errors={} storage_wait={} min_fill_permille={} decode_p99_ns={} dsp_p99_ns={} render_p99_ns={} max_render_permille={}",
             unix_ms(), if closing {"stop"} else {"sample"}, elapsed, self.position_secs(),
-            s.callbacks, s.last_block_frames, s.lock_misses, s.data_underruns, s.device_errors, waiting,
+            s.callbacks, s.last_block_frames, s.max_block_frames, s.lock_misses, s.data_underruns, s.device_errors, waiting,
             s.min_fill_permille, s.decode.p99_ns, s.dsp.p99_ns, s.render.p99_ns, s.max_render_permille);
     }
 }

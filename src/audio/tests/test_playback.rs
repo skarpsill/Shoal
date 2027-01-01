@@ -924,3 +924,54 @@ fn dsp_sine_sweep_silence_impulse_and_dsd_quality_metrics() {
     );
     assert!(dsd_dc.abs() < 0.01, "DSD->PCM DC offset {dsd_dc}");
 }
+
+#[test]
+fn pcm_rate_selection_and_automatic_downsampling() {
+    use crate::audio::{
+        device::select_pcm_config,
+        types::OutputBitDepth::{Auto, Bits16},
+    };
+    use cpal::{
+        SampleFormat::{I16, I32},
+        SupportedBufferSize, SupportedStreamConfigRange as Range,
+    };
+    let stereo = |min, max, format| Range::new(2, min, max, SupportedBufferSize::Unknown, format);
+    let choices = [
+        stereo(44100, 44100, I16),
+        stereo(48000, 48000, I32),
+        stereo(96000, 96000, I32),
+    ];
+    let choose = |ranges, rate, depth| {
+        select_pcm_config(ranges, rate, depth)
+            .unwrap()
+            .0
+            .sample_rate
+    };
+    let output = choose(choices, 192000, Auto);
+    assert_eq!(output, 96000);
+    let mut reversed = choices;
+    reversed.reverse();
+    assert_eq!(choose(reversed, 192000, Auto), output);
+    assert_eq!(choose(choices, 44100, Auto), 44100);
+    assert_eq!(choose(choices, 88200, Auto), 48000);
+    assert_eq!(choose(choices, 32000, Auto), 44100);
+    assert_eq!(choose(choices, 192000, Bits16), 44100);
+    assert_eq!(
+        select_pcm_config([stereo(44100, 192000, I32)], 352800, Auto)
+            .unwrap()
+            .0
+            .sample_rate,
+        192000
+    );
+
+    let player = SourcePlayer::new(
+        Box::new(OffsetRampSource::new(192000, 0, 19200)),
+        output,
+        EqSettings::default(),
+        0.,
+    );
+    let (samples, _) = drain_float_chain(player, 137);
+    assert!((samples.len() / 2).abs_diff(9600) <= 1);
+    assert!(samples.iter().all(|x| x.is_finite()));
+    assert!(samples.iter().any(|x| x.abs() > 0.00001));
+}

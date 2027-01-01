@@ -586,19 +586,74 @@ impl AudioEngine {
         let source_bit_depth = track.bit_depth;
         let resampled = out_rate != source_rate;
         let commands = Arc::new(Mutex::new(RenderCommands::default()));
-        let (producer, consumer) = new_ring(out_rate);
-        let shared = Arc::new(EngineShared::from_player(
-            &player,
-            settings.volume_linear(),
-            settings.volume.clip_protection,
-            commands.clone(),
-            consumer,
-        ));
-        shared.set_inline_output_gain(inline_mp3);
-
-        let backend = EngineBackend::Pcm(shared.clone());
-        let (stream, sample_format) =
-            plan.start(&device, &backend, settings.output_format.dither)?;
+        // Each attempt owns a fresh consumer: building a CPAL stream moves
+        // the consumer into its callback even when the device rejects it.
+        let open = |plan: Plan, period: usize| {
+            let (producer, consumer) = new_ring(out_rate, period);
+            let shared = Arc::new(EngineShared::from_player(
+                &player,
+                settings.volume_linear(),
+                settings.volume.clip_protection,
+                commands.clone(),
+                consumer,
+            ));
+            shared.set_inline_output_gain(inline_mp3);
+            let backend = EngineBackend::Pcm(shared.clone());
+            let (stream, format) = plan.start(&device, &backend, settings.output_format.dither)?;
+            Ok::<_, String>((producer, shared, backend, stream, format))
+        };
+        // Only direct ALSA should request a device period. Never change the
+        // CoreAudio device's global buffer size or an ASIO driver's settings.
+        #[cfg(target_os = "linux")]
+        let fixed = if let (OutputPath::AlsaHw, Plan::Cpal(config, format)) = (output_path, &plan) {
+            let mut config = config.clone();
+            config.buffer_size = cpal::BufferSize::Fixed(pcm::alsa_period(out_rate));
+            Some(Plan::Cpal(config, *format))
+        } else {
+            None
+        };
+        #[cfg(not(target_os = "linux"))]
+        let fixed: Option<Plan> = None;
+        let mut selected = fixed.unwrap_or_else(|| plan.clone());
+        let mut reserve = 0;
+        let (producer, shared, backend, stream, sample_format) = loop {
+            let result = match open(selected.clone(), reserve) {
+                Ok(result) => result,
+                Err(_)
+                    if reserve == 0
+                        && matches!(&selected,Plan::Cpal(c,_) if matches!(c.buffer_size,cpal::BufferSize::Fixed(_))) =>
+                {
+                    selected = plan.clone();
+                    open(selected.clone(), reserve)?
+                }
+                Err(e) => return Err(e),
+            };
+            let actual = result.3.pcm_period()? as usize;
+            let capacity = result.0.buffer().capacity();
+            if !(1..=65536).contains(&actual) {
+                return Err(format!("{output_path:?}: invalid PCM period {actual}"));
+            }
+            if actual * 2 <= capacity {
+                if std::env::var("SHOAL_PCM_TRACE").as_deref() == Ok("1") {
+                    let event =
+                        if matches!(output_path, OutputPath::AlsaHw | OutputPath::AlsaPlugin) {
+                            "alsa_config"
+                        } else {
+                            "pcm_config"
+                        };
+                    eprintln!("shoal-pcm event={event} path={output_path:?} rate={out_rate} period_frames={actual} ring_frames={capacity}");
+                }
+                break result;
+            }
+            if reserve != 0 {
+                return Err(format!(
+                    "{output_path:?}: PCM period {actual} exceeds queue reserve {capacity}"
+                ));
+            }
+            // Release exclusive ownership before the single retry.
+            drop(result);
+            reserve = actual;
+        };
         let pcm_worker = spawn_worker(
             player,
             producer,

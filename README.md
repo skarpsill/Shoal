@@ -13,12 +13,12 @@
 </p>
 <p align="center"><strong>English</strong> · <a href="README.ru.md">Русский</a></p>
 <p align="center">
-  <a href="https://github.com/skarpsill/Shoal/releases/tag/v0.6.28"><strong>Download 0.6.28</strong></a> &nbsp; · &nbsp;
+  <a href="https://github.com/skarpsill/Shoal/releases/tag/v0.6.29"><strong>Download 0.6.29</strong></a> &nbsp; · &nbsp;
   <a href="https://github.com/skarpsill/Shoal/releases">All releases</a> &nbsp; · &nbsp;
   <a href="GUIDE.md">Technical guide (RU)</a>
 </p>
 
-> **New in 0.6.28** — CUE and playlist import, gapless MP3 transitions and a dedicated Native DSD read queue.
+> **New in 0.6.29** — improved ALSA playback, automatic PCM rate selection and buffer diagnostics for Linux, Windows and macOS.
 
 > **In short:** Shoal is a lightweight local audio player written in Rust, with an honest bit-perfect path, Native DSD/DoP, gapless playback, and a full DSP studio. No accounts, subscriptions, or telemetry.
 
@@ -83,7 +83,7 @@ DSP is entirely optional and runs in `f64`:
 - **Equalizer:** 15-band ISO 2/3-octave graphic EQ and parametric PEQ sharing one biquad engine; preamp and auto-headroom.
 - **Loudness:** EBU R128 analysis and track/album leveling, Volume Protection, Clip Protection, L/R peak meter, clip indicator, and a 20 ms gain ramp.
 - **Headphones and channels:** crossfeed, balance, mono, polarity inversion, loudness compensation.
-- **Resampling:** optional polyphase windowed-sinc resampler (Kaiser β = 12, 512 phases, 384/512 taps, phase interpolation).
+- **Resampling:** When the source rate is unavailable in source-rate mode, Shoal selects the highest compatible lower PCM rate if available. Conversion uses a polyphase windowed-sinc resampler (Kaiser β = 12, 512 phases, 384/512 taps, phase interpolation).
 - **Dither:** TPDF only when reducing bit depth — and only on integer output.
 
 ### Experimental MP3
@@ -115,19 +115,19 @@ ASIO drivers are not shipped with Shoal: they are external system components (a 
 
 ## Download and install
 
-**0.6.28** is a pre-release for testing. Choose a package for your system.
+**0.6.29** is a pre-release for testing. Choose a package for your system.
 
 | System | Download | Requirements and notes |
 |---|---|---|
-| Windows x64 | [EXE](https://github.com/skarpsill/Shoal/releases/download/v0.6.28/Shoal-0.6.28-windows-x64-wasapi-unsigned.exe) | WASAPI Shared / Exclusive. Unsigned installer. |
-| macOS 12+ | [DMG](https://github.com/skarpsill/Shoal/releases/download/v0.6.28/Shoal-0.6.28-universal-adhoc.dmg) | Apple Silicon and Intel. Ad hoc signed, without Apple notarization. |
-| Arch Linux | [pkg.tar.zst](https://github.com/skarpsill/Shoal/releases/download/v0.6.28/shoal-0.6.28-1-x86_64.pkg.tar.zst) | Install with `sudo pacman -U ./shoal-0.6.28-1-x86_64.pkg.tar.zst` |
-| Debian / Ubuntu | [DEB](https://github.com/skarpsill/Shoal/releases/download/v0.6.28/shoal_0.6.28_amd64.deb) | glibc 2.43+ |
-| Fedora | [RPM](https://github.com/skarpsill/Shoal/releases/download/v0.6.28/shoal-0.6.28-1.x86_64.rpm) | glibc 2.43+ |
-| Linux | [AppImage](https://github.com/skarpsill/Shoal/releases/download/v0.6.28/Shoal-0.6.28-x86_64.AppImage) | glibc 2.43+. Make the file executable before running it. |
-| Linux | [Flatpak](https://github.com/skarpsill/Shoal/releases/download/v0.6.28/Shoal-0.6.28-x86_64.flatpak) | Freedesktop 25.08. Uses the system audio server. |
+| Windows x64 | [EXE](https://github.com/skarpsill/Shoal/releases/download/v0.6.29/Shoal-0.6.29-windows-x64-wasapi-unsigned.exe) | WASAPI Shared / Exclusive. Unsigned installer. |
+| macOS 12+ | [DMG](https://github.com/skarpsill/Shoal/releases/download/v0.6.29/Shoal-0.6.29-universal-adhoc.dmg) | Apple Silicon and Intel. Ad hoc signed, without Apple notarization. |
+| Arch Linux | [pkg.tar.zst](https://github.com/skarpsill/Shoal/releases/download/v0.6.29/shoal-0.6.29-1-x86_64.pkg.tar.zst) | Install with `sudo pacman -U ./shoal-0.6.29-1-x86_64.pkg.tar.zst` |
+| Debian / Ubuntu | [DEB](https://github.com/skarpsill/Shoal/releases/download/v0.6.29/shoal_0.6.29_amd64.deb) | glibc 2.43+ |
+| Fedora | [RPM](https://github.com/skarpsill/Shoal/releases/download/v0.6.29/shoal-0.6.29-1.x86_64.rpm) | glibc 2.43+ |
+| Linux | [AppImage](https://github.com/skarpsill/Shoal/releases/download/v0.6.29/Shoal-0.6.29-x86_64.AppImage) | glibc 2.43+. Make the file executable before running it. |
+| Linux | [Flatpak](https://github.com/skarpsill/Shoal/releases/download/v0.6.29/Shoal-0.6.29-x86_64.flatpak) | Freedesktop 25.08. Uses the system audio server. |
 
-All Linux packages target x86_64. [SHA-256 checksums](https://github.com/skarpsill/Shoal/releases/download/v0.6.28/SHA256SUMS) are available for all seven packages.
+All Linux packages target x86_64. [SHA-256 checksums](https://github.com/skarpsill/Shoal/releases/download/v0.6.29/SHA256SUMS) are available for all seven packages.
 
 Flatpak is the convenient path for Steam Deck and Flatpak-based systems; it outputs through the system audio server. For direct ALSA `hw:` and DoP, use a native package (Arch/DEB/RPM/AppImage).
 
@@ -148,7 +148,7 @@ For a one-off local check in Bash, run `./scripts/check-local.sh`. It checks for
 
 Packaging scripts number builds automatically: `0.6.1`, `0.6.2`, `0.6.3` and so on. The local counter is stored in `.package-build-number`; CI uses the GitHub Actions run number. Set `SHOAL_PACKAGE_VERSION=0.6.10` to choose a version explicitly. The base version in `Cargo.toml` is not changed.
 
-GitHub Actions builds packages for Linux, Windows and macOS. When a tag such as `v0.6.28` is pushed, its series must match `Cargo.toml` (`0.6`); packages take the version from the tag, and after successful checks a GitHub Release draft with seven packages and `SHA256SUMS` is created. While the base version in `Cargo.toml` has a prerelease suffix (`-beta`), the release is marked as a prerelease. Publish the draft manually after testing the packages.
+GitHub Actions builds packages for Linux, Windows and macOS. When a tag such as `v0.6.29` is pushed, its series must match `Cargo.toml` (`0.6`); packages take the version from the tag, and after successful checks a GitHub Release draft with seven packages and `SHA256SUMS` is created. While the base version in `Cargo.toml` has a prerelease suffix (`-beta`), the release is marked as a prerelease. Publish the draft manually after testing the packages.
 
 ## Beta status and limitations
 

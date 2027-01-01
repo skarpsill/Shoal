@@ -379,57 +379,9 @@ pub(crate) fn choose_output_config(
         }
     }
 
-    for strict in [true, false] {
-        let policy = if strict {
-            fmt.bit_depth
-        } else {
-            OutputBitDepth::Auto
-        };
-        let mut best: Option<(u32, StreamConfig, SampleFormat)> = None;
-        if let Ok(ranges) = device.supported_output_configs() {
-            for range in ranges {
-                let format = range.sample_format();
-                let rank = match format_rank_for_policy(format, policy) {
-                    Some(r) => r,
-                    None => continue,
-                };
-                let channels = range.channels();
-                if channels == 0 {
-                    continue;
-                }
-                let min_rate = range.min_sample_rate();
-                let max_rate = range.max_sample_rate();
-                if min_rate == 0 || max_rate < min_rate {
-                    continue;
-                }
-                let exact = desired_rate >= min_rate && desired_rate <= max_rate;
-                let rate = desired_rate.clamp(min_rate, max_rate);
-                let channel_cost: u32 = match channels {
-                    2 => 0,
-                    1 => 2,
-                    _ => 1,
-                };
-                let rate_cost: u32 = if exact { 0 } else { 1 };
-                let score = channel_cost * 100 + rate_cost * 20 + rank;
-                let better = best.as_ref().map(|b| score < b.0).unwrap_or(true);
-                if better {
-                    best = Some((
-                        score,
-                        StreamConfig {
-                            channels,
-                            sample_rate: rate,
-                            buffer_size: BufferSize::Default,
-                        },
-                        format,
-                    ));
-                }
-            }
-        }
-        if let Some((_, config, format)) = best {
-            return Ok((config, format));
-        }
-        if !strict {
-            break;
+    if let Ok(ranges) = device.supported_output_configs() {
+        if let Some(choice) = select_pcm_config(ranges, desired_rate, fmt.bit_depth) {
+            return Ok(choice);
         }
     }
 
@@ -442,111 +394,50 @@ pub(crate) fn choose_output_config(
     Err(crate::i18n::t("error.format_selection_failed").to_string())
 }
 
-pub(crate) fn choose_stream_config(
-    device: &Device,
-    desired_rate: u32,
-    prefer_source_rate: bool,
-) -> Result<(StreamConfig, SampleFormat), String> {
-    let desired = if desired_rate == 0 {
-        48000
-    } else {
-        desired_rate
-    };
-
-    // Device-default mode: use the device's own default format and rate when possible.
-    if !prefer_source_rate {
-        if let Ok(default_config) = device.default_output_config() {
-            let format = default_config.sample_format();
-            if format_rank(format).is_some()
-                && default_config.channels() > 0
-                && default_config.sample_rate() > 0
-            {
-                return Ok((default_config.config(), format));
-            }
-        }
-        // Fallback: the first usable supported output config.
-        if let Ok(ranges) = device.supported_output_configs() {
-            for range in ranges {
-                let format = range.sample_format();
-                if format_rank(format).is_none() {
-                    continue;
-                }
-                let channels = range.channels();
-                let min_rate = range.min_sample_rate();
-                let max_rate = range.max_sample_rate();
-                if channels == 0 || min_rate == 0 || max_rate < min_rate {
-                    continue;
-                }
-                let rate = desired.clamp(min_rate, max_rate);
-                return Ok((
-                    StreamConfig {
-                        channels,
-                        sample_rate: rate,
-                        buffer_size: BufferSize::Default,
-                    },
-                    format,
-                ));
-            }
-        }
-        return Err(crate::i18n::t("error.format_selection_failed").to_string());
-    }
-
-    // Source-rate mode: prefer 2 channels at the source rate with a hi-res format.
-    let mut best: Option<(u32, StreamConfig, SampleFormat)> = None;
-
-    if let Ok(ranges) = device.supported_output_configs() {
-        for range in ranges {
-            let format = range.sample_format();
-            let rank = match format_rank(format) {
-                Some(r) => u32::from(r),
-                None => continue,
-            };
+/// Rank discrete modes and continuous ranges identically. Prefer matching
+/// stereo, then exact Hz, then the highest rate below the target. Upsample
+/// only when every compatible mode is above it. Never apply this to DoP.
+pub(super) fn select_pcm_config(
+    ranges: impl IntoIterator<Item = cpal::SupportedStreamConfigRange>,
+    target: u32,
+    depth: OutputBitDepth,
+) -> Option<(StreamConfig, SampleFormat)> {
+    ranges
+        .into_iter()
+        .filter_map(|range| {
             let channels = range.channels();
-            if channels == 0 {
-                continue;
+            let (min, max) = (range.min_sample_rate(), range.max_sample_rate());
+            if channels == 0 || min == 0 || max < min {
+                return None;
             }
-            let min_rate = range.min_sample_rate();
-            let max_rate = range.max_sample_rate();
-            if min_rate == 0 || max_rate < min_rate {
-                continue;
-            }
-            let exact = desired >= min_rate && desired <= max_rate;
-            let rate = desired.clamp(min_rate, max_rate);
-            let channel_cost: u32 = match channels {
+            let format = range.sample_format();
+            let strict = format_rank_for_policy(format, depth);
+            let rank = strict.or_else(|| format_rank_for_policy(format, OutputBitDepth::Auto))?;
+            let channel_cost = match channels {
                 2 => 0,
                 1 => 2,
                 _ => 1,
             };
-            let rate_cost: u32 = if exact { 0 } else { 1 };
-            let score = channel_cost * 100 + rate_cost * 20 + rank;
-            let better = match &best {
-                Some((best_score, _, _)) => score < *best_score,
-                None => true,
-            };
-            if better {
-                let config = StreamConfig {
+            let rate = target.clamp(min, max);
+            let key = (
+                strict.is_none(),
+                channel_cost,
+                rate > target,
+                rate.abs_diff(target),
+                rank,
+            );
+            Some((
+                key,
+                StreamConfig {
                     channels,
                     sample_rate: rate,
                     buffer_size: BufferSize::Default,
-                };
-                best = Some((score, config, format));
-            }
-        }
-    }
-
-    if let Some((_, config, format)) = best {
-        return Ok((config, format));
-    }
-
-    // Fallback: the device's own default config.
-    if let Ok(default_config) = device.default_output_config() {
-        let format = default_config.sample_format();
-        if format_rank(format).is_some() && default_config.channels() > 0 {
-            return Ok((default_config.config(), format));
-        }
-    }
-
-    Err(crate::i18n::t("error.format_selection_failed").to_string())
+                },
+                format,
+            ))
+        })
+        .min_by_key(|(key, _, _)| *key)
+        .map(|(_, config, format)| (config, format))
 }
 
 /// DoP needs an exact sample rate and a 24-bit PCM container. I24 is preferred;
@@ -687,12 +578,72 @@ fn stream0_status(_pcm_id: &str) -> String {
     "недоступен".into()
 }
 
+/// Read the kernel snapshot before probing devices. These values belong
+/// to the process holding the hardware, which may also be PipeWire.
+#[cfg(target_os = "linux")]
+fn active_alsa_outputs(root: &std::path::Path) -> String {
+    use std::fmt::Write;
+    let mut report = String::new();
+    let Ok(devices) = std::fs::read_to_string(root.join("pcm")) else {
+        return report;
+    };
+    for line in devices.lines().filter(|line| line.contains("playback")) {
+        let Some((card, device)) = line.split(':').next().and_then(|id| id.split_once('-')) else {
+            continue;
+        };
+        let (Ok(card), Ok(device)) = (card.parse::<u32>(), device.parse::<u32>()) else {
+            continue;
+        };
+        let path = root.join(format!("card{card}/pcm{device}p"));
+        let Ok(entries) = std::fs::read_dir(path) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let Ok(params) = std::fs::read_to_string(entry.path().join("hw_params")) else {
+                continue;
+            };
+            let field = |name: &str| {
+                params
+                    .lines()
+                    .filter_map(|l| l.split_once(':'))
+                    .find(|(k, _)| *k == name)
+                    .and_then(|(_, v)| v.split_whitespace().next())
+            };
+            let number = |name: &str| field(name)?.parse::<u32>().ok();
+            let (Some(rate), Some(period), Some(buffer)) =
+                (number("rate"), number("period_size"), number("buffer_size"))
+            else {
+                continue;
+            };
+            if rate == 0 || period == 0 {
+                continue;
+            }
+            let _=writeln!(report,"  hw:{card},{device}/{} format={} channels={} rate={rate} period_size={period} ({:.2} ms) buffer_size={buffer} frames",entry.file_name().to_string_lossy(),field("format").unwrap_or("?"),field("channels").unwrap_or("?"),1000.*period as f64/rate as f64);
+        }
+    }
+    report
+}
+
 /// Human-readable audio device/capability report for `--audio-diag`.
 pub fn diagnostics_report() -> String {
     use std::fmt::Write;
 
     let mut out = String::new();
     let _ = writeln!(out, "Shoal audio diagnostics");
+    out.push_str("PCM playback: SHOAL_PCM_TRACE=1 logs period_frames, ring_frames, block_frames and max_block_frames. Supported buffer ranges are not live measurements.\n");
+    #[cfg(target_os = "linux")]
+    {
+        let summary = active_alsa_outputs(std::path::Path::new("/proc/asound"));
+        let _ = writeln!(
+            out,
+            "ALSA playback hardware snapshot (all clients, before probe):"
+        );
+        if summary.is_empty() {
+            out.push_str("  no active parameters available\n");
+        } else {
+            out.push_str(&summary);
+        }
+    }
     let devices = enumerate_devices();
     let outputs: Vec<_> = devices.iter().map(|e| e.info.clone()).collect();
     let interface_scan = super::scan_output_interfaces();
@@ -803,11 +754,12 @@ pub fn diagnostics_report() -> String {
                     if shown < 24 {
                         let _ = writeln!(
                             out,
-                            "    {:?} ch={} {}..{} Hz",
+                            "    {:?} ch={} {}..{} Hz supported_buffer_frames={:?}",
                             range.sample_format(),
                             range.channels(),
                             range.min_sample_rate(),
-                            range.max_sample_rate()
+                            range.max_sample_rate(),
+                            range.buffer_size()
                         );
                         shown += 1;
                     }
