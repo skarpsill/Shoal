@@ -19,6 +19,7 @@
 </p>
 
 > **New in 0.6.29** — improved ALSA playback, automatic PCM rate selection and buffer diagnostics for Linux, Windows and macOS.
+> Set `SHOAL_PCM_TRACE=1` to log the reported period, queue capacity and largest observed PCM callback in frames.
 
 > **In short:** Shoal is a lightweight local audio player written in Rust, with an honest bit-perfect path, Native DSD/DoP, gapless playback, and a full DSP studio. No accounts, subscriptions, or telemetry.
 
