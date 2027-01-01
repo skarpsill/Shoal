@@ -6,6 +6,11 @@
   <strong>A hi-fi player for your local music collection</strong><br>
   Windows &nbsp; · &nbsp; Linux &nbsp; · &nbsp; macOS
 </p>
+<p align="center">
+  <img alt="Rust" src="https://img.shields.io/badge/Rust-stable-orange?logo=rust">
+  <img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-blue">
+  <img alt="Local-first" src="https://img.shields.io/badge/local--first-no%20telemetry-success">
+</p>
 <p align="center"><a href="README.md">Русский</a> · <strong>English</strong></p>
 <p align="center">
   <a href="https://github.com/skarpsill/Shoal/releases/tag/v0.6.0-beta.1"><strong>Download 0.6.0 Beta 1</strong></a> &nbsp; · &nbsp;
@@ -13,15 +18,119 @@
   <a href="GUIDE.md">Technical guide (RU)</a>
 </p>
 
-Drop a music folder into Shoal and play the first track. Shoal plays files in filename order, then moves on to the next folder. This works well for live recordings and compilations, even when the files have no tags.
+> **In short:** Shoal is a lightweight local audio player written in Rust, with an honest bit-perfect path, Native DSD/DoP, gapless playback, and a full DSP studio. No accounts, subscriptions, or telemetry.
 
-## Ways to listen
+Shoal is a desktop player for people who keep their music as files and want to know what is happening to the signal. Drop a music folder into the window and play the first track: Shoal plays files in filename order and moves on to the next folder automatically, which works well for live recordings and compilations even without tags.
 
-- **Browse by album or artist.** Search by tag, save favorites, or create a smart playlist. When you add music to your library, Shoal automatically includes new tracks that match the artist or genre.
-- **Pick up where you left off.** Shoal restores your queue and position when you reopen the player. Playback stays paused until you press ▶.
-- **Listen on headphones or through a DAC.** Choose an output device and see which processing steps are active. Shape the sound with a 15-band graphic EQ, parametric EQ, track or album loudness leveling, and headphone crossfeed.
-- **Gapless playback.** Shoal prepares the next compatible track in advance. Check your DAC capabilities and choose an output mode in the audio settings.
-- **Experimental MP3 processing.** The separate “Audio → Experimental MP3” tab gently softens harshness, adds harmonic air above the codec cutoff and limits peaks. It affects MP3 files only and is disabled by default.
+At the same time, Shoal does not hide processing behind pretty meters. The UI shows the selected output path, the stream format, whether DSP is active, whether DoP or Native DSD is in use, and why the player fell back to PCM when a direct path was unavailable.
+
+## Why Shoal
+
+- **Honest bit-perfect.** The `bit-perfect` flag is set only when an integer source reaches an integer output with no resampling, DSP, volume, or loudness leveling, and the output path is direct. Integer samples travel through the chain as left-justified `i32` without an unnecessary `f32` conversion.
+- **DSD without magic.** Native DSD via Linux ALSA `hw:` (`DSD_U32_BE`), DoP on a direct path, and an honest DSD → PCM fallback using a 512-tap FIR decimator when the DAC or driver does not support DSD mode.
+- **Gapless without cuts.** The next compatible track is opened ahead of time and spliced into the same stream while preserving resampler and DSP state; DoP marker phase is preserved too. Incompatible tracks are reopened cleanly.
+- **A DSP studio, not an “enhancer.”** 15-band graphic and parametric EQ, EBU R128 loudness leveling, crossfeed, clip protection, peak meter, TPDF dither, and an optional resampler — all in `f64`, and all switchable.
+- **A library for large collections.** Incremental scanning, background cover loading, virtualized lists, smart playlists, CUE and M3U/PLS/XSPF/WPL/ASX support, and careful handling of SMB/NAS folders.
+- **Cross-platform and local.** One Rust binary (egui/eframe) for Windows, Linux, and macOS. No Electron, accounts, streaming services, or telemetry.
+
+## Architecture
+
+Shoal separates the UI, data preparation, and real-time output. The heavy work — decoding, DSD → PCM, resampling, and DSP — runs on background worker threads. The real-time callback or dedicated render thread only consumes frames that are already prepared.
+
+```mermaid
+flowchart TB
+    UI["Library and interface<br/>egui / eframe"]
+    SCAN["Background scan<br/>local and network folders"]
+    ENG["AudioEngine<br/>device · path · DSD · DSP"]
+    SRC["RawSource<br/>in-tree decoders + Symphonia"]
+    EXACT["exact i32 path<br/>bit-exact bypass"]
+    DSP["f64 DSP chain<br/>EQ · R128 · crossfeed · limiter"]
+    FMT["resampler / TPDF dither"]
+    WORK["PCM · DoP · Native DSD<br/>background workers"]
+    BUF["rtrb ring buffer<br/>50–500 MB read-ahead"]
+    CALL["Real-time callback /<br/>dedicated render thread"]
+    OUT["ALSA hw · WASAPI shared/exclusive<br/>ASIO · CoreAudio shared/hog"]
+
+    SCAN --> UI
+    UI -->|"commands and settings"| ENG
+    ENG --> SRC
+    SRC --> EXACT
+    SRC --> DSP
+    DSP --> FMT
+    EXACT --> WORK
+    FMT --> WORK
+    WORK --> BUF
+    BUF --> CALL
+    CALL --> OUT
+```
+
+<sub>Simplified diagram. PCM, DoP, and Native DSD use separate handlers, but share the same principle: a worker prepares data in advance, and the callback never reads files or blocks on the UI.</sub>
+
+### Under the hood
+
+- **Decoders.** In-tree Rust implementations for WAV/RF64/BW64/BWF/Wave64, AIFF/AIFF-C, FLAC, ALAC, WavPack, and DSD; Symphonia handles MP3, AAC, and Ogg Vorbis. `RawSource` can return either `f64` or exact left-justified `i32`.
+- **Two signal paths.** The integer `exact i32` path bypasses `f64` processing when DSP is off. When EQ, volume, R128, crossfeed, or the resampler is enabled, the signal enters the `f64` chain and goes through quantization with TPDF dither before integer output.
+- **Buffers and threads.** PCM/DoP `rtrb` rings are filled ahead of time; read-ahead is configurable from 50 to 500 MB for slow HDDs and SMB/NAS storage. DSD → PCM runs on a separate producer thread.
+- **Output.** `OutputStream` selects ALSA `hw:`, WASAPI shared/exclusive, optional ASIO, or CoreAudio shared/hog. A direct-path failure falls back to shared/PCM with the reason shown in the UI instead of silence or a crash.
+- **Diagnostics.** `shoal --audio-diag` reports devices, paths, formats, and DoP candidates. `SHOAL_PCM_TRACE=1` enables underrun, device-error, and render-time counters on stderr.
+
+## Formats and DSD
+
+| Category | Support |
+|---|---|
+| **Lossless** | FLAC (4–32-bit, including 352.8/384/768 kHz), WAV / RF64 / BW64 / BWF / Wave64, AIFF / AIFF-C, ALAC in M4A/MP4/CAF, WavPack PCM and hybrid lossless with a `.wvc` correction file |
+| **Lossy** | MP3, AAC, Ogg Vorbis |
+| **DSD** | DSF, DFF without DST compression, WavPack DSD64–DSD512 |
+| **Playlists and cuesheets** | CUE, M3U/M3U8, PLS, XSPF, WPL, ASX |
+
+During folder scans, a CUE sheet expands into individual tracks with CUE metadata and art; M3U, PLS, XSPF, WPL, and ASX add referenced audio files as individual library tracks. When a folder contains a playlist, the folder view shows the expanded tracks instead of the underlying audio file.
+
+Multichannel 5.1/7.1 sources are folded to stereo using ITU-R BS.775 (LFE is ignored).
+
+### DSD: Native, DoP, and PCM
+
+- **Native DSD** — Linux/ALSA `hw:` with `DSD_U32_BE`, when the kernel and DAC actually expose that format.
+- **DoP** — DSD over PCM: 24-bit PCM frames carrying `0x05`/`0xFA` markers at DSD rate / 16. Available only on a direct path: ALSA `hw:`, WASAPI exclusive, CoreAudio hog, or ASIO in an ASIO-enabled build. In this mode software volume and EQ are bypassed — use the DAC’s volume control.
+- **DSD → PCM** — if neither Native nor DoP is available, Shoal decodes DSD to PCM with a 512-tap `f64` Kaiser-windowed FIR decimator (β = 12) and selectable 16×/8× decimation. The reason for the fallback is shown in the UI.
+
+MQA files are played as ordinary FLAC and labeled as MQA without unfolding. DFF with DST compression is not supported.
+
+## DSP studio
+
+DSP is entirely optional and runs in `f64`:
+
+- **Equalizer:** 15-band ISO 2/3-octave graphic EQ and parametric PEQ sharing one biquad engine; preamp and auto-headroom.
+- **Loudness:** EBU R128 analysis and track/album leveling, Volume Protection, Clip Protection, L/R peak meter, clip indicator, and a 20 ms gain ramp.
+- **Headphones and channels:** crossfeed, balance, mono, polarity inversion, loudness compensation.
+- **Resampling:** optional polyphase windowed-sinc resampler (Kaiser β = 12, 512 phases, 384/512 taps, phase interpolation).
+- **Dither:** TPDF only when reducing bit depth — and only on integer output.
+
+### Experimental MP3
+
+The **“Audio → Experimental MP3”** tab enables fast real-time processing for `.mp3` files only. FLAC, WAV, AIFF, ALAC, and DSD are untouched. This is **not restoration of lost data**: processing changes the sound and clears the `bit-perfect` flag. Turning the switch off or setting Strength to zero restores exact bypass.
+
+- **Presets:** Off, Soft, and Medium.
+- **Controls:** Strength (dry/wet), Softness (De-Harsh above ~5 kHz), Air (harmonic content above the codec cutoff, 2× oversampling), Character (exciter drive), Ceiling (look-ahead limiter from −3 to −0.1 dB).
+- **Cutoff:** automatic bitrate estimate (64 → 11 kHz, 128 → 16 kHz, 320 → 20 kHz) or manual 8–20 kHz. In automatic mode, MP3 files above 160 kbps stay bypassed until manual cutoff is enabled.
+- Settings are stored in `settings.json`; the selected tab is stored in `session.json`.
+
+## Library and interface
+
+- **Navigation:** albums, artists, folders, favorites, regular and smart playlists; the queue and position are restored on the next launch (paused).
+- **Untagged folders:** filename-order playback and automatic advance to the next folder; queue order does not depend on tags, so Cyrillic, CJK, and other scripts do not break playback.
+- **Large collections:** incremental scans, parallel local-disk processing, conservative SMB/NAS/FUSE scanning, background cover loading, virtualized lists, and an LRU cover cache.
+- **Interface:** native Rust/egui with no Electron; seven UI languages; settings and library live in `<Documents>/Shoal` (atomic writes with `.bak`).
+- **Local-first:** no account, subscription, telemetry, or built-in streaming services. Network folders are accessed as mounted SMB/NFS/WebDAV paths.
+
+## Platforms and output paths
+
+| Platform | Direct paths | What to know |
+|---|---|---|
+| **Linux** | ALSA `hw:`, Native DSD `DSD_U32_BE`, DoP | PipeWire/PulseAudio/ALSA plugins are treated as mixer paths, not as “direct hardware.” |
+| **Windows** | WASAPI shared/exclusive; ASIO in a `--features asio` build | A busy exclusive endpoint or unsupported format falls back to shared with a reason. The prebuilt Windows package is WASAPI-based; ASIO requires the Steinberg ASIO SDK and an external driver. |
+| **macOS** | CoreAudio shared/hog; DoP on the hog path | The CoreAudio hog/integer path is in the source tree; real-hardware macOS validation is still ongoing. Native DSD is not claimed on macOS. |
+
+ASIO drivers are not shipped with Shoal: they are external system components (a vendor driver or ASIO4ALL). In an ASIO-enabled build, Shoal lists installed drivers and can offer to install ASIO4ALL via WinGet or the official installer with signature verification.
 
 ## Download and install
 
@@ -39,27 +148,7 @@ Drop a music folder into Shoal and play the first track. Shoal plays files in fi
 
 All Linux packages target x86_64. [SHA-256 checksums](https://github.com/skarpsill/Shoal/releases/download/v0.6.0-beta.1/SHA256SUMS) are available for all seven packages.
 
-## Formats and audio output
-
-| Recordings | Support |
-|---|---|
-| Lossless | FLAC, ALAC, WAV, AIFF, WavPack (hybrid files require a correction file for lossless playback) |
-| Lossy | MP3, AAC, Ogg Vorbis |
-| DSD | DSF, DFF without DST compression, WavPack DSD |
-| Playlists | CUE, M3U/M3U8, PLS, XSPF, WPL, ASX |
-
-During folder scans, a CUE sheet expands into individual tracks with CUE metadata and playback of the selected segment of the audio file; M3U, PLS, XSPF, WPL and ASX import referenced audio files as individual library tracks. When a folder contains a playlist, the folder view shows the expanded tracks instead of the underlying audio file.
-
-Playing DSD over **DoP** requires a compatible DAC and a direct output path. Use the DAC’s volume control in this mode because Shoal bypasses software volume and EQ. If DoP is unavailable, Shoal converts DSD to PCM.
-
-### Experimental MP3
-
-The **“Audio → Experimental MP3”** tab enables fast real-time processing for `.mp3` files only; FLAC, WAV, AIFF, ALAC and DSD are untouched. This is **not restoration of lost data**: it changes the sound and the stream is no longer bit-perfect. An `MP3 DSP` badge appears on the signal card and in the transport, and turning the switch off or setting Strength to zero restores exact bypass.
-
-- **Presets:** Off, Soft and Medium.
-- **Strength** sets the dry/wet depth; **Softness** controls De-Harsh (attenuates only the harsh region above ~5 kHz); **Air** adds harmonic content above the codec cutoff (2× oversampling, no low/mid boost); **Character** sets exciter drive; **Ceiling** sets the look-ahead limiter from −3 to −0.1 dB.
-- **Cutoff** uses an automatic bitrate estimate (64 → 11 kHz, 128 → 16 kHz, 320 → 20 kHz) or a manual 8–20 kHz value. In automatic mode, MP3 files above 160 kbps stay bypassed until manual cutoff is enabled.
-- Settings are stored in `settings.json`; the selected tab is stored in `session.json`.
+Flatpak is the convenient path for Steam Deck and Flatpak-based systems; it outputs through the system audio server. For direct ALSA `hw:` and DoP, use a native package (Arch/DEB/RPM/AppImage).
 
 ## Build from source
 
@@ -79,3 +168,16 @@ For a one-off local check in Bash, run `./scripts/check-local.sh`. It checks for
 Packaging scripts number builds automatically: `0.6.1`, `0.6.2`, `0.6.3` and so on. The local counter is stored in `.package-build-number`; CI uses the GitHub Actions run number. Set `SHOAL_PACKAGE_VERSION=0.6.10` to choose a version explicitly. The base version in `Cargo.toml` is not changed.
 
 GitHub Actions builds packages for Linux, Windows and macOS. When a tag such as `v0.6.27` is pushed, its series must match `Cargo.toml` (`0.6`); packages take the version from the tag, and after successful checks a GitHub Release draft with seven packages and `SHA256SUMS` is created. While the base version in `Cargo.toml` has a prerelease suffix (`-beta`), the release is marked as a prerelease. Publish the draft manually after testing the packages.
+
+## Beta status and limitations
+
+- Shoal is in beta. Automated decoder, DSP, and signal-quality tests are in the repository; real-hardware validation is still ongoing.
+- Windows packages are unsigned; macOS packages are ad hoc signed and not yet notarized by Apple. SmartScreen and Gatekeeper may warn.
+- The prebuilt Windows package is WASAPI. ASIO is an optional source build with `--features asio`, the Steinberg ASIO SDK, and an installed external ASIO driver.
+- Native DSD is supported on Linux/ALSA. On Windows and macOS, DSD uses DoP on a direct path or FIR decoding to PCM.
+- DFF with DST compression is not supported; MQA is not unfolded.
+- The Room tab is a stub for future room correction, not a finished feature.
+
+## License
+
+Shoal is released under the [MIT License](LICENSE). Third-party components and their licenses are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
