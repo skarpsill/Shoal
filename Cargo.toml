@@ -10,6 +10,9 @@ default = []
 # Windows ASIO backend. Requires the Steinberg ASIO SDK via CPAL_ASIO_DIR, see README.md.
 asio = ["cpal/asio"]
 
+[lib]
+path = "src/lib.rs"
+
 [[bin]]
 name = "shoal"
 path = "src/main.rs"
@@ -27,6 +30,8 @@ unicode-bidi = "0.3.18"
 rtrb = "0.4.1"
 dirs = "7"
 rfd = "0.18"
+encoding_rs = "0.8.44"
+chardetng = "1.0.0"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 alsa = "0.11"
