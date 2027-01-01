@@ -31,6 +31,7 @@ fn translated_layouts() {
             .into_iter()
             .map(|v| (v, AudioTab::Output, 0))
             .chain([
+                (View::Library, AudioTab::Output, 1),
                 (View::Artists, AudioTab::Output, 1),
                 (View::Artists, AudioTab::Output, 2),
                 (View::Genres, AudioTab::Output, 1),
@@ -41,7 +42,8 @@ fn translated_layouts() {
             {
                 app.clear_detail_selections();
                 app.view = view;
-                if depth > 0 {
+                app.browser.active = view == View::Library && depth == 1;
+                if depth > 0 && view != View::Library {
                     let mut idx = 0;
                     if view != View::Albums {
                         let g = if view == View::Artists {

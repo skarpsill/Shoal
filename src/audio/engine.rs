@@ -338,7 +338,7 @@ impl AudioEngine {
         let mut fallback_notes: Vec<String> = Vec::new();
         let wants_native = settings.dsd_mode == DsdMode::Native;
         let wants_dop = matches!(settings.dsd_mode, DsdMode::Dop | DsdMode::Native);
-        if track.is_dsd() && wants_native && !track.is_segment() {
+        if track.is_dsd() && wants_native {
             if processing_requested && settings.dop_dsp_policy == DopDspPolicy::AutoPcm {
                 fallback_notes.push(format!(
                     "Native DSD: {}",
@@ -364,7 +364,11 @@ impl AudioEngine {
                         let muted = settings.volume.muted
                             || (settings.volume.mode == super::types::VolumeMode::Internal
                                 && settings.volume.level_db <= -59.9);
-                        let shared = Arc::new(NativeDsdShared::new(start_word, muted));
+                        let mut state = NativeDsdShared::new(start_word, muted);
+                        if track.is_segment() {
+                            state = state.with_segment(track.start_secs, duration, word_rate);
+                        }
+                        let shared = Arc::new(state);
                         match build_native_dsd_output(
                             &pcm_id,
                             word_rate,
@@ -561,7 +565,11 @@ impl AudioEngine {
             source_rate,
             &settings.output_format,
             false,
-        )?;
+        )
+        .map_err(|err| match &dop_fallback {
+            Some(reason) => format!("{reason}; PCM: {err}"),
+            None => err,
+        })?;
         let (out_rate, out_channels) = plan.layout();
         let start = clamp_start_secs(start_secs, duration);
         let mut player = SourcePlayer::with_audio(raw, out_rate, settings, start);

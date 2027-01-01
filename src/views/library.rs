@@ -1,9 +1,14 @@
+mod browser;
 use super::*;
 use crate::app::collection::{Collection, Sort};
 use crate::i18n::t;
 
 #[derive(Clone, Copy)]
 enum Action {
+    Remove,
+    Reveal,
+    Encoding,
+    Manage(usize),
     Play,
     Next,
     Queue,
@@ -17,6 +22,12 @@ fn actions(ui: &mut Ui, playlists: &[crate::model::Playlist], action: &mut Optio
         ("collection.next", Action::Next),
         ("collection.enqueue", Action::Queue),
         ("common.favorite", Action::Favorite),
+        ("encoding.title", Action::Encoding),
+        ("cat.tags", Action::Manage(0)),
+        ("cat.art", Action::Manage(1)),
+        ("cat.organize", Action::Manage(2)),
+        ("cat.reveal", Action::Reveal),
+        ("cat.remove", Action::Remove),
     ] {
         if ui.button(t(label)).clicked() {
             *action = Some(a);
@@ -78,6 +89,30 @@ impl ShoalApp {
     fn act_on_tracks(&mut self, ids: &[u64], action: Action) {
         let Some(&first) = ids.first() else { return };
         match action {
+            Action::Remove => self.catalog.prompt = Some((ids.to_vec(), None)),
+            Action::Reveal => {
+                if let Some(p) = self
+                    .library
+                    .track(first)
+                    .and_then(|t| t.path.as_ref())
+                    .and_then(|p| p.parent())
+                    .map(PathBuf::from)
+                {
+                    std::thread::spawn(move || {
+                        let _ = crate::diagnostics::open_in_file_manager(&p);
+                    });
+                }
+            }
+            Action::Encoding => {
+                self.encoding_window.scope = ids
+                    .iter()
+                    .filter_map(|id| self.library.track(*id)?.path.clone())
+                    .collect();
+                self.encoding_window.open = true;
+                self.encoding_window.auto_started = false;
+                self.encoding_window.plan = None;
+            }
+            Action::Manage(mode) => self.manage(ids, mode),
             Action::Play => self.play_collection(ids),
             Action::Favorite => {
                 self.library.favorite_many(&ids.iter().copied().collect());
@@ -104,12 +139,8 @@ impl ShoalApp {
                         }
                         n += 1;
                     };
-                    playlists.push(crate::model::Playlist {
-                        name,
-                        description: String::new(),
-                        track_ids: ids.to_vec(),
-                        seed: first as u32,
-                    });
+                    self.catalog.prompt = Some((ids.to_vec(), Some(name)));
+                    return;
                 }
                 self.persist_library();
             }
@@ -118,6 +149,13 @@ impl ShoalApp {
 
     // ── Library overview ──────────────────────────────────────────────
     pub(crate) fn view_library(&mut self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut self.browser.active, false, t("browse.overview"));
+            ui.selectable_value(&mut self.browser.active, true, t("browse.groups"));
+        });
+        if self.browser.active {
+            return self.group_browser(ui);
+        }
         let ctx = ui.ctx().clone();
         ScrollArea::vertical()
             .id_salt("aura_library_scroll")
@@ -436,10 +474,12 @@ impl ShoalApp {
             return false;
         };
         let tokens = crate::model::search_tokens(&self.search);
-        let visible: Vec<_> = ids
+        let mut visible: Vec<_> = ids
             .iter()
             .copied()
-            .filter(|id| self.library.matches_search_tokens(*id, &tokens))
+            .filter(|id| {
+                self.catalog.allows(*id) && self.library.matches_search_tokens(*id, &tokens)
+            })
             .collect();
         let salt = (
             "album_detail",
@@ -495,6 +535,24 @@ impl ShoalApp {
                     ui.label(crate::i18n::t("tracks.empty_title"));
                     return;
                 }
+                let selected: Vec<_> = visible
+                    .iter()
+                    .copied()
+                    .filter(|id| self.tools.selected.contains(id))
+                    .collect();
+                let targets = if selected.is_empty() {
+                    &visible
+                } else {
+                    &selected
+                };
+                ui.menu_button(format!("{} · {}", t("browse.edit"), targets.len()), |ui| {
+                    for (i, k) in ["cat.tags", "cat.art", "cat.organize"].iter().enumerate() {
+                        if ui.button(t(k)).clicked() {
+                            self.manage(targets, i);
+                            ui.close();
+                        }
+                    }
+                });
                 let disc = |id: &u64| self.library.track(*id).map_or(1, |t| t.disc_no.max(1));
                 let discs: Vec<_> = visible.iter().map(disc).collect();
                 let mut start = 0;
@@ -505,6 +563,8 @@ impl ShoalApp {
                         ui.add_space(8.);
                         ui.label(RichText::new(tr!("library.disc", disc = number)).color(GOLD));
                     }
+                    self.tools
+                        .sort_only(&self.library, &mut visible[start..end]);
                     ui.push_id(start, |ui| self.track_table(ui, &visible[start..end]));
                     start = end;
                 }
@@ -536,12 +596,15 @@ impl ShoalApp {
                 let group = self.group();
                 let mut indices: Vec<usize> =
                     group.map_or_else(|| (0..albums.len()).collect(), |g| g.album_indices.clone());
-                if !tokens.is_empty() {
+                if self.catalog.results.is_some() || !tokens.is_empty() {
                     indices.retain(|&i| {
                         group
                             .map_or(albums[i].track_ids.as_slice(), |g| g.album_tracks(i))
                             .iter()
-                            .any(|&id| self.library.matches_search_tokens(id, &tokens))
+                            .any(|&id| {
+                                self.catalog.allows(id)
+                                    && self.library.matches_search_tokens(id, &tokens)
+                            })
                     });
                 }
                 if indices.is_empty() {
@@ -660,7 +723,11 @@ impl ShoalApp {
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                let mut groups: Vec<&BrowseGroup> = self.groups().iter().collect();
+                let mut groups: Vec<&BrowseGroup> = self
+                    .groups()
+                    .iter()
+                    .filter(|g| g.track_ids.iter().any(|id| self.catalog.allows(*id)))
+                    .collect();
                 if !self.search.trim().is_empty() {
                     let q = self.search.trim().to_lowercase();
                     groups.retain(|a| group_label(&a.name).to_lowercase().contains(&q));
@@ -880,7 +947,18 @@ impl ShoalApp {
                     }
                 });
                 let mut ids = self.filtered_ids(self.track_filter);
+                ids.retain(|id| self.catalog.allows(*id));
                 self.tools.apply(&self.library, &mut ids);
+                if self
+                    .catalog
+                    .show_duplicates(ui, &self.library, &ids)
+                    .is_some_and(|id| {
+                        self.remove_track(id);
+                        true
+                    })
+                {
+                    return;
+                }
                 let mut action = None;
                 ui.horizontal(|ui| {
                     ui.set_min_height(32.);
@@ -985,6 +1063,17 @@ impl ShoalApp {
             return;
         }
         let ctx = ui.ctx().clone();
+        let mut sorted;
+        let ids = if !matches!(self.view, View::Tracks | View::Folders)
+            && self.selected_album.is_none()
+            && self.tools.sort.is_some()
+        {
+            sorted = ids.to_vec();
+            self.tools.sort_only(&self.library, &mut sorted);
+            sorted.as_slice()
+        } else {
+            ids
+        };
         ui.spacing_mut().item_spacing.y = 0.0;
         let w = ui.available_width();
         let pad = 12.0;
@@ -1021,7 +1110,7 @@ impl ShoalApp {
         let heart_cx = dur_x + dur_w + col_gap + heart_w * 0.5;
         let trash_cx = dur_x + dur_w + col_gap + heart_w + col_gap + trash_w * 0.5;
 
-        let interactive = self.view == View::Tracks;
+        let interactive = self.view != View::Folders;
         let mut context_action = None;
         let mut context_id = None;
         // header
@@ -1303,7 +1392,11 @@ impl ShoalApp {
                     let tf = medium(12.8);
                     let title = fit_text(
                         p,
-                        crate::model::display_tag(&track.title),
+                        &format!(
+                            "{}{}",
+                            if track.review_encoding { "⚠ " } else { "" },
+                            crate::model::display_tag(&track.title)
+                        ),
                         &tf,
                         title_w - 2.0,
                     );
@@ -1502,7 +1595,13 @@ impl ShoalApp {
                 } else {
                     return;
                 };
-                self.play_browse_track(id, queue);
+                self.play_browse_track(
+                    id,
+                    queue
+                        .into_iter()
+                        .filter(|id| self.catalog.allows(*id))
+                        .collect(),
+                );
             } else if Some(id) == self.current_id {
                 self.toggle_play();
             } else {

@@ -168,6 +168,14 @@ impl TrackTools {
             ids.retain(|&id| lib.track(id).is_some_and(|t| t.format == self.format));
         }
         self.collection.apply(lib, ids);
+        self.sort_only(lib, ids);
+        if !self.selected.is_empty() {
+            let visible: HashSet<_> = ids.iter().copied().collect();
+            self.selected.retain(|id| visible.contains(id));
+            self.anchor = self.anchor.filter(|id| visible.contains(id));
+        }
+    }
+    pub fn sort_only(&self, lib: &Library, ids: &mut [u64]) {
         if let Some((sort, desc)) = self.sort {
             let get = |id: &u64| lib.track(*id).unwrap();
             match sort {
@@ -185,11 +193,6 @@ impl TrackTools {
             if desc {
                 ids.reverse();
             }
-        }
-        if !self.selected.is_empty() {
-            let visible: HashSet<_> = ids.iter().copied().collect();
-            self.selected.retain(|id| visible.contains(id));
-            self.anchor = self.anchor.filter(|id| visible.contains(id));
         }
     }
 }

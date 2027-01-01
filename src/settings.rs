@@ -20,6 +20,8 @@ pub(crate) struct AppSettings {
     pub language: String,
     pub show_quality: bool,
     pub updates: crate::updates::Preferences,
+    pub decoding: Decoding,
+    pub grouping: crate::grouping::Preferences,
     pub button_tips: bool,
     pub audio: AudioSettings,
 }
@@ -31,6 +33,8 @@ impl Default for AppSettings {
             language: "ru".into(),
             show_quality: true,
             updates: Default::default(),
+            decoding: Default::default(),
+            grouping: Default::default(),
             button_tips: true,
             audio: AudioSettings::default(),
         }
@@ -250,4 +254,62 @@ mod tests {
         assert_eq!(loaded.audio.dsd_pcm_ratio, crate::audio::DsdPcmRatio::X8);
         assert!(dir.0.join("settings.json").is_file());
     }
+}
+
+pub const ENCODINGS: [&str; 5] = ["Auto", "windows-1251", "Shift_JIS", "EUC-JP", "UTF-8"];
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Decoding {
+    pub auto: bool,
+    pub cue: usize,
+    pub playlist: usize,
+}
+impl Default for Decoding {
+    fn default() -> Self {
+        Self {
+            auto: true,
+            cue: 0,
+            playlist: 0,
+        }
+    }
+}
+static DECODING: std::sync::RwLock<Decoding> = std::sync::RwLock::new(Decoding {
+    auto: true,
+    cue: 0,
+    playlist: 0,
+});
+impl Decoding {
+    pub fn install(self) {
+        if let Ok(mut d) = DECODING.write() {
+            *d = self
+        }
+    }
+}
+pub fn repair_enabled() -> bool {
+    DECODING.read().map_or(true, |d| d.auto)
+}
+pub fn decode_list(path: &Path, bytes: &[u8]) -> String {
+    use shoal::playlist_text::*;
+    let d = DECODING.read().map(|v| *v).unwrap_or_default();
+    let kind = PlaylistKind::from_path(path);
+    let index = if matches!(kind, PlaylistKind::Cue) {
+        d.cue
+    } else {
+        d.playlist
+    };
+    let Some(enc) = ENCODINGS
+        .get(index)
+        .and_then(|s| encoding_rs::Encoding::for_label(s.as_bytes()))
+    else {
+        return crate::playlists::decode_text(bytes);
+    };
+    decode_playlist_text_with_options(
+        bytes,
+        kind,
+        &DecodeOptions {
+            fallback_encoding: enc,
+            ..Default::default()
+        },
+    )
+    .into_text()
 }

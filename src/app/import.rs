@@ -39,6 +39,10 @@ impl ShoalApp {
     }
     // ── Scanning / importing ──────────────────────────────────────────
     pub(super) fn start_scan(&mut self, paths: Vec<PathBuf>, label: String) {
+        if self.manager.busy() || self.encoding_window.writing.is_some() {
+            self.show_toast(crate::i18n::t("cat.busy"), ToastKind::Info);
+            return;
+        }
         let mut existing: Vec<PathBuf> = Vec::new();
         let mut missing = false;
         for p in paths {

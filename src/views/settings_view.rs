@@ -536,6 +536,31 @@ impl ShoalApp {
                     });
                 ui.add_space(14.);
                 line(ui, "updates.title", bold(18.), TEXT);
+                ui.collapsing(t("encoding.title"), |ui| {
+                    ui.label(t("encoding.subtitle"));
+                    let before = self.decoding;
+                    ui.checkbox(&mut self.decoding.auto, t("cat.repair"));
+                    for (k, value) in [
+                        ("CUE", &mut self.decoding.cue),
+                        ("M3U / PLS", &mut self.decoding.playlist),
+                    ] {
+                        ui.horizontal(|ui| {
+                            ui.label(k);
+                            *value = (*value).min(4);
+                            crate::catalog::combo(ui, k, value, &crate::settings::ENCODINGS);
+                        });
+                    }
+                    if before != self.decoding {
+                        self.decoding.install();
+                        self.mark_settings_dirty();
+                    }
+                    if ui.button(t("encoding.title")).clicked() {
+                        self.encoding_window.scope.clear();
+                        self.encoding_window.plan = None;
+                        self.encoding_window.open = true;
+                        self.encoding_window.auto_started = false;
+                    }
+                });
                 self.update_settings(ui, width);
             });
         if let Some(code) = select {

@@ -24,9 +24,9 @@ use crate::audio::formats::{
 };
 use crate::playlists;
 
-const DEFAULT_TITLE: &str = "Без названия";
-const DEFAULT_ARTIST: &str = "Неизвестный исполнитель";
-const DEFAULT_ALBUM: &str = "Без альбома";
+pub(crate) const DEFAULT_TITLE: &str = "Без названия";
+pub(crate) const DEFAULT_ARTIST: &str = "Неизвестный исполнитель";
+pub(crate) const DEFAULT_ALBUM: &str = "Без альбома";
 const DEFAULT_GENRE: &str = "Без жанра";
 
 const MAX_SCAN_DEPTH: u8 = 8;
@@ -84,6 +84,10 @@ pub struct Track {
     pub date_added: u64,
     #[serde(default)]
     pub tags_scanned: bool,
+    #[serde(default)]
+    pub title_from_filename: bool,
+    #[serde(default)]
+    pub review_encoding: bool,
 
     pub title: String,
     pub artist: String,
@@ -139,7 +143,7 @@ pub struct FileStamp {
 }
 
 // A file number is scoped to its volume and can be reused after deletion.
-fn file_identity(_path: &Path, _meta: &fs::Metadata) -> Option<(u64, u64, u64)> {
+pub(crate) fn file_identity(_path: &Path, _meta: &fs::Metadata) -> Option<(u64, u64, u64)> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
@@ -233,7 +237,7 @@ pub(crate) fn unix_time() -> u64 {
         .as_secs()
 }
 
-fn metadata_stamp(meta: &fs::Metadata) -> FileStamp {
+pub(crate) fn metadata_stamp(meta: &fs::Metadata) -> FileStamp {
     let mtime = meta
         .modified()
         .ok()
@@ -255,7 +259,7 @@ impl Track {
         }
     }
 
-    fn album_key(&self) -> String {
+    pub(crate) fn album_key(&self) -> String {
         let name = self.effective_album_artist().to_lowercase();
         format!(
             "{}:{}|{}",
@@ -265,7 +269,7 @@ impl Track {
         )
     }
 
-    fn inherit_history(&mut self, old: &Track) {
+    pub(crate) fn inherit_history(&mut self, old: &Track) {
         self.favorite = old.favorite;
         self.rating = old.rating;
         self.play_count = old.play_count;
@@ -298,6 +302,15 @@ impl Track {
         self.is_cue_track() || self.start_secs > 0.0
     }
 
+    pub(crate) fn update_stamp(&mut self, p: &Path) -> std::io::Result<()> {
+        let m = p.metadata()?;
+        let s = metadata_stamp(&m);
+        self.file_size = s.size;
+        self.file_mtime_secs = s.mtime_secs;
+        self.file_mtime_nanos = s.mtime_nanos;
+        self.file_identity = file_identity(p, &m);
+        Ok(())
+    }
     pub fn file_stamp(&self) -> FileStamp {
         FileStamp {
             size: self.file_size,
@@ -592,6 +605,10 @@ pub struct Library {
     pub tracks: Vec<Track>,
     pub next_id: u64,
     pub playlists: Vec<Playlist>,
+    #[serde(default)]
+    pub user_lists: Vec<crate::catalog::List>,
+    #[serde(skip)]
+    pub catalog_revision: u64,
     /// User-selected library root folders (canonical absolute paths).
     #[serde(default)]
     pub roots: Vec<PathBuf>,
@@ -615,6 +632,8 @@ pub struct Library {
     pub(crate) genres_cache: OnceLock<Vec<BrowseGroup>>,
     #[serde(skip)]
     pub(crate) folders_cache: OnceLock<Vec<FolderGroup>>,
+    #[serde(skip)]
+    pub(crate) group_page: Option<(crate::grouping::Query, Arc<crate::grouping::Page>)>,
     #[serde(skip)]
     pub(crate) smart_cache: OnceLock<Vec<SmartPlaylist>>,
     #[serde(skip)]
@@ -813,12 +832,14 @@ impl Library {
     }
 
     fn invalidate_caches(&mut self) {
+        self.catalog_revision = self.catalog_revision.wrapping_add(1);
         self.id_index.take();
         self.search_text.take();
         self.albums_cache.take();
         self.artists_cache.take();
         self.genres_cache.take();
         self.folders_cache.take();
+        self.group_page = None;
         self.smart_cache.take();
         self.stats_cache.take();
     }
@@ -880,6 +901,7 @@ impl Library {
 
     // Listening history is not part of the text or collection indexes.
     pub fn record_play(&mut self, id: u64) -> bool {
+        self.catalog_revision = self.catalog_revision.wrapping_add(1);
         let Some(i) = self.index_of(id) else {
             return false;
         };
@@ -889,6 +911,7 @@ impl Library {
         true
     }
     pub fn record_skip(&mut self, id: u64) -> bool {
+        self.catalog_revision = self.catalog_revision.wrapping_add(1);
         let Some(i) = self.index_of(id) else {
             return false;
         };
@@ -897,6 +920,7 @@ impl Library {
         true
     }
     pub fn set_rating(&mut self, id: u64, rating: u8) -> bool {
+        self.catalog_revision = self.catalog_revision.wrapping_add(1);
         let Some(i) = self.index_of(id) else {
             return false;
         };
@@ -906,6 +930,7 @@ impl Library {
 
     /// Toggle/update favourite without invalidating the derived/search caches.
     pub(crate) fn favorite_many(&mut self, ids: &HashSet<u64>) {
+        self.catalog_revision = self.catalog_revision.wrapping_add(1);
         let add = self
             .tracks
             .iter()
@@ -918,6 +943,7 @@ impl Library {
         self.stats_cache.take();
     }
     pub fn set_favorite(&mut self, id: u64, favorite: bool) -> bool {
+        self.catalog_revision = self.catalog_revision.wrapping_add(1);
         let Some(idx) = self.index_of(id) else {
             return false;
         };
@@ -1603,14 +1629,19 @@ impl Library {
 
     /// Remove a track from the library and every playlist.
     pub fn remove_track(&mut self, id: u64) -> bool {
+        self.remove_many(&std::collections::HashSet::from([id]))
+    }
+    pub(crate) fn remove_many(&mut self, ids: &std::collections::HashSet<u64>) -> bool {
         let before = self.tracks.len();
-        self.tracks.retain(|t| t.id != id);
+        self.tracks.retain(|t| !ids.contains(&t.id));
         if self.tracks.len() == before {
             return false;
         }
         self.invalidate_caches();
         for playlist in &mut self.playlists {
-            playlist.track_ids.retain(|track_id| *track_id != id);
+            playlist
+                .track_ids
+                .retain(|track_id| !ids.contains(track_id));
         }
         true
     }
@@ -3312,7 +3343,7 @@ impl<'a> PlaylistScan<'a> {
         if read.is_err() || bytes.len() as u64 > available {
             return None;
         }
-        Some(playlists::decode_text(&bytes))
+        Some(crate::settings::decode_list(path, &bytes))
     }
     fn audio(&mut self, path: &Path, ext: &str) -> Option<&Track> {
         self.audio
@@ -3391,6 +3422,7 @@ fn expand_playlist(
         track.playlist_path = Some(path.to_path_buf());
         if track.title == DEFAULT_TITLE {
             if let Some(title) = entry.title {
+                track.title_from_filename = false;
                 track.title = title;
             }
         }
@@ -3481,6 +3513,7 @@ fn scan_cue_file(path: &Path, text: &str, scan: &mut PlaylistScan<'_>) -> Option
             {
                 track.album_artist = artist.clone();
             }
+            track.title_from_filename = false;
             track.title = tracks[i]
                 .title
                 .clone()
@@ -3544,6 +3577,13 @@ fn clean_tag(value: Option<std::borrow::Cow<'_, str>>) -> Option<String> {
         .filter(|text| !text.is_empty())
 }
 
+pub(crate) fn refresh_file(path: &Path) -> Option<Track> {
+    read_track_with_stamp(
+        path,
+        &path.extension()?.to_str()?.to_ascii_lowercase(),
+        metadata_stamp(&path.metadata().ok()?),
+    )
+}
 fn read_track_with_stamp(path: &Path, ext: &str, stamp: FileStamp) -> Option<Track> {
     // Cover art is decoded lazily only for visible rows. Skipping picture
     // payloads here avoids reading megabytes of embedded art per file while
@@ -3657,7 +3697,9 @@ fn read_track_with_stamp(path: &Path, ext: &str, stamp: FileStamp) -> Option<Tra
         .as_ref()
         .and_then(|tagged| tagged.primary_tag().or_else(|| tagged.first_tag()));
 
-    let title = clean_tag(tag.and_then(|t| t.title()))
+    let tagged_title = clean_tag(tag.and_then(|t| t.title()));
+    let title_from_filename = tagged_title.is_none();
+    let title = tagged_title
         .or_else(|| {
             path.file_stem()
                 .and_then(|stem| stem.to_str())
@@ -3679,6 +3721,37 @@ fn read_track_with_stamp(path: &Path, ext: &str, stamp: FileStamp) -> Option<Tra
         .map(|number| number.min(u32::from(u16::MAX)) as u16)
         .unwrap_or(0);
 
+    let (mut title, mut artist, mut album, mut genre) = (title, artist, album, genre);
+    let mut review_encoding = false;
+    if ext == "mp3" && crate::settings::repair_enabled() {
+        use shoal::legacy_text::{
+            decode_id3_field, detect_id3_legacy_detailed, latin1_bytes, repair_unicode_mojibake,
+        };
+        let raw: Vec<_> = [&title, &artist, &album, &genre]
+            .into_iter()
+            .skip(usize::from(title_from_filename))
+            .filter_map(|v| latin1_bytes(v))
+            .collect();
+        let guess = detect_id3_legacy_detailed(&raw);
+        let certain = guess.confidence() == Some(shoal::legacy_text::RepairConfidence::High);
+        review_encoding = guess.is_needs_review() || (guess.encoding().is_some() && !certain);
+        let encoding = guess.encoding().filter(|_| certain);
+        for (i, v) in [&mut title, &mut artist, &mut album, &mut genre]
+            .into_iter()
+            .enumerate()
+        {
+            if i == 0 && title_from_filename {
+                continue;
+            }
+            if let Some(fixed) = repair_unicode_mojibake(v) {
+                *v = fixed.text;
+            } else if let Some(fixed) =
+                encoding.and_then(|enc| decode_id3_field(&latin1_bytes(v)?, enc))
+            {
+                *v = fixed;
+            }
+        }
+    }
     let format = if ext == "dsf" || ext == "dff" || wavpack_dsd {
         dsd_format_name(sample_rate).to_string()
     } else if flac_mqa {
@@ -3714,6 +3787,8 @@ fn read_track_with_stamp(path: &Path, ext: &str, stamp: FileStamp) -> Option<Tra
         sort_album: value(AlbumTitleSortOrder).to_owned(),
         sort_album_artist: value(AlbumArtistSortOrder).to_owned(),
         tags_scanned: true,
+        title_from_filename,
+        review_encoding,
         id: 0,
         title,
         artist,

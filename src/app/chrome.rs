@@ -93,7 +93,7 @@ impl ShoalApp {
                 View::Playlists,
                 Icon::Playlist,
                 crate::i18n::t("view.playlists.title"),
-                Some(self.library.playlists.len()),
+                Some(self.library.playlists.len() + self.library.user_lists.len()),
             ),
             (
                 View::Favorites,
@@ -106,9 +106,22 @@ impl ShoalApp {
             nav.retain(|(view, _, _, _)| *view != View::NowPlaying);
         }
         let mut go_view = None;
+        let mut groups = false;
         for (view, icon, label, badge) in nav {
             if self.nav_item(ui, view, icon, label, badge) {
                 go_view = Some(view);
+            }
+            if view == View::Library
+                && self.nav_item(
+                    ui,
+                    View::Library,
+                    Icon::Album,
+                    crate::i18n::t("browse.groups"),
+                    None,
+                )
+            {
+                go_view = Some(View::Library);
+                groups = true;
             }
         }
         ui.add_space(12.0);
@@ -132,6 +145,9 @@ impl ShoalApp {
         if let Some(v) = go_view {
             if v != self.view || matches!(v, View::Artists | View::Genres | View::Albums) {
                 self.clear_detail_selections();
+            }
+            if v == View::Library {
+                self.browser.active = groups;
             }
             self.view = v;
         }
@@ -326,7 +342,9 @@ impl ShoalApp {
     ) -> bool {
         let width = ui.available_width();
         let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 37.0), Sense::click());
-        let active = self.view == view;
+        let active = self.view == view
+            && (view != View::Library
+                || self.browser.active == (label == crate::i18n::t("browse.groups")));
         let rtl = crate::i18n::current().code == "ar";
         let hovered = resp.hovered();
         if hovered {

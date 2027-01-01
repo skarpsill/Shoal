@@ -400,6 +400,12 @@ fn write_cover_cache(dir: &Path, library: &Library) {
 }
 
 /// Write one cached cover (called lazily when a visible row loads embedded art).
+pub(crate) fn has_cached_cover(id: u64) -> bool {
+    cover_cache_path(&data_dir(), id).is_file()
+}
+pub(crate) fn cache_if_absent(id: u64, art: &CoverArt) {
+    let _ = write_picture(&data_dir(), id, art, false);
+}
 pub(crate) fn save_cached_cover(track_id: u64, art: &CoverArt) {
     let _ = save_cached_cover_to(&data_dir(), track_id, art);
 }
@@ -409,6 +415,9 @@ pub(crate) fn save_cached_cover_to(
     track_id: u64,
     art: &CoverArt,
 ) -> Result<(), String> {
+    write_picture(dir, track_id, art, true)
+}
+fn write_picture(dir: &Path, track_id: u64, art: &CoverArt, replace: bool) -> Result<(), String> {
     if art.size[0] == 0 || art.size[1] == 0 {
         return Ok(());
     }
@@ -426,9 +435,18 @@ pub(crate) fn save_cached_cover_to(
         art.rgba.as_ref().clone(),
     )
     .ok_or_else(|| "invalid cover image size".to_string())?;
+    let temp =
+        tempfile::NamedTempFile::new_in(path.parent().unwrap()).map_err(|e| e.to_string())?;
     image
-        .save(&path)
-        .map_err(|e| format!("cover cache write: {e}"))
+        .save_with_format(temp.path(), image::ImageFormat::Png)
+        .map_err(|e| e.to_string())?;
+    if replace {
+        temp.persist(path)
+    } else {
+        temp.persist_noclobber(path)
+    }
+    .map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 /// Load a cached cover image for `track_id`, if one was written on save.

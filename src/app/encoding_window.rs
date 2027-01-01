@@ -1,9 +1,6 @@
 //! Dedicated metadata encoding repair window.
 //!
-//! This is its own overlay window styled with the Shoal theme and widgets. It
-//! is intentionally not linked from a player button yet (the user asked to
-//! add that later); it can be opened with `--encoding-repair` or
-//! `SHOAL_ENCODING_REPAIR=1`.
+//! Open from Settings, selected tracks or --encoding-repair.
 
 use super::*;
 use std::collections::{BTreeMap, HashMap};
@@ -30,12 +27,24 @@ pub(crate) fn open_on_start() -> bool {
             .unwrap_or(false)
 }
 
-pub(crate) const MANUAL_ENCODINGS: [(&str, Option<&'static encoding_rs::Encoding>); 5] = [
+pub(crate) const MANUAL_ENCODINGS: [(&str, Option<&'static encoding_rs::Encoding>); 17] = [
     ("auto", None),
     ("windows-1251", Some(encoding_rs::WINDOWS_1251)),
     ("shift_jis", Some(encoding_rs::SHIFT_JIS)),
     ("euc-jp", Some(encoding_rs::EUC_JP)),
     ("utf-8", Some(encoding_rs::UTF_8)),
+    ("windows-1250", Some(encoding_rs::WINDOWS_1250)),
+    ("windows-1252", Some(encoding_rs::WINDOWS_1252)),
+    ("windows-1253", Some(encoding_rs::WINDOWS_1253)),
+    ("windows-1254", Some(encoding_rs::WINDOWS_1254)),
+    ("windows-1255", Some(encoding_rs::WINDOWS_1255)),
+    ("windows-1256", Some(encoding_rs::WINDOWS_1256)),
+    ("windows-1257", Some(encoding_rs::WINDOWS_1257)),
+    ("windows-1258", Some(encoding_rs::WINDOWS_1258)),
+    ("koi8-r", Some(encoding_rs::KOI8_R)),
+    ("ibm866", Some(encoding_rs::IBM866)),
+    ("iso-8859-5", Some(encoding_rs::ISO_8859_5)),
+    ("euc-kr", Some(encoding_rs::EUC_KR)),
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -77,6 +86,7 @@ pub(crate) struct EncodingWindowState {
     scan_rx: Option<Receiver<RepairPlan>>,
     scan_cancel: Option<Arc<AtomicBool>>,
     progress_slot: Option<Arc<Mutex<Option<ScanProgress>>>>,
+    pub(crate) scope: Vec<PathBuf>,
     pub(crate) scan_roots: Vec<PathBuf>,
     pub(crate) auto_started: bool,
     pub(crate) search: String,
@@ -87,6 +97,7 @@ pub(crate) struct EncodingWindowState {
     pub(crate) manual_encoding: usize,
     pub(crate) backup: bool,
     pub(crate) confirm_apply: bool,
+    pub(super) writing: Option<Receiver<(ApplyReport, HashMap<PathBuf, crate::model::Track>)>>,
     pub(crate) apply_report: Option<ApplyReport>,
     pub(crate) status_line: Option<String>,
 }
@@ -102,6 +113,7 @@ impl Default for EncodingWindowState {
             scan_rx: None,
             scan_cancel: None,
             progress_slot: None,
+            scope: vec![],
             scan_roots: Vec::new(),
             auto_started: false,
             search: String::new(),
@@ -112,6 +124,7 @@ impl Default for EncodingWindowState {
             manual_encoding: 0,
             backup: true,
             confirm_apply: false,
+            writing: None,
             apply_report: None,
             status_line: None,
         }
@@ -138,8 +151,9 @@ impl ShoalApp {
         let mut first_interesting: Option<PathBuf> = None;
         if let Some(plan) = &state.plan {
             for item in &plan.items {
-                let can_select =
-                    matches!(item.status, ScanStatus::Candidate | ScanStatus::NeedsReview);
+                let can_select = item.status == ScanStatus::Candidate
+                    && item.confidence == shoal::tag_repair::Confidence::High
+                    && state.manual_encoding == 0;
                 if can_select {
                     state.selected_files.insert(item.absolute_path.clone());
                     if first_interesting.is_none() && item.status == ScanStatus::Candidate {
@@ -176,7 +190,9 @@ impl ShoalApp {
         self.encoding_window.progress = None;
         self.encoding_window.scan_error = None;
         self.encoding_window.confirm_apply = false;
-        let roots = if self.library.roots.is_empty() {
+        let roots = if !self.encoding_window.scope.is_empty() {
+            self.encoding_window.scope.clone()
+        } else if self.library.roots.is_empty() {
             Vec::new()
         } else {
             self.library.roots.clone()
@@ -205,7 +221,13 @@ impl ShoalApp {
         });
         self.encoding_window.scan_cancel = Some(control.cancel_handle());
         self.encoding_window.scanning = true;
-        let options = ScanOptions::default();
+        let options = ScanOptions {
+            forced_encoding: MANUAL_ENCODINGS[self.encoding_window.manual_encoding].1,
+            ..Default::default()
+        };
+        self.encoding_window.plan = None;
+        self.encoding_window.selected_files.clear();
+        self.encoding_window.field_selected.clear();
         let (tx, rx) = channel::<RepairPlan>();
         std::thread::spawn(move || {
             let plan = scan_paths_with_control(&roots, &options, &control);
@@ -264,55 +286,7 @@ impl ShoalApp {
     }
 
     fn encoding_selection_counts(&self) -> (usize, usize, bool) {
-        let Some(plan) = &self.encoding_window.plan else {
-            return (0, 0, false);
-        };
-        let manual = MANUAL_ENCODINGS[self
-            .encoding_window
-            .manual_encoding
-            .min(MANUAL_ENCODINGS.len() - 1)]
-        .1;
-        let mut files = 0usize;
-        let mut fields = 0usize;
-        let mut needs_manual = false;
-        for item in &plan.items {
-            if !self
-                .encoding_window
-                .selected_files
-                .contains(&item.absolute_path)
-            {
-                continue;
-            }
-            match item.status {
-                ScanStatus::Candidate => {
-                    let flags = self.encoding_window.field_selected.get(&item.absolute_path);
-                    let selected = item
-                        .changes
-                        .iter()
-                        .enumerate()
-                        .filter(|(index, _)| {
-                            flags
-                                .and_then(|values| values.get(*index))
-                                .copied()
-                                .unwrap_or(true)
-                        })
-                        .count();
-                    if selected > 0 {
-                        files += 1;
-                        fields += selected;
-                    }
-                }
-                ScanStatus::NeedsReview => {
-                    if manual.is_some() {
-                        files += 1;
-                    } else {
-                        needs_manual = true;
-                    }
-                }
-                _ => {}
-            }
-        }
-        (files, fields, needs_manual)
+        encoding_confirmation_counts(&self.encoding_window, self.encoding_window.plan.as_ref())
     }
 
     fn request_encoding_apply(&mut self) {
@@ -329,14 +303,13 @@ impl ShoalApp {
     }
 
     fn apply_encoding_selection(&mut self) {
-        let Some(plan) = self.encoding_window.plan.clone() else {
+        if self.manager.busy() || self.scanning || self.encoding_window.writing.is_some() {
+            self.show_toast(crate::i18n::t("cat.busy"), ToastKind::Info);
+            return;
+        }
+        let Some(plan) = self.encoding_window.plan.as_ref() else {
             return;
         };
-        let manual_index = self
-            .encoding_window
-            .manual_encoding
-            .min(MANUAL_ENCODINGS.len() - 1);
-        let manual = MANUAL_ENCODINGS[manual_index].1;
         let mut items = Vec::new();
         for item in &plan.items {
             if !self
@@ -368,9 +341,6 @@ impl ShoalApp {
                     selected.changes = changes;
                     items.push(selected);
                 }
-                ScanStatus::NeedsReview if manual.is_some() => {
-                    items.push(item.clone());
-                }
                 _ => {}
             }
         }
@@ -387,35 +357,78 @@ impl ShoalApp {
         };
         let options = ApplyOptions {
             backup_dir,
-            force_encoding: manual,
-            include_needs_review: manual.is_some(),
             ..ApplyOptions::default()
         };
         let selected_plan = RepairPlan {
             roots: plan.roots.clone(),
-            summary: plan.summary,
+            summary: plan.summary.clone(),
             items,
             cancelled: false,
         };
-        let report = apply_plan(&selected_plan, &options);
+        let (tx, rx) = channel();
+        self.encoding_window.writing = Some(rx);
+        std::thread::spawn(move || {
+            let report = apply_plan(&selected_plan, &options);
+            let tracks = report
+                .items
+                .iter()
+                .filter(|i| i.status == ApplyStatus::Applied)
+                .filter_map(|i| {
+                    let path = &i.absolute_path;
+                    Some((path.clone(), crate::model::refresh_file(path)?))
+                })
+                .collect();
+            let _ = tx.send((report, tracks));
+        });
+    }
+
+    fn finish_encoding_apply(
+        &mut self,
+        report: ApplyReport,
+        refreshed: HashMap<PathBuf, crate::model::Track>,
+    ) {
         let summary = tr!(
             "encoding.applied_summary",
             applied = report.summary.applied,
             skipped = report.summary.skipped,
             errors = report.summary.errors
         );
-        let applied = report.summary.applied;
+        let paths: std::collections::HashSet<_> = report
+            .items
+            .iter()
+            .filter(|item| item.status == shoal::tag_repair::ApplyStatus::Applied)
+            .map(|it| it.absolute_path.clone())
+            .collect();
+        let mut changed = false;
+        for old in &mut self.library.tracks {
+            let Some(path) = old.path.as_ref() else {
+                continue;
+            };
+            if paths.contains(path) && !old.is_segment() {
+                if let Some(mut x) = refreshed.get(path).cloned() {
+                    x.inherit_history(old);
+                    x.id = old.id;
+                    x.playlist_path = old.playlist_path.clone();
+                    x.loudness_lufs = old.loudness_lufs;
+                    x.peak_level = old.peak_level;
+                    *old = x;
+                    changed = true;
+                }
+            }
+        }
+        if changed {
+            self.library.rebuild_folder_tree();
+            self.persist_library();
+        }
+
         self.encoding_window.apply_report = Some(report);
         self.encoding_window.status_line = Some(summary);
-        let roots = plan.roots.clone();
-        if applied > 0 && !roots.is_empty() {
-            self.start_scan(
-                roots.clone(),
-                crate::i18n::t("encoding.rescan_label").to_owned(),
-            );
-        }
-        if !roots.is_empty() {
+        self.encoding_window.manual_encoding = 0;
+        if !paths.is_empty() {
+            let previous =
+                std::mem::replace(&mut self.encoding_window.scope, paths.into_iter().collect());
             self.start_encoding_scan();
+            self.encoding_window.scope = previous;
         }
     }
 
@@ -423,6 +436,29 @@ impl ShoalApp {
     pub(super) fn draw_encoding_window(&mut self, ctx: &Context) {
         if !self.encoding_window.open {
             return;
+        }
+        if let Some(rx) = &self.encoding_window.writing {
+            match rx.try_recv() {
+                Ok((report, tracks)) => {
+                    self.encoding_window.writing = None;
+                    self.finish_encoding_apply(report, tracks);
+                }
+                Err(TryRecvError::Empty) => {
+                    egui::Modal::new(Id::unique("encoding_write")).show(ctx, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            ui.label(crate::i18n::t("encoding.apply"));
+                        });
+                    });
+                    ctx.request_repaint_after(Duration::from_millis(50));
+                    return;
+                }
+                Err(TryRecvError::Disconnected) => {
+                    self.encoding_window.writing = None;
+                    self.encoding_window.status_line =
+                        Some(crate::i18n::t("encoding.scan_failed").to_owned());
+                }
+            }
         }
         self.poll_encoding_scan();
         if !self.encoding_window.auto_started {
@@ -444,6 +480,7 @@ impl ShoalApp {
         );
 
         let mut actions = EncodingActions::default();
+        let prior_encoding = self.encoding_window.manual_encoding;
         let plan_owned = self.encoding_window.plan.take();
         let state = &mut self.encoding_window;
 
@@ -590,13 +627,46 @@ impl ShoalApp {
         }
 
         self.encoding_window.plan = plan_owned;
+        if prior_encoding != self.encoding_window.manual_encoding {
+            let old = self.encoding_window.scope.clone();
+            if self.encoding_window.manual_encoding != 0 {
+                // Never force an encoding across unrelated files in the library.
+                let targets: Vec<_> = if let Some(path) = self
+                    .encoding_window
+                    .selected
+                    .as_ref()
+                    .filter(|p| !self.encoding_window.selected_files.contains(*p))
+                {
+                    vec![path.clone()]
+                } else {
+                    self.encoding_window
+                        .selected_files
+                        .iter()
+                        .cloned()
+                        .collect()
+                };
+                if targets.is_empty() {
+                    self.encoding_window.manual_encoding = prior_encoding;
+                    return;
+                }
+                self.encoding_window.scope = targets;
+            }
+            self.start_encoding_scan();
+            self.encoding_window.scope = old;
+            return;
+        }
 
         if actions.close {
+            self.encoding_window.manual_encoding = 0;
+            self.encoding_window.plan = None;
+            self.encoding_window.scope.clear();
             self.cancel_encoding_scan();
             self.encoding_window.open = false;
             self.encoding_window.auto_started = false;
+            return;
         }
         if actions.scan {
+            self.encoding_window.manual_encoding = 0;
             self.encoding_window.status_line = None;
             self.start_encoding_scan();
         }
@@ -1483,7 +1553,7 @@ fn encoding_confirmation_counts(
     let Some(plan) = plan else {
         return (0, 0, false);
     };
-    let manual = MANUAL_ENCODINGS[state.manual_encoding.min(MANUAL_ENCODINGS.len() - 1)].1;
+
     let mut files = 0usize;
     let mut fields = 0usize;
     let mut needs_manual = false;
@@ -1510,13 +1580,7 @@ fn encoding_confirmation_counts(
                     fields += selected;
                 }
             }
-            ScanStatus::NeedsReview => {
-                if manual.is_some() {
-                    files += 1;
-                } else {
-                    needs_manual = true;
-                }
-            }
+            ScanStatus::NeedsReview => needs_manual = true,
             _ => {}
         }
     }
@@ -1791,6 +1855,73 @@ mod tests {
             }
             labels.push((text_value, visible));
         }
+    }
+
+    #[test]
+    #[ignore = "Run with SHOAL_DEMO=1 and isolated SHOAL_DATA_DIR"]
+    fn encoding_window_apply_roundtrip() {
+        assert_eq!(std::env::var("SHOAL_DEMO").as_deref(), Ok("1"));
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("legacy.mp3");
+        let mut frame = vec![0; 417];
+        frame[..4].copy_from_slice(&[255, 251, 144, 0]);
+        let mut bytes = frame.repeat(2);
+        let mut tag = [0u8; 128];
+        tag[..3].copy_from_slice(b"TAG");
+        let text = "Спокойная ночь";
+        let (raw, _, _) = encoding_rs::WINDOWS_1251.encode(text);
+        tag[3..3 + raw.len()].copy_from_slice(&raw);
+        bytes.extend_from_slice(&tag);
+        std::fs::write(&path, &bytes).unwrap();
+        let mut app = ShoalApp::new(
+            &CreationContext::_new_kittest(Context::default()),
+            Some("unused.png".into()),
+        );
+        app.encoding_window.plan = Some(sample_plan());
+        app.reset_encoding_selection();
+        assert_eq!(app.encoding_selection_counts(), (1, 4, false));
+        app.encoding_window.manual_encoding = 1;
+        app.reset_encoding_selection();
+        assert!(app.encoding_window.selected_files.is_empty());
+        app.encoding_window.manual_encoding = 0;
+        app.encoding_window.scope = vec![path.clone()];
+        app.start_encoding_scan();
+        let wait = |app: &mut ShoalApp| {
+            let start = std::time::Instant::now();
+            while app.encoding_window.scanning {
+                app.poll_encoding_scan();
+                assert!(start.elapsed() < Duration::from_secs(10));
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        wait(&mut app);
+        assert_eq!(app.encoding_selection_counts().0, 1);
+        app.request_encoding_apply();
+        assert!(app.encoding_window.confirm_apply);
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        app.encoding_window.backup = false;
+        app.apply_encoding_selection();
+        let (report, tracks) = app
+            .encoding_window
+            .writing
+            .take()
+            .unwrap()
+            .recv_timeout(Duration::from_secs(10))
+            .unwrap();
+        assert_eq!(report.summary.applied, 1);
+        app.finish_encoding_apply(report, tracks);
+        wait(&mut app);
+        assert_eq!(app.encoding_selection_counts().0, 0);
+        assert_eq!(
+            shoal::tagging::read_tags(&path)
+                .unwrap()
+                .tag(shoal::tagging::TagKind::Id3v2)
+                .unwrap()
+                .field("title")
+                .unwrap()
+                .value,
+            text
+        );
     }
 
     #[test]

@@ -70,7 +70,7 @@ fn spawn_cover_workers() -> (Vec<Sender<CoverJob>>, Receiver<CoverDone>) {
             .spawn(move || {
                 while let Ok(job) = job_rx.recv() {
                     let art = crate::model::load_embedded_cover(&job.path).and_then(|full| {
-                        storage::save_cached_cover(job.key.id, &full);
+                        storage::cache_if_absent(job.key.id, &full);
                         resize_art(&full, job.key.side)
                     });
                     if done

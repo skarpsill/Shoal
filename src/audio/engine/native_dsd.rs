@@ -50,6 +50,8 @@ impl StreamErrorSlot {
 
 pub(crate) struct NativeDsdShared {
     // Never hold this lock over I/O. Serializes seek and position commit.
+    // File coordinates. Seek requests and the UI clock stay track-relative.
+    window: std::ops::Range<u64>,
     seek: Mutex<(u64, u64)>,
     pub(crate) waiting: AtomicBool,
     pub(crate) playing: AtomicBool,
@@ -62,6 +64,7 @@ pub(crate) struct NativeDsdShared {
 impl NativeDsdShared {
     pub(crate) fn new(frames: u64, muted: bool) -> Self {
         Self {
+            window: 0..u64::MAX,
             seek: Mutex::new((0, frames)),
             waiting: AtomicBool::new(false),
             playing: AtomicBool::new(false),
@@ -70,6 +73,12 @@ impl NativeDsdShared {
             frames: AtomicU64::new(frames),
             error: StreamErrorSlot::default(),
         }
+    }
+
+    pub(crate) fn with_segment(mut self, start: f64, duration: f64, rate: u32) -> Self {
+        let word = |seconds: f64| (seconds * f64::from(rate)).round() as u64;
+        self.window = word(start)..word(start + duration);
+        self
     }
 
     pub(crate) fn request_seek(&self, target: f64, word_rate: u32) {
@@ -129,12 +138,18 @@ fn read_native(
             return;
         }
     };
+    let mut cursor = 0;
     let mut previous = None;
     let mut eof = false;
     while !stop.load(Ordering::Acquire) {
         let (generation, word) = *shared.seek.lock().unwrap();
         if previous != Some(generation) {
-            source.seek_word(word);
+            cursor = shared
+                .window
+                .start
+                .saturating_add(word)
+                .min(shared.window.end);
+            source.seek_word(cursor);
             previous = Some(generation);
             eof = false;
         }
@@ -145,13 +160,15 @@ fn read_native(
         let mut bytes = Vec::with_capacity(period * 8);
         let mut words = [[0; 4]; 2];
         for _ in 0..period {
-            if !source.read_word(&mut words) {
+            if cursor >= shared.window.end || !source.read_word(&mut words) {
                 eof = true;
                 break;
             }
+            cursor += 1;
             bytes.extend_from_slice(&words[0]);
             bytes.extend_from_slice(&words[1]);
         }
+        eof |= cursor == shared.window.end;
         let error = source.decode_error();
         if output
             .send(Block {
@@ -386,6 +403,11 @@ pub(crate) fn build_native_dsd_output(
                             while !stopping.load(Ordering::Acquire)
                                 && shared.seek.lock().unwrap().0 == generation
                             {
+                                // Nonblocking drain may return EAGAIN even when
+                                // the previous request has already reached SETUP.
+                                if pcm.state() == alsa::pcm::State::Setup {
+                                    break;
+                                }
                                 match pcm.drain() {
                                     Ok(()) => break,
                                     Err(e)
@@ -498,6 +520,42 @@ fn native_reader_recovers_from_seek_with_full_queue() {
     assert_eq!(first.generation, 0);
     assert_eq!(&first.bytes[..8], &[255, 255, 255, 255, 0, 0, 0, 0]);
     shared.request_seek(2046.5 / 88200., 88200);
+    let tail = loop {
+        let b = rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        if b.generation == 1 {
+            break b;
+        }
+    };
+    assert!(tail.end);
+    assert_eq!(tail.bytes.len(), 16);
+    stop.store(true, Ordering::Release);
+    drop(rx);
+    reader.join().unwrap();
+    std::fs::remove_file(path).unwrap();
+}
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn native_segment_seek_and_end_are_track_relative() {
+    use crate::audio::tests::test_dsd::{temp_audio_path, write_test_dsf};
+    let path = temp_audio_path("native-segment", "dsf");
+    write_test_dsf(&path);
+    let shared =
+        Arc::new(NativeDsdShared::new(0, false).with_segment(1024. / 88200., 300. / 88200., 88200));
+    let stop = Arc::new(AtomicBool::new(false));
+    let (tx, rx) = mpsc::sync_channel(1);
+    let reader = {
+        let (path, state, stop) = (path.clone(), shared.clone(), stop.clone());
+        thread::spawn(move || read_native(path, 88200, 128, state, stop, tx))
+    };
+    let first = rx.recv_timeout(Duration::from_secs(2)).unwrap();
+    assert_eq!(first.generation, 0);
+    let mut reference = DsdNativeSource::open(&path).unwrap();
+    let mut words = [[0; 4]; 2];
+    for _ in 0..=1024 {
+        assert!(reference.read_word(&mut words));
+    }
+    assert_eq!(&first.bytes[..8], words.concat());
+    shared.request_seek(298.5 / 88200., 88200);
     let tail = loop {
         let b = rx.recv_timeout(Duration::from_secs(2)).unwrap();
         if b.generation == 1 {

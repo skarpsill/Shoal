@@ -1014,6 +1014,12 @@ fn backup_original(path: &Path, relative_path: &Path, backup_dir: &Path) -> Resu
     } else {
         relative_path.to_path_buf()
     };
+    if relative
+        .components()
+        .any(|c| !matches!(c, std::path::Component::Normal(_)))
+    {
+        return Err("invalid backup path".into());
+    }
     let backup_path = backup_dir.join(relative);
     if backup_path == path {
         return Err("backup directory resolves to the source file".to_string());
@@ -1022,8 +1028,24 @@ fn backup_original(path: &Path, relative_path: &Path, backup_dir: &Path) -> Resu
         fs::create_dir_all(parent)
             .map_err(|err| format!("failed to create backup directory: {err}"))?;
     }
-    fs::copy(path, &backup_path).map_err(|err| format!("failed to create backup: {err}"))?;
-    Ok(())
+    let parent = backup_path.parent().ok_or("missing backup folder")?;
+    let mut temp = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
+    fs::copy(path, temp.path()).map_err(|err| format!("failed to create backup: {err}"))?;
+    temp.as_file().sync_all().map_err(|e| e.to_string())?;
+    for n in 0..10000 {
+        let mut target = backup_path.clone();
+        if n > 0 {
+            let mut name = target.file_name().unwrap().to_owned();
+            name.push(format!(".{n}"));
+            target.set_file_name(name);
+        }
+        match temp.persist_noclobber(target) {
+            Ok(_) => return Ok(()),
+            Err(e) if e.error.kind() == std::io::ErrorKind::AlreadyExists => temp = e.file,
+            Err(e) => return Err(format!("failed to create backup: {e}")),
+        }
+    }
+    Err("too many backup name collisions".into())
 }
 
 fn verify_changes_on_disk(path: &Path, changes: &[FieldChange]) -> Result<(), String> {
@@ -1609,7 +1631,7 @@ fn analyze_tag(tag: &TagData, opts: &ScanOptions) -> TagAnalysis {
                     for (index, change) in raw_changes {
                         per_field[index] = Some(change);
                     }
-                    confidence = combine_confidence(confidence, detected_confidence);
+                    confidence = detected_confidence;
                     detected_encoding = Some(encoding_report_name(encoding).to_string());
                 }
             }
@@ -1984,6 +2006,146 @@ mod tests {
         }
         fs::write(path, mp3_audio()).expect("write mp3 audio");
         write_id3v2_fields(path, fields);
+    }
+
+    #[test]
+    fn backup_names_never_replace_prior_originals() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = dir.path().join("archive");
+        let src = dir.path().join("01.mp3");
+        for data in [b"first", b"other"] {
+            fs::write(&src, data).unwrap();
+            backup_original(&src, Path::new("01.mp3"), &store).unwrap();
+        }
+        assert_eq!(fs::read(store.join("01.mp3")).unwrap(), b"first");
+        assert_eq!(fs::read(store.join("01.mp3.1")).unwrap(), b"other");
+        assert!(backup_original(&src, Path::new("../file"), &store).is_err());
+    }
+
+    #[test]
+    fn explicit_windows_code_pages_roundtrip() {
+        let dir = tempfile::tempdir().unwrap();
+        for (enc, title) in [
+            (encoding_rs::WINDOWS_1250, "Łódź"),
+            (encoding_rs::WINDOWS_1251, "Песня"),
+            (encoding_rs::WINDOWS_1252, "Rock ’n’ Roll"),
+            (encoding_rs::WINDOWS_1253, "Αθήνα"),
+            (encoding_rs::WINDOWS_1254, "İstanbul"),
+            (encoding_rs::WINDOWS_1255, "שלום"),
+            (encoding_rs::WINDOWS_1256, "مرحبا"),
+            (encoding_rs::WINDOWS_1257, "Rīga"),
+            (encoding_rs::WINDOWS_1258, "Đêm"),
+        ] {
+            let path = dir.path().join(format!("{}.mp3", enc.name()));
+            let (raw, _, bad) = enc.encode(title);
+            assert!(!bad);
+            let mut bytes = mp3_audio();
+            bytes.extend_from_slice(&id3v1_block(
+                &raw,
+                b"Artist",
+                b"Album",
+                b"2000",
+                &[],
+                None,
+                13,
+            ));
+            fs::write(&path, &bytes).unwrap();
+            let plan = scan_paths(
+                std::slice::from_ref(&path),
+                &ScanOptions {
+                    forced_encoding: Some(enc),
+                    ..Default::default()
+                },
+            );
+            assert_eq!(fs::read(&path).unwrap(), bytes);
+            let item = &plan.items[0];
+            assert_eq!(
+                item.status,
+                ScanStatus::Candidate,
+                "{} {item:?}",
+                enc.name()
+            );
+            assert_eq!(find_change(item, "title").after, title);
+            let report = apply_plan(&plan, &ApplyOptions::default());
+            assert_eq!(
+                report.summary.applied,
+                1,
+                "{} {:?}",
+                enc.name(),
+                report.items
+            );
+            let tags = read_tags(&path).unwrap();
+            assert_eq!(
+                tags.tag(TagKind::Id3v2)
+                    .unwrap()
+                    .field("title")
+                    .unwrap()
+                    .value,
+                title
+            );
+            assert_eq!(extract_mp3_audio(&fs::read(&path).unwrap()), mp3_audio());
+            assert_ne!(
+                scan_file(&path, &ScanOptions::default()).status,
+                ScanStatus::Candidate,
+                "{}",
+                enc.name()
+            );
+        }
+    }
+
+    #[test]
+    fn legacy_id3_roundtrip_matrix() {
+        let dir = tempfile::tempdir().unwrap();
+        for (enc, title, artist) in [
+            (encoding_rs::WINDOWS_1251, "Группа крови", "Кино"),
+            (encoding_rs::WINDOWS_1251, "Спокойная ночь", "Кино"),
+            (encoding_rs::KOI8_R, "Группа крови", "Кино"),
+            (encoding_rs::IBM866, "Группа крови", "Кино"),
+            (encoding_rs::WINDOWS_1252, "Don’t stop", "Rock ’n’ Roll"),
+            (encoding_rs::SHIFT_JIS, "夜に駆ける", "宇多田ヒカル"),
+            (encoding_rs::EUC_JP, "夜に駆ける", "宇多田ヒカル"),
+            (encoding_rs::UTF_8, "Группа крови", "Кино"),
+        ] {
+            let path = dir.path().join(format!("{}-{}.mp3", enc.name(), title));
+            let mut bytes = mp3_audio();
+            bytes.extend_from_slice(&id3v1_block(
+                &enc.encode(title).0,
+                &enc.encode(artist).0,
+                &[],
+                b"1988",
+                &[],
+                None,
+                13,
+            ));
+            fs::write(&path, bytes).unwrap();
+            let plan = scan_paths(std::slice::from_ref(&path), &ScanOptions::default());
+            let item = &plan.items[0];
+            let manual;
+            let plan = if item.status == ScanStatus::NeedsReview {
+                assert_eq!(enc, encoding_rs::KOI8_R);
+                manual = scan_paths(
+                    std::slice::from_ref(&path),
+                    &ScanOptions {
+                        forced_encoding: Some(enc),
+                        ..Default::default()
+                    },
+                );
+                &manual
+            } else {
+                &plan
+            };
+            let item = &plan.items[0];
+            assert_eq!(item.status, ScanStatus::Candidate);
+            assert_eq!(find_change(item, "title").after, title);
+            assert_eq!(find_change(item, "artist").after, artist);
+            let report = apply_plan(plan, &ApplyOptions::default());
+            assert_eq!(report.summary.applied, 1, "{:?}", report.items);
+            assert_eq!(extract_mp3_audio(&fs::read(&path).unwrap()), mp3_audio());
+            assert_eq!(
+                scan_file(&path, &ScanOptions::default()).status,
+                ScanStatus::Unchanged
+            );
+        }
     }
 
     #[test]

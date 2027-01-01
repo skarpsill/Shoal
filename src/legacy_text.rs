@@ -382,6 +382,24 @@ pub fn detect_id3_legacy_detailed(fields: &[Vec<u8>]) -> LegacyDetection {
         };
     }
 
+    // Windows-1252 smart punctuation misread as Latin-1 leaves C1 controls.
+    // Only accept isolated punctuation in otherwise ASCII words. Clusters
+    // may be multibyte Japanese or a DOS Cyrillic code page.
+    if non_ascii.iter().all(|field| {
+        field.iter().filter(|b| b.is_ascii_alphabetic()).count() >= 4
+            && field.iter().enumerate().all(|(i, &b)| {
+                b.is_ascii()
+                    || (matches!(b, 0x91..=0x97 | 0x85)
+                        && (i == 0 || field[i - 1].is_ascii())
+                        && field.get(i + 1).is_none_or(u8::is_ascii))
+            })
+    }) {
+        return LegacyDetection::Detected {
+            encoding: WINDOWS_1252,
+            confidence: RepairConfidence::Medium,
+        };
+    }
+
     let mut plausible: Vec<CandidateEval> = Vec::new();
     for &encoding in CANDIDATES {
         if let Some(eval) = evaluate_candidate(encoding, &non_ascii) {

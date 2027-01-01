@@ -9,6 +9,9 @@ impl ShoalApp {
             return;
         }
         let Some(idx) = self.selected_playlist else {
+            if self.custom_lists(ui) {
+                return;
+            }
             ScrollArea::vertical()
                 .id_salt("aura_playlists_scroll")
                 .auto_shrink([false, false])

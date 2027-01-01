@@ -659,15 +659,35 @@ impl ShoalApp {
 
     /// Remove a track from the library, playlists, queue and current playback.
     pub(crate) fn remove_track(&mut self, id: u64) {
+        self.remove_many(&[id]);
+    }
+    pub(crate) fn remove_many(&mut self, values: &[u64]) {
+        let ids: std::collections::HashSet<_> = values.iter().copied().collect();
+        if self.manager.busy() || self.encoding_window.writing.is_some() {
+            self.show_toast(crate::i18n::t("cat.busy"), ToastKind::Info);
+            return;
+        }
         self.cancel_prepared_next();
-        if !self.library.remove_track(id) {
+        if !self.library.remove_many(&ids) {
             return;
         }
         self.library.rebuild_folder_tree();
-        self.cover_cache.remove(id);
-        let was_current = self.current_id == Some(id);
+        for &id in &ids {
+            self.cover_cache.remove(id);
+            self.tools.selected.remove(&id);
+        }
+        self.play_next.retain(|id| !ids.contains(id));
+        self.tools.anchor = self.tools.anchor.filter(|id| !ids.contains(id));
+        let was_current = self.current_id.is_some_and(|id| ids.contains(&id));
         let was_playing = self.is_playing;
-        self.queue.retain(|q| *q != id);
+        let before = self
+            .queue
+            .iter()
+            .take(self.queue_pos)
+            .filter(|id| ids.contains(id))
+            .count();
+        self.queue_pos = self.queue_pos.saturating_sub(before);
+        self.queue.retain(|q| !ids.contains(q));
         if self.queue.is_empty() {
             self.restore_queue_modes();
         }

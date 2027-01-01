@@ -11,6 +11,7 @@ mod disk_wait;
 pub(crate) mod encoding_window;
 mod import;
 mod input;
+mod manage;
 mod overlays;
 mod playback;
 
@@ -274,6 +275,10 @@ pub struct ShoalApp {
     analysis_rx: Option<Receiver<AnalysisMsg>>,
     pub(crate) show_quality: bool,
     pub(crate) updates: crate::updates::Updates,
+    manager: manage::Manager,
+    pub(crate) decoding: crate::settings::Decoding,
+    pub(crate) catalog: crate::catalog::State,
+    pub(crate) browser: crate::grouping::Browser,
     pub(crate) button_tips: bool,
     settings_dirty: bool,
     last_settings_save: Instant,
@@ -360,6 +365,7 @@ impl ShoalApp {
         ));
         set_tooltips_enabled(prefs.button_tips && screenshot_path.is_none());
 
+        prefs.decoding.install();
         let screenshot_mode = screenshot_path.is_some();
         let demo_requested = crate::env_first(&["SHOAL_DEMO", "PLAYCRAFT_DEMO"])
             .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
@@ -606,6 +612,13 @@ impl ShoalApp {
                 &cc.egui_ctx,
                 !screenshot_mode && !demo_requested,
             ),
+            manager: Default::default(),
+            decoding: prefs.decoding,
+            catalog: Default::default(),
+            browser: crate::grouping::Browser {
+                prefs: prefs.grouping,
+                ..Default::default()
+            },
             button_tips: prefs.button_tips,
             settings_dirty: migrate_key,
             last_settings_save: Instant::now(),
@@ -846,6 +859,8 @@ impl ShoalApp {
             language: crate::i18n::current().code.to_owned(),
             show_quality: self.show_quality,
             updates: self.updates.prefs.clone(),
+            decoding: self.decoding,
+            grouping: self.browser.prefs.clone(),
             button_tips: self.button_tips,
             audio: self.audio.clone(),
         };
@@ -1045,6 +1060,10 @@ impl ShoalApp {
 
     /// Remove a library root folder, its tracks and its folder-tree branch.
     pub(crate) fn remove_library_root(&mut self, root: &Path) {
+        if self.manager.busy() || self.encoding_window.writing.is_some() {
+            self.show_toast(crate::i18n::t("cat.busy"), ToastKind::Info);
+            return;
+        }
         self.cancel_prepared_next();
         self.cancel_scan();
         let removed = self.library.remove_root(root);
@@ -1212,6 +1231,12 @@ impl eframe::App for ShoalApp {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
 
+        if (self.manager.busy() || self.encoding_window.writing.is_some())
+            && ctx.input(|i| i.viewport().close_requested())
+        {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.show_toast(crate::i18n::t("cat.busy"), ToastKind::Info);
+        }
         if !self.asio_confirm {
             self.handle_shortcuts(&ctx);
         }
@@ -1368,6 +1393,13 @@ impl eframe::App for ShoalApp {
                     with_alpha(GOLD, 26),
                     0.25,
                 );
+                if matches!(
+                    self.view,
+                    View::Tracks | View::Artists | View::Albums | View::Genres
+                ) || (self.view == View::Library && self.browser.active)
+                {
+                    self.catalog.filters(ui, &mut self.library);
+                }
                 match self.view {
                     View::NowPlaying => self.view_now_playing(ui),
                     View::Library => self.view_library(ui),
@@ -1394,6 +1426,8 @@ impl eframe::App for ShoalApp {
         if self.asio_confirm {
             self.confirm_asio(&ctx);
         }
+        self.draw_catalog_prompt(&ctx);
+        self.draw_manager(&ctx);
         self.draw_disk_wait(&ctx);
         self.draw_drop_overlay(&ctx);
         self.handle_screenshot(&ctx);
