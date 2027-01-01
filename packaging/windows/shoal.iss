@@ -53,7 +53,7 @@ Name: "{userdesktop}\Shoal"; Filename: "{app}\shoal.exe"; Tasks: desktopicon
 
 #ifdef AsioEnabled
 [Code]
-function HasDriver(Root: HKEY): Boolean;
+function HasDriver(Root: Integer): Boolean;
 var
   Names: TArrayOfString;
   Id: String;
