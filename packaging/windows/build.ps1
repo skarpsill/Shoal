@@ -43,6 +43,7 @@ try {
             !(Test-Path -LiteralPath "$env:LIBCLANG_PATH\libclang.dll")) {
             throw 'Check CPAL_ASIO_DIR and LIBCLANG_PATH before building with -Asio.'
         }
+        & (Join-Path $PSScriptRoot "asio-env.ps1")
         $buildArgs += @('--features', 'asio')
         $flavor = 'asio'
     }

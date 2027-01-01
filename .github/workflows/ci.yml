@@ -235,7 +235,11 @@ jobs:
           "LIBCLANG_PATH=$llvm" >> $env:GITHUB_ENV
           "CPAL_ASIO_DIR=$sdk" >> $env:GITHUB_ENV
       # Keep SDK-derived build outputs out of shared caches.
-      - run: cargo test --locked --features asio
+      - name: Test ASIO support
+        run: |
+          ./packaging/windows/asio-env.ps1
+          $env:RUSTFLAGS = "-C target-feature=+crt-static"
+          cargo test --release --locked --target x86_64-pc-windows-msvc --features asio
       - name: Build ASIO + WASAPI installer and verify silent setup
         run: |
           ./packaging/windows/prepare-tools.ps1
