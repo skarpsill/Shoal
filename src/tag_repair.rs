@@ -21,7 +21,9 @@ use crate::legacy_text::{
     decode_id3_field, detect_id3_legacy_detailed, encoding_report_name, latin1_bytes,
     repair_unicode_mojibake, LegacyDetection,
 };
-use crate::tagging::{read_tags, TagData, TagError, TagFormat, TagKind, TagSnapshot};
+use crate::tagging::{
+    read_tags, write_tags, TagData, TagError, TagFormat, TagKind, TagSnapshot, TagWriteOptions,
+};
 
 /// Confidence of a repair decision (alias of the pure detector's enum).
 pub use crate::legacy_text::RepairConfidence as Confidence;
@@ -229,7 +231,7 @@ pub enum ApplyStatus {
     Error,
 }
 
-/// Options reserved for `apply_plan` (Task 5).
+/// Options for `apply_plan`.
 #[derive(Debug, Clone)]
 pub struct ApplyOptions {
     pub use_id3v23: bool,
@@ -238,6 +240,8 @@ pub struct ApplyOptions {
     pub backup_dir: Option<PathBuf>,
     pub dry_run: bool,
     pub force_encoding: Option<&'static Encoding>,
+    pub follow_symlinks: bool,
+    pub include_network: bool,
 }
 
 impl Default for ApplyOptions {
@@ -249,11 +253,13 @@ impl Default for ApplyOptions {
             backup_dir: None,
             dry_run: false,
             force_encoding: None,
+            follow_symlinks: false,
+            include_network: false,
         }
     }
 }
 
-/// Per-file apply result (implementation arrives in Task 5).
+/// Per-file apply result.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ApplyItemResult {
     pub root: PathBuf,
@@ -267,15 +273,23 @@ pub struct ApplyItemResult {
     #[serde(default)]
     pub warnings: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
 }
 
-/// Aggregate apply result (implementation arrives in Task 5).
+/// Aggregate apply result.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ApplyReport {
     pub roots: Vec<PathBuf>,
     pub summary: ScanSummary,
     pub items: Vec<ApplyItemResult>,
+}
+
+impl ApplyReport {
+    pub fn to_json(&self) -> Result<String, serde_json::Error> {
+        serde_json::to_string_pretty(self)
+    }
 }
 
 /// Scan a single file. The root is the file's parent directory.
@@ -575,6 +589,338 @@ fn summarize(items: &[FileScan]) -> ScanSummary {
         }
     }
     summary
+}
+
+/// Apply a scan plan to disk.
+///
+/// Only `Candidate` entries are written. Each file is re-checked against the
+/// stamp captured during scanning; stale or read-only files are never
+/// modified. Writes go through [`crate::tagging::write_tags`], which performs
+/// an atomic temp-file replacement and verifies the result before replacing
+/// the original file.
+pub fn apply_plan(plan: &RepairPlan, opts: &ApplyOptions) -> ApplyReport {
+    let items: Vec<ApplyItemResult> = plan
+        .items
+        .iter()
+        .map(|item| apply_one(item, opts))
+        .collect();
+    let mut summary = ScanSummary {
+        scanned: items.len(),
+        ..ScanSummary::default()
+    };
+    summary.candidates = plan
+        .items
+        .iter()
+        .filter(|item| item.status == ScanStatus::Candidate)
+        .count();
+    for item in &items {
+        match item.status {
+            ApplyStatus::Applied => summary.applied += 1,
+            ApplyStatus::Unchanged => summary.unchanged += 1,
+            ApplyStatus::Skipped | ApplyStatus::NeedsRescan => summary.skipped += 1,
+            ApplyStatus::NeedsReview => summary.needs_review += 1,
+            ApplyStatus::Error => summary.errors += 1,
+        }
+    }
+    ApplyReport {
+        roots: plan.roots.clone(),
+        summary,
+        items,
+    }
+}
+
+fn apply_one(item: &FileScan, opts: &ApplyOptions) -> ApplyItemResult {
+    match item.status {
+        ScanStatus::Unchanged => {
+            let mut result = apply_base_result(item);
+            result.status = ApplyStatus::Unchanged;
+            result
+        }
+        ScanStatus::Skipped => {
+            let mut result = apply_base_result(item);
+            result.status = ApplyStatus::Skipped;
+            result.reason = item.reason.clone();
+            result
+        }
+        ScanStatus::Error => {
+            let mut result = apply_base_result(item);
+            result.status = ApplyStatus::Error;
+            result.error = item.error.clone().or_else(|| item.reason.clone());
+            result
+        }
+        ScanStatus::NeedsReview => {
+            if let Some(encoding) = opts.force_encoding {
+                apply_forced_needs_review(item, encoding, opts)
+            } else {
+                let mut result = apply_base_result(item);
+                result.status = ApplyStatus::NeedsReview;
+                result.reason = item.reason.clone();
+                result
+            }
+        }
+        ScanStatus::Candidate => apply_candidate(item, opts),
+    }
+}
+
+fn apply_base_result(item: &FileScan) -> ApplyItemResult {
+    ApplyItemResult {
+        root: item.root.clone(),
+        absolute_path: item.absolute_path.clone(),
+        relative_path: item.relative_path.clone(),
+        directory: item.directory.clone(),
+        format: item.format,
+        status: ApplyStatus::Skipped,
+        changes: item.changes.clone(),
+        warnings: item.warnings.clone(),
+        reason: None,
+        error: None,
+    }
+}
+
+fn skip_apply(mut result: ApplyItemResult, reason: &str) -> ApplyItemResult {
+    result.status = ApplyStatus::Skipped;
+    result.reason = Some(reason.to_string());
+    result
+}
+
+fn rescan_apply(mut result: ApplyItemResult, reason: &str) -> ApplyItemResult {
+    result.status = ApplyStatus::NeedsRescan;
+    result.reason = Some(reason.to_string());
+    result
+}
+
+fn error_apply(mut result: ApplyItemResult, error: impl Into<String>) -> ApplyItemResult {
+    result.status = ApplyStatus::Error;
+    result.error = Some(error.into());
+    result
+}
+
+fn apply_forced_needs_review(
+    item: &FileScan,
+    encoding: &'static Encoding,
+    opts: &ApplyOptions,
+) -> ApplyItemResult {
+    let result = apply_base_result(item);
+    let link_meta = match fs::symlink_metadata(&item.absolute_path) {
+        Ok(meta) => meta,
+        Err(err) => return error_apply(result, format!("failed to stat file: {err}")),
+    };
+    if link_meta.file_type().is_symlink() && !opts.follow_symlinks {
+        return skip_apply(result, "symlink");
+    }
+    let meta = match fs::metadata(&item.absolute_path) {
+        Ok(meta) => meta,
+        Err(err) => return error_apply(result, format!("failed to stat file: {err}")),
+    };
+    if meta.permissions().readonly() {
+        return skip_apply(result, "read-only");
+    }
+    if !opts.include_network && is_remote_or_fuse_path(&item.absolute_path) {
+        return skip_apply(result, "network/FUSE path");
+    }
+    if let Some(expected) = item.file_stamp {
+        if expected != FileStamp::from_metadata(&meta) {
+            return rescan_apply(result, "file changed since scan (mtime/size mismatch)");
+        }
+    }
+
+    let scan_opts = ScanOptions {
+        follow_symlinks: opts.follow_symlinks,
+        include_network: opts.include_network,
+        include_read_only: false,
+        forced_encoding: Some(encoding),
+        ..ScanOptions::default()
+    };
+    let forced = scan_file_in_root(&item.absolute_path, &item.root, &scan_opts);
+    match forced.status {
+        ScanStatus::Candidate => apply_candidate(&forced, opts),
+        ScanStatus::Unchanged => {
+            let mut result = apply_base_result(&forced);
+            result.status = ApplyStatus::Unchanged;
+            result.changes.clear();
+            result
+        }
+        ScanStatus::NeedsReview => {
+            let mut result = apply_base_result(&forced);
+            result.status = ApplyStatus::NeedsReview;
+            result.reason = forced.reason.clone();
+            result.changes.clear();
+            result
+        }
+        ScanStatus::Skipped => {
+            let mut result = apply_base_result(&forced);
+            result.status = ApplyStatus::Skipped;
+            result.reason = forced.reason.clone();
+            result
+        }
+        ScanStatus::Error => {
+            let mut result = apply_base_result(&forced);
+            result.status = ApplyStatus::Error;
+            result.error = forced.error.clone().or_else(|| forced.reason.clone());
+            result
+        }
+    }
+}
+
+fn apply_candidate(item: &FileScan, opts: &ApplyOptions) -> ApplyItemResult {
+    let result = apply_base_result(item);
+    if opts.dry_run {
+        return skip_apply(result, "dry-run");
+    }
+
+    let link_meta = match fs::symlink_metadata(&item.absolute_path) {
+        Ok(meta) => meta,
+        Err(err) => return error_apply(result, format!("failed to stat file: {err}")),
+    };
+    if link_meta.file_type().is_symlink() && !opts.follow_symlinks {
+        return skip_apply(result, "symlink");
+    }
+    let meta = match fs::metadata(&item.absolute_path) {
+        Ok(meta) => meta,
+        Err(err) => return error_apply(result, format!("failed to stat file: {err}")),
+    };
+    if !meta.is_file() {
+        return skip_apply(result, "not a regular file");
+    }
+    if !opts.include_network && is_remote_or_fuse_path(&item.absolute_path) {
+        return skip_apply(result, "network/FUSE path");
+    }
+    if meta.permissions().readonly() {
+        return skip_apply(result, "read-only");
+    }
+    let current_stamp = FileStamp::from_metadata(&meta);
+
+    let mut snapshot = match read_tags(&item.absolute_path) {
+        Ok(snapshot) => snapshot,
+        Err(err) => return error_apply(result, err.to_string()),
+    };
+    let Some(tag_index) = primary_tag_index(&snapshot) else {
+        return rescan_apply(result, "tag disappeared since scan");
+    };
+
+    let mut missing = false;
+    let mut need_write = false;
+    for change in &item.changes {
+        let tag = &mut snapshot.tags[tag_index];
+        let before_position = tag.fields.iter().position(|field| {
+            field.key == change.field
+                && field.language == change.language
+                && field.description == change.description
+                && field.value == change.before
+        });
+        if let Some(position) = before_position {
+            tag.fields[position].value = change.after.clone();
+            need_write = true;
+        } else {
+            let already_applied = tag.fields.iter().any(|field| {
+                field.key == change.field
+                    && field.language == change.language
+                    && field.description == change.description
+                    && field.value == change.after
+            });
+            if !already_applied {
+                missing = true;
+            }
+        }
+    }
+    if missing {
+        return rescan_apply(result, "file tags changed since scan");
+    }
+    if !need_write {
+        let mut result = result;
+        result.status = ApplyStatus::Unchanged;
+        return result;
+    }
+    if let Some(expected) = item.file_stamp {
+        if expected != current_stamp {
+            return rescan_apply(result, "file changed since scan (mtime/size mismatch)");
+        }
+    }
+
+    if let Some(backup_dir) = &opts.backup_dir {
+        if let Err(message) = backup_original(&item.absolute_path, &item.relative_path, backup_dir)
+        {
+            return error_apply(result, message);
+        }
+    }
+
+    let write_options = TagWriteOptions {
+        use_id3v23: opts.use_id3v23,
+        keep_id3v1: opts.keep_id3v1,
+    };
+    match write_tags(&item.absolute_path, &snapshot, &write_options) {
+        Ok(report) => {
+            let mut result = result;
+            result.warnings.extend(report.warnings);
+            if report.written {
+                if let Err(message) =
+                    verify_changes_on_disk(&item.absolute_path, &item.changes)
+                {
+                    return error_apply(result, message);
+                }
+                result.status = ApplyStatus::Applied;
+            } else {
+                result.status = ApplyStatus::Unchanged;
+            }
+            result
+        }
+        Err(err) => error_apply(result, err.to_string()),
+    }
+}
+
+fn backup_original(
+    path: &Path,
+    relative_path: &Path,
+    backup_dir: &Path,
+) -> Result<(), String> {
+    let relative = if relative_path.as_os_str().is_empty() {
+        PathBuf::from(path.file_name().unwrap_or_default())
+    } else {
+        relative_path.to_path_buf()
+    };
+    let backup_path = backup_dir.join(relative);
+    if backup_path == path {
+        return Err("backup directory resolves to the source file".to_string());
+    }
+    if let Some(parent) = backup_path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|err| format!("failed to create backup directory: {err}"))?;
+    }
+    fs::copy(path, &backup_path)
+        .map_err(|err| format!("failed to create backup: {err}"))?;
+    Ok(())
+}
+
+fn verify_changes_on_disk(path: &Path, changes: &[FieldChange]) -> Result<(), String> {
+    let snapshot = read_tags(path)
+        .map_err(|err| format!("post-write verification failed to reread tags: {err}"))?;
+    let Some(index) = primary_tag_index(&snapshot) else {
+        return Err("post-write verification failed: tag disappeared".to_string());
+    };
+    let tag = &snapshot.tags[index];
+    for field in &tag.fields {
+        if field.value.contains('\u{FFFD}') {
+            return Err(format!(
+                "post-write verification found U+FFFD in field `{}`",
+                field.key
+            ));
+        }
+    }
+    for change in changes {
+        let found = tag.fields.iter().any(|field| {
+            field.key == change.field
+                && field.language == change.language
+                && field.description == change.description
+                && field.value == change.after
+        });
+        if !found {
+            return Err(format!(
+                "post-write verification failed for field `{}`",
+                change.field
+            ));
+        }
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone)]
@@ -933,8 +1279,8 @@ fn error_scan(
     }
 }
 
-fn select_primary_tag(snapshot: &TagSnapshot) -> Option<&TagData> {
-    let preference: &[TagKind] = match snapshot.format {
+fn tag_preference(format: TagFormat) -> &'static [TagKind] {
+    match format {
         TagFormat::Mp3
         | TagFormat::Aac
         | TagFormat::Wav
@@ -964,18 +1310,31 @@ fn select_primary_tag(snapshot: &TagSnapshot) -> Option<&TagData> {
             TagKind::Other,
         ],
         TagFormat::Unknown => &[],
-    };
-    for kind in preference {
-        if let Some(tag) = snapshot.tag(*kind) {
-            if !tag.fields.is_empty() {
-                return Some(tag);
-            }
+    }
+}
+
+fn primary_tag_index(snapshot: &TagSnapshot) -> Option<usize> {
+    for kind in tag_preference(snapshot.format) {
+        if let Some(index) = snapshot
+            .tags
+            .iter()
+            .position(|tag| tag.kind == *kind && !tag.fields.is_empty())
+        {
+            return Some(index);
         }
     }
-    if let Some(tag) = snapshot.tags.iter().find(|tag| !tag.fields.is_empty()) {
-        return Some(tag);
+    if let Some(index) = snapshot
+        .tags
+        .iter()
+        .position(|tag| !tag.fields.is_empty())
+    {
+        return Some(index);
     }
-    snapshot.tags.first()
+    (!snapshot.tags.is_empty()).then_some(0)
+}
+
+fn select_primary_tag(snapshot: &TagSnapshot) -> Option<&TagData> {
+    primary_tag_index(snapshot).map(|index| &snapshot.tags[index])
 }
 
 fn tag_display_name(tag: &TagData) -> String {
@@ -1933,5 +2292,357 @@ mod tests {
         assert_eq!(&stamp[16..17], ":");
         let year: i32 = stamp[..4].parse().unwrap();
         assert!(year >= 2020);
+    }
+
+    fn synchsafe_decode(bytes: &[u8]) -> usize {
+        ((bytes[0] as usize & 0x7F) << 21)
+            | ((bytes[1] as usize & 0x7F) << 14)
+            | ((bytes[2] as usize & 0x7F) << 7)
+            | (bytes[3] as usize & 0x7F)
+    }
+
+    fn extract_mp3_audio(bytes: &[u8]) -> Vec<u8> {
+        let start = if bytes.len() >= 10 && &bytes[..3] == b"ID3" {
+            10 + synchsafe_decode(&bytes[6..10])
+        } else {
+            0
+        };
+        let mut end = bytes.len();
+        if end >= start + 128 && &bytes[end - 128..end - 125] == b"TAG" {
+            end -= 128;
+        }
+        bytes[start..end].to_vec()
+    }
+
+    #[test]
+    fn apply_plan_writes_candidate_is_idempotent_and_scan_cleans_up() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let path = root.join("Кино/01.mp3");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        write_legacy_id3v1_mp3(&path);
+        let original = fs::read(&path).unwrap();
+
+        let plan = scan_paths(&[root.to_path_buf()], &ScanOptions::default());
+        assert_eq!(plan.summary.candidates, 1);
+        let report = apply_plan(&plan, &ApplyOptions::default());
+        assert_eq!(report.summary.applied, 1);
+        assert_eq!(report.summary.errors, 0);
+        assert_eq!(report.items.len(), 1);
+        let result = &report.items[0];
+        assert_eq!(result.status, ApplyStatus::Applied);
+        assert_eq!(result.absolute_path, path);
+        assert_eq!(result.relative_path, PathBuf::from("Кино/01.mp3"));
+        assert_eq!(result.directory, PathBuf::from("Кино"));
+        assert!(!result.changes.is_empty());
+
+        let bytes_after = fs::read(&path).unwrap();
+        assert_ne!(bytes_after, original);
+        assert_eq!(extract_mp3_audio(&original), mp3_audio());
+        assert_eq!(extract_mp3_audio(&bytes_after), mp3_audio());
+        let snapshot = read_tags(&path).unwrap();
+        let tag = select_primary_tag(&snapshot).unwrap();
+        assert_eq!(
+            tag.fields
+                .iter()
+                .find(|field| field.key == "title")
+                .unwrap()
+                .value,
+            "Группа крови"
+        );
+
+        let clean_plan = scan_paths(&[root.to_path_buf()], &ScanOptions::default());
+        assert_eq!(clean_plan.summary.candidates, 0);
+        assert_eq!(clean_plan.summary.unchanged, 1);
+        let clean_report = apply_plan(&clean_plan, &ApplyOptions::default());
+        assert_eq!(clean_report.summary.applied, 0);
+        assert_eq!(clean_report.items[0].status, ApplyStatus::Unchanged);
+        assert_eq!(fs::read(&path).unwrap(), bytes_after);
+
+        let mtime = fs::metadata(&path).unwrap().modified().unwrap();
+        let repeat_report = apply_plan(&plan, &ApplyOptions::default());
+        assert_eq!(repeat_report.summary.applied, 0);
+        assert_eq!(repeat_report.items[0].status, ApplyStatus::Unchanged);
+        assert_eq!(fs::read(&path).unwrap(), bytes_after);
+        assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), mtime);
+    }
+
+    #[test]
+    fn apply_plan_dry_run_changes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("track.mp3");
+        write_legacy_id3v1_mp3(&path);
+        let before = fs::read(&path).unwrap();
+        let mtime = fs::metadata(&path).unwrap().modified().unwrap();
+
+        let plan = scan_paths(&[dir.path().to_path_buf()], &ScanOptions::default());
+        let report = apply_plan(
+            &plan,
+            &ApplyOptions {
+                dry_run: true,
+                ..ApplyOptions::default()
+            },
+        );
+        assert_eq!(report.summary.applied, 0);
+        assert_eq!(report.items[0].status, ApplyStatus::Skipped);
+        assert_eq!(report.items[0].reason.as_deref(), Some("dry-run"));
+        assert!(!report.items[0].changes.is_empty());
+        assert_eq!(fs::read(&path).unwrap(), before);
+        assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), mtime);
+    }
+
+    #[test]
+    fn apply_plan_backup_preserves_original_and_permissions() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let path = root.join("A/01.mp3");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        write_legacy_id3v1_mp3(&path);
+        let original = fs::read(&path).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut perms = fs::metadata(&path).unwrap().permissions();
+            perms.set_mode(0o640);
+            fs::set_permissions(&path, perms).unwrap();
+        }
+
+        let plan = scan_paths(&[root.to_path_buf()], &ScanOptions::default());
+        let backup_dir = dir.path().join("backups");
+        let report = apply_plan(
+            &plan,
+            &ApplyOptions {
+                backup_dir: Some(backup_dir.clone()),
+                ..ApplyOptions::default()
+            },
+        );
+        assert_eq!(report.summary.applied, 1);
+        assert_eq!(report.items[0].status, ApplyStatus::Applied);
+
+        let backup_path = backup_dir.join("A/01.mp3");
+        assert_eq!(fs::read(&backup_path).unwrap(), original);
+        assert_ne!(fs::read(&path).unwrap(), original);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+                0o640
+            );
+            assert_eq!(
+                fs::metadata(&backup_path).unwrap().permissions().mode() & 0o777,
+                0o640
+            );
+        }
+        let leftovers: Vec<_> = fs::read_dir(path.parent().unwrap())
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|entry| entry.file_name().to_string_lossy().starts_with(".shoal-tags-"))
+            .collect();
+        assert!(leftovers.is_empty());
+    }
+
+    #[test]
+    fn apply_plan_skips_stale_readonly_and_preserves_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let path = root.join("stale.mp3");
+        write_legacy_id3v1_mp3(&path);
+        let plan = scan_paths(&[root.to_path_buf()], &ScanOptions::default());
+        let mut modified = fs::read(&path).unwrap();
+        modified.push(0);
+        fs::write(&path, &modified).unwrap();
+        let report = apply_plan(&plan, &ApplyOptions::default());
+        assert_eq!(report.items[0].status, ApplyStatus::NeedsRescan);
+        assert_eq!(report.summary.skipped, 1);
+        assert_eq!(fs::read(&path).unwrap(), modified);
+
+        let readonly = root.join("readonly.mp3");
+        write_legacy_id3v1_mp3(&readonly);
+        let readonly_plan = scan_paths(&[readonly.clone()], &ScanOptions::default());
+        let readonly_before = fs::read(&readonly).unwrap();
+        let mut perms = fs::metadata(&readonly).unwrap().permissions();
+        perms.set_readonly(true);
+        fs::set_permissions(&readonly, perms).unwrap();
+        let readonly_report = apply_plan(&readonly_plan, &ApplyOptions::default());
+        assert_eq!(readonly_report.items[0].status, ApplyStatus::Skipped);
+        assert_eq!(readonly_report.items[0].reason.as_deref(), Some("read-only"));
+        assert_eq!(fs::read(&readonly).unwrap(), readonly_before);
+        let mut perms = fs::metadata(&readonly).unwrap().permissions();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            perms.set_mode(0o644);
+        }
+        #[cfg(not(unix))]
+        perms.set_readonly(false);
+        fs::set_permissions(&readonly, perms).unwrap();
+
+        let broken = root.join("broken.mp3");
+        fs::write(&broken, b"not audio").unwrap();
+        let broken_plan = scan_paths(&[broken.clone()], &ScanOptions::default());
+        assert_eq!(broken_plan.items[0].status, ScanStatus::Error);
+        let broken_report = apply_plan(&broken_plan, &ApplyOptions::default());
+        assert_eq!(broken_report.items[0].status, ApplyStatus::Error);
+        assert!(broken_report.items[0].error.is_some());
+        assert_eq!(fs::read(&broken).unwrap(), b"not audio");
+    }
+
+    #[test]
+    fn apply_plan_id3v23_keep_id3v1_and_forced_encoding() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let v23_path = root.join("v23.mp3");
+        write_legacy_id3v1_mp3(&v23_path);
+        let plan = scan_paths(&[root.to_path_buf()], &ScanOptions::default());
+        let report = apply_plan(
+            &plan,
+            &ApplyOptions {
+                use_id3v23: true,
+                keep_id3v1: true,
+                ..ApplyOptions::default()
+            },
+        );
+        assert_eq!(report.items[0].status, ApplyStatus::Applied);
+        let raw = fs::read(&v23_path).unwrap();
+        assert_eq!(&raw[..4], b"ID3\x03");
+        let snapshot = read_tags(&v23_path).unwrap();
+        let v2 = snapshot.tag(TagKind::Id3v2).expect("id3v2");
+        assert_eq!(
+            v2.id3v2_version,
+            Some(crate::tagging::Id3v2Version::V3)
+        );
+        assert_eq!(
+            v2.fields
+                .iter()
+                .find(|field| field.key == "title")
+                .unwrap()
+                .value,
+            "Группа крови"
+        );
+        let v1 = snapshot.tag(TagKind::Id3v1).expect("kept id3v1");
+        let v1_title = v1
+            .fields
+            .iter()
+            .find(|field| field.key == "title")
+            .unwrap();
+        assert_eq!(
+            crate::legacy_text::latin1_bytes(&v1_title.value)
+                .map(|bytes| crate::legacy_text::decode_id3_field(&bytes, WINDOWS_1251))
+                .flatten()
+                .as_deref(),
+            Some("Группа крови")
+        );
+
+        let forced_path = root.join("forced.mp3");
+        write_ambiguous_id3v1_mp3(&forced_path);
+        let forced_plan = scan_paths(&[forced_path.clone()], &ScanOptions::default());
+        assert_eq!(forced_plan.items[0].status, ScanStatus::NeedsReview);
+        let before = fs::read(&forced_path).unwrap();
+        let needs_review = apply_plan(&forced_plan, &ApplyOptions::default());
+        assert_eq!(needs_review.items[0].status, ApplyStatus::NeedsReview);
+        assert_eq!(fs::read(&forced_path).unwrap(), before);
+
+        let forced_report = apply_plan(
+            &forced_plan,
+            &ApplyOptions {
+                force_encoding: Some(WINDOWS_1251),
+                ..ApplyOptions::default()
+            },
+        );
+        assert_eq!(forced_report.items[0].status, ApplyStatus::Applied);
+        let snapshot = read_tags(&forced_path).unwrap();
+        let tag = select_primary_tag(&snapshot).unwrap();
+        assert_eq!(
+            tag.fields
+                .iter()
+                .find(|field| field.key == "title")
+                .unwrap()
+                .value,
+            "Я"
+        );
+    }
+
+    #[test]
+    fn apply_plan_mojibake_and_backup_error_leaves_original_intact() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let path = root.join("mojibake.mp3");
+        make_mp3_with_fields(
+            &path,
+            &[("title", "РџСЂРёРІРµС‚"), ("artist", "ãƒ†ã‚¹ãƒˆ")],
+        );
+        let plan = scan_paths(&[root.to_path_buf()], &ScanOptions::default());
+        assert_eq!(plan.items[0].status, ScanStatus::Candidate);
+        let report = apply_plan(&plan, &ApplyOptions::default());
+        assert_eq!(report.items[0].status, ApplyStatus::Applied);
+        let snapshot = read_tags(&path).unwrap();
+        let tag = select_primary_tag(&snapshot).unwrap();
+        assert_eq!(
+            tag.fields
+                .iter()
+                .find(|field| field.key == "title")
+                .unwrap()
+                .value,
+            "Привет"
+        );
+        assert_eq!(
+            tag.fields
+                .iter()
+                .find(|field| field.key == "artist")
+                .unwrap()
+                .value,
+            "テスト"
+        );
+        let after = scan_paths(&[root.to_path_buf()], &ScanOptions::default());
+        assert_eq!(after.summary.candidates, 0);
+        assert_eq!(after.summary.unchanged, 1);
+
+        let failure_path = root.join("backup-fail.mp3");
+        write_legacy_id3v1_mp3(&failure_path);
+        let failure_plan = scan_paths(&[failure_path.clone()], &ScanOptions::default());
+        let original = fs::read(&failure_path).unwrap();
+        let blocker = dir.path().join("blocker");
+        fs::write(&blocker, b"not a directory").unwrap();
+        let failed = apply_plan(
+            &failure_plan,
+            &ApplyOptions {
+                backup_dir: Some(blocker),
+                ..ApplyOptions::default()
+            },
+        );
+        assert_eq!(failed.items[0].status, ApplyStatus::Error);
+        assert!(failed.items[0].error.is_some());
+        assert_eq!(fs::read(&failure_path).unwrap(), original);
+    }
+
+    #[test]
+    fn apply_report_json_contains_paths_changes_and_status() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("track.mp3");
+        write_legacy_id3v1_mp3(&path);
+        let plan = scan_paths(&[dir.path().to_path_buf()], &ScanOptions::default());
+        let report = apply_plan(&plan, &ApplyOptions::default());
+        let json = report.to_json().expect("serialize apply report");
+        let value: serde_json::Value = serde_json::from_str(&json).expect("valid json");
+        assert_eq!(value["summary"]["applied"], 1);
+        let item = &value["items"][0];
+        for key in [
+            "root",
+            "absolute_path",
+            "relative_path",
+            "directory",
+            "format",
+            "status",
+            "changes",
+            "warnings",
+        ] {
+            assert!(item.get(key).is_some(), "missing apply item.{key}");
+        }
+        assert_eq!(item["status"], "applied");
+        let change = &item["changes"][0];
+        assert!(change.get("field").is_some());
+        assert!(change.get("before").is_some());
+        assert!(change.get("after").is_some());
     }
 }
