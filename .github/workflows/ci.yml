@@ -215,10 +215,18 @@ jobs:
             throw 'Configure ASIO_SDK_URL and ASIO_SDK_SHA256 in the asio environment.'
           }
           $llvm = Join-Path $env:ProgramFiles 'LLVM\bin'
-          if (!(Test-Path "$llvm\libclang.dll")) {
-            choco install llvm -y --no-progress
+          # VS 2026 STL headers require Clang 22+ even for bindgen.
+          function Test-ShoalClang {
+            if (!(Test-Path "$llvm/libclang.dll") -or !(Test-Path "$llvm/clang.exe")) { return $false }
+            $version = & "$llvm/clang.exe" --version | Select-Object -First 1
+            Write-Host $version
+            return ($version -match 'clang version (\d+)' -and [int]$Matches[1] -ge 22)
           }
-          if (!(Test-Path "$llvm\libclang.dll")) { throw 'libclang.dll missing' }
+          if (!(Test-ShoalClang)) {
+            choco upgrade llvm -y --no-progress
+            if ($LASTEXITCODE -ne 0 -or !(Test-ShoalClang)) { throw 'LLVM 22+ required for bindgen' }
+          }
+          "CLANG_PATH=$llvm/clang.exe" >> $env:GITHUB_ENV
           $zip = Join-Path $env:RUNNER_TEMP 'sdk.zip'
           $sdk = Join-Path $env:RUNNER_TEMP 'asio-sdk'
           Invoke-WebRequest -Uri $env:SDK_URL -OutFile $zip
