@@ -435,11 +435,10 @@ impl ShoalApp {
         } else {
             0.0
         };
-        let mut expanded_folders: HashSet<PathBuf> =
-            library.folder_tree.iter().map(|n| n.path.clone()).collect();
-        if let Some(s) = &session {
-            expanded_folders.extend(s.expanded_folders.iter().cloned());
-        }
+        let expanded_folders = session.as_ref().map_or_else(
+            || library.folder_tree.iter().map(|n| n.path.clone()).collect(),
+            |s| s.expanded_folders.iter().cloned().collect(),
+        );
         let mode = session
             .as_ref()
             .map(|s| PlaybackMode::restore(s.shuffle, &s.repeat))
@@ -1092,12 +1091,7 @@ impl ShoalApp {
             self.position = 0.0;
             self.view = View::Folders;
         }
-        self.expanded_folders = self
-            .library
-            .folder_tree
-            .iter()
-            .map(|n| n.path.clone())
-            .collect();
+        self.expanded_folders.retain(|path| !path.starts_with(root));
         self.persist_session();
         self.persist_library();
         self.show_toast(

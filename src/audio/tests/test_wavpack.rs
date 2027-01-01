@@ -1600,3 +1600,28 @@ fn print_output_devices() {
         }
     }
 }
+
+#[test]
+#[ignore = "set SHOAL_TEST_WV to a long stereo 192 kHz WavPack file"]
+fn real_wv_downsample() {
+    let path = std::env::var_os("SHOAL_TEST_WV").unwrap();
+    let start = std::time::Instant::now();
+    let raw = WavPackRawSource::open(std::path::Path::new(&path)).unwrap();
+    eprintln!("open elapsed {:?}", start.elapsed());
+    assert_eq!(raw.sample_rate(), 192000);
+    let late = raw.duration() * 0.9;
+    let mut player = SourcePlayer::new(Box::new(raw), 96000, EqSettings::default(), 0.0);
+    for offset in [0.0, late] {
+        let now = std::time::Instant::now();
+        if offset > 0.0 {
+            player.seek(offset);
+        }
+        eprintln!("seek elapsed {:?}", now.elapsed());
+        let mut buf = vec![0.0; 1920];
+        for _ in 0..3000 {
+            assert_eq!(player.fill_stereo(&mut buf, 1.0), (960, false));
+            assert!(buf.iter().all(|x| x.is_finite()));
+        }
+        eprintln!("30s elapsed {:?}", now.elapsed());
+    }
+}

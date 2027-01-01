@@ -207,6 +207,12 @@ impl ShoalApp {
         }
 
         self.cancel_prepared_next();
+        let previous_roots: HashSet<_> = self
+            .library
+            .folder_tree
+            .iter()
+            .map(|n| n.path.clone())
+            .collect();
         let update = self.library.apply_scan(&mut report);
         let added = update.added_ids.len();
         crate::diagnostics::log_info(
@@ -318,12 +324,43 @@ impl ShoalApp {
             || !update.removed_ids.is_empty();
         if changed {
             self.library.rebuild_folder_tree();
-            self.expanded_folders
-                .extend(self.library.folder_tree.iter().map(|n| n.path.clone()));
+            expand_new_roots(
+                &mut self.expanded_folders,
+                &previous_roots,
+                self.library.folder_tree.iter().map(|n| &n.path),
+            );
+            self.persist_session();
             self.persist_library();
             if !self.screenshot_mode && (!added_ids.is_empty() || !update.updated_ids.is_empty()) {
                 self.start_loudness_analysis();
             }
         }
     }
+}
+
+fn expand_new_roots<'a>(
+    expanded: &mut HashSet<PathBuf>,
+    previous: &HashSet<PathBuf>,
+    roots: impl Iterator<Item = &'a PathBuf>,
+) {
+    expanded.extend(roots.filter(|path| !previous.contains(*path)).cloned());
+}
+
+#[test]
+fn import_preserves_collapsed_roots_and_nested_expansion() {
+    let roots = ["closed", "open", "new"].map(PathBuf::from);
+    let previous = HashSet::from([roots[0].clone(), roots[1].clone()]);
+    let mut expanded = HashSet::from([roots[1].clone(), roots[1].join("album")]);
+    expand_new_roots(&mut expanded, &previous, roots.iter());
+    assert_eq!(
+        expanded,
+        HashSet::from([roots[1].clone(), roots[1].join("album"), roots[2].clone()])
+    );
+    expanded.clear();
+    expand_new_roots(
+        &mut expanded,
+        &roots.iter().cloned().collect(),
+        roots.iter(),
+    );
+    assert!(expanded.is_empty());
 }

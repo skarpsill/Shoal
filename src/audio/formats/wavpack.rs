@@ -456,8 +456,7 @@ fn wvc_matches_first_block(path: &Path, wv_header: &BlockHeader) -> bool {
         .is_some_and(|mut reader| reader.first_matches(wv_header))
 }
 
-fn find_trailing_md5(file: &mut BufReader<File>, file_len: u64) -> Option<[u8; 16]> {
-    let mut off = 0u64;
+fn find_trailing_md5(file: &mut BufReader<File>, file_len: u64, mut off: u64) -> Option<[u8; 16]> {
     while off.saturating_add(32) <= file_len {
         let header = read_header_at(file, off)?;
         let len = header.block_len()?;
@@ -476,6 +475,61 @@ fn find_trailing_md5(file: &mut BufReader<File>, file_len: u64) -> Option<[u8; 1
         off += len;
     }
     None
+}
+
+// Narrow the seek range using bounded probes instead of one SMB request per
+// block. Only use a confirmed group at or before the target as a starting point.
+// Unusual layouts and small files retain the ordinary group walk.
+fn seek_hint(file: &mut BufReader<File>, len: u64, target: u64, total: u64) -> u64 {
+    const WINDOW: u64 = 256 * 1024;
+    if target == 0 || target >= total || len <= WINDOW * 2 {
+        return 0;
+    }
+    let (mut low, mut high) = (0, len);
+    let (mut first, mut last) = (0, total);
+    let mut buf = vec![0; WINDOW as usize];
+    for _ in 0..16 {
+        if high - low <= WINDOW || target == first {
+            break;
+        }
+        let estimate =
+            ((high - low) as u128 * (target - first) as u128 / (last - first) as u128) as u64;
+        let pos = low + estimate.saturating_sub(WINDOW / 2);
+        if pos == low {
+            break;
+        }
+        let bytes = &mut buf[..(high - pos).min(WINDOW) as usize];
+        if file.seek(SeekFrom::Start(pos)).is_err() || file.read_exact(bytes).is_err() {
+            break;
+        }
+        let found = bytes.windows(32).enumerate().find_map(|(i, b)| {
+            let h = BlockHeader::parse(b)?;
+            let at = pos + i as u64;
+            let end = at + h.block_len()?;
+            (h.is_group_start()
+                && h.block_samples > 0
+                && h.block_index > first
+                && h.block_index + h.block_samples as u64 <= last
+                && end <= high
+                && h.flags & DSD_FLAG == 0
+                && (end == len || read_header_at(file, end).is_some()))
+            .then_some((at, h))
+        });
+        let Some((at, h)) = found else {
+            break;
+        };
+        if h.block_index > target {
+            high = at;
+            last = h.block_index;
+        } else {
+            low = at;
+            first = h.block_index;
+            if target < first + h.block_samples as u64 {
+                break;
+            }
+        }
+    }
+    low
 }
 
 fn scan_total_samples(file: &mut BufReader<File>, file_len: u64) -> Result<u64, String> {
@@ -964,6 +1018,7 @@ pub(crate) struct PcmRawSource {
     last_error: Option<String>,
     bytes_per_sample: usize,
     qmode: u8,
+    md5_enabled: bool,
     md5_expected: Option<[u8; 16]>,
     md5: Option<Md5>,
     md5_status: Md5Status,
@@ -1034,14 +1089,11 @@ impl PcmRawSource {
             None => Some(scan_total_samples(&mut file, file_len)?),
         };
         let duration = total_samples.unwrap_or(0) as f64 / sample_rate as f64;
-        let md5_expected = if is_hybrid && !has_correction {
-            None
-        } else {
-            inspect
-                .md5
-                .or_else(|| find_trailing_md5(&mut file, file_len))
-        };
-        let md5 = md5_expected.map(|_| Md5::new());
+        // A full header walk here can block startup for tens of seconds on SMB.
+        // Hash sequential PCM as it arrives and look for the trailer only at EOF.
+        let md5_enabled = !is_hybrid || has_correction;
+        let md5_expected = inspect.md5;
+        let md5 = md5_enabled.then(Md5::new);
         Ok(Self {
             file,
             file_len,
@@ -1056,6 +1108,7 @@ impl PcmRawSource {
             last_error: None,
             bytes_per_sample,
             qmode: inspect.qmode,
+            md5_enabled,
             md5_expected,
             md5,
             md5_status: Md5Status::NotVerified,
@@ -1179,6 +1232,9 @@ impl PcmRawSource {
                 return;
             }
         }
+        if self.md5.is_some() && self.md5_expected.is_none() {
+            self.md5_expected = find_trailing_md5(&mut self.file, self.file_len, self.next_offset);
+        }
         let Some(expected) = self.md5_expected else {
             return;
         };
@@ -1264,7 +1320,7 @@ impl RawSource for PcmRawSource {
             reader.reset();
         }
         if target_frame == 0 {
-            self.md5 = self.md5_expected.map(|_| Md5::new());
+            self.md5 = self.md5_enabled.then(Md5::new);
             self.md5_sequential = true;
             self.md5_finalized = false;
             self.md5_decoded_frames = 0;
@@ -1283,7 +1339,12 @@ impl RawSource for PcmRawSource {
             self.next_offset = self.file_len;
             return;
         }
-        let mut offset = 0u64;
+        let mut offset = seek_hint(
+            &mut self.file,
+            self.file_len,
+            target_frame,
+            self.total_samples.unwrap_or(0),
+        );
         while offset < self.file_len {
             let Ok(Some((first, next_offset))) =
                 scan_group_bounds(&mut self.file, self.file_len, offset)
@@ -1300,6 +1361,7 @@ impl RawSource for PcmRawSource {
                     Ok(Some(group)) => {
                         let skip = target_frame.saturating_sub(first.block_index) as usize;
                         if self.md5_sequential && target_frame == 0 {
+                            self.next_offset = group.next_offset;
                             self.update_md5(&group);
                         }
                         self.pending = group.frames.into_iter().skip(skip).collect();
@@ -1409,6 +1471,34 @@ impl RawSource for WavPackRawSource {
         match self {
             Self::Pcm(s) => s.seek(secs),
             Self::Dsd(s) => s.seek(secs),
+        }
+    }
+}
+
+#[test]
+fn seek_hint_skips_distant_groups_without_overshooting() {
+    use std::io::Write;
+    let mut file = tempfile::tempfile().unwrap();
+    let mut offsets = Vec::new();
+    for index in 0..256u32 {
+        offsets.push(file.stream_position().unwrap());
+        let len = 4096 + (index % 4) * 2048;
+        let mut block = vec![0; len as usize];
+        block[..4].copy_from_slice(b"wvpk");
+        block[4..8].copy_from_slice(&(len - 8).to_le_bytes());
+        block[16..20].copy_from_slice(&(index * 1024).to_le_bytes());
+        block[20..24].copy_from_slice(&1024u32.to_le_bytes());
+        block[24..28].copy_from_slice(&(INITIAL_BLOCK | FINAL_BLOCK).to_le_bytes());
+        file.write_all(&block).unwrap();
+    }
+    let len = file.stream_position().unwrap();
+    let mut reader = BufReader::new(file);
+    for index in [0, 1, 97, 212, 255] {
+        let hint = seek_hint(&mut reader, len, index * 1024 + 127, 256 * 1024);
+        assert!(offsets.contains(&hint));
+        assert!(hint <= offsets[index as usize]);
+        if index > 90 {
+            assert!(hint > len / 5);
         }
     }
 }

@@ -134,6 +134,7 @@ fn draw_folder_node(
     expanded: &HashSet<PathBuf>,
     library: &Library,
     current_id: Option<u64>,
+    reveal: &mut bool,
     context_queue: &[u64],
     toggle: &mut Option<PathBuf>,
     play: &mut Option<(u64, Vec<u64>)>,
@@ -305,6 +306,7 @@ fn draw_folder_node(
                 expanded,
                 library,
                 current_id,
+                reveal,
                 context_queue,
                 toggle,
                 play,
@@ -318,6 +320,7 @@ fn draw_folder_node(
                 depth + 1,
                 library,
                 current_id,
+                reveal,
                 context_queue,
                 play,
             );
@@ -331,6 +334,7 @@ fn draw_folder_file(
     depth: usize,
     library: &Library,
     current_id: Option<u64>,
+    reveal: &mut bool,
     context_queue: &[u64],
     play: &mut Option<(u64, Vec<u64>)>,
 ) {
@@ -344,11 +348,17 @@ fn draw_folder_file(
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
     let is_current = current_id == Some(file.track_id);
+    if is_current && *reveal {
+        resp.scroll_to_me(Some(Align::Center));
+        *reveal = false;
+    }
     let indent = (depth as f32 * 18.0).min(rect.width() * 0.35);
     let x = rect.left() + 10.0 + indent;
     let cy = rect.center().y;
     let p = ui.painter();
-    if hovered {
+    if is_current {
+        p.rect_filled(rect, 6.0, with_alpha(GOLD_BRIGHT, 22));
+    } else if hovered {
         p.rect_filled(rect, 6.0, with_alpha(CARD_HOVER, 100));
     }
     paint_icon(

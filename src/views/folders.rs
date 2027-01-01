@@ -23,43 +23,83 @@ impl ShoalApp {
         let mut play: Option<(u64, Vec<u64>)> = None;
         let mut remove_root: Option<PathBuf> = None;
 
+        let folders_count = self.library.folder_tree.len();
+        let files_count = self
+            .library
+            .folder_tree
+            .iter()
+            .map(FolderNode::track_count)
+            .sum::<usize>();
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new(tr!(
+                    "folders.stats",
+                    folders = folders_count,
+                    files = files_count
+                ))
+                .font(regular(11.5))
+                .color(TEXT_DIM),
+            );
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ghost_button(
+                    ui,
+                    crate::i18n::t("modal.choose_folder"),
+                    Some(Icon::Folder),
+                    false,
+                    30.0,
+                )
+                .clicked()
+                {
+                    pick_folder = true;
+                }
+            });
+        });
+        let mut reveal = false;
+        if folders_count > 0 {
+            ui.horizontal_wrapped(|ui| {
+                if ghost_button(
+                    ui,
+                    crate::i18n::t("folders.collapse_all"),
+                    None,
+                    false,
+                    23.0,
+                )
+                .clicked()
+                {
+                    self.expanded_folders.clear();
+                    self.persist_session();
+                }
+                if let Some(id) = current_id {
+                    if ghost_button(
+                        ui,
+                        crate::i18n::t("folders.reveal_current"),
+                        Some(Icon::MusicNote),
+                        false,
+                        23.0,
+                    )
+                    .clicked()
+                    {
+                        reveal = expand_track_branch(
+                            &self.library.folder_tree,
+                            id,
+                            &mut self.expanded_folders,
+                        );
+                        if !reveal {
+                            self.show_toast(
+                                crate::i18n::t("folders.track_missing"),
+                                crate::app::ToastKind::Info,
+                            );
+                        }
+                    }
+                }
+            });
+            ui.add_space(5.0);
+        }
         ScrollArea::vertical()
             .id_salt("shoal_folders_scroll")
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                let folders_count = self.library.folder_tree.len();
-                let files_count = self
-                    .library
-                    .folder_tree
-                    .iter()
-                    .map(FolderNode::track_count)
-                    .sum::<usize>();
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new(tr!(
-                            "folders.stats",
-                            folders = folders_count,
-                            files = files_count
-                        ))
-                        .font(regular(11.5))
-                        .color(TEXT_DIM),
-                    );
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ghost_button(
-                            ui,
-                            crate::i18n::t("modal.choose_folder"),
-                            Some(Icon::Folder),
-                            false,
-                            30.0,
-                        )
-                        .clicked()
-                        {
-                            pick_folder = true;
-                        }
-                    });
-                });
-                ui.add_space(10.0);
 
                 if self.library.folder_tree.is_empty() {
                     if let Some(resp) = empty_state(
@@ -85,6 +125,7 @@ impl ShoalApp {
                         &self.expanded_folders,
                         &self.library,
                         current_id,
+                        &mut reveal,
                         &root_ids,
                         &mut toggle,
                         &mut play,
@@ -315,4 +356,48 @@ impl ShoalApp {
             self.remove_library_root(&root);
         }
     }
+}
+
+// Follow the displayed tree, including virtual playlist and CUE folders.
+fn expand_track_branch(nodes: &[FolderNode], id: u64, expanded: &mut HashSet<PathBuf>) -> bool {
+    for node in nodes {
+        if expand_track_branch(&node.dirs, id, expanded)
+            || node.files.iter().any(|file| file.track_id == id)
+        {
+            expanded.insert(node.path.clone());
+            return true;
+        }
+    }
+    false
+}
+
+#[test]
+fn reveal_only_opens_the_first_matching_branch() {
+    let album = FolderNode {
+        path: "music/album".into(),
+        files: vec![FolderFile {
+            track_id: 42,
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let roots = [
+        FolderNode {
+            path: "music".into(),
+            dirs: vec![album.clone()],
+            ..Default::default()
+        },
+        FolderNode {
+            path: "playlist".into(),
+            ..album
+        },
+    ];
+    let mut expanded = HashSet::from([PathBuf::from("other")]);
+    assert!(!expand_track_branch(&roots, 7, &mut expanded));
+    assert_eq!(expanded.len(), 1);
+    assert!(expand_track_branch(&roots, 42, &mut expanded));
+    assert_eq!(
+        expanded,
+        HashSet::from(["other", "music", "music/album"].map(PathBuf::from))
+    );
 }
