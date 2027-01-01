@@ -13,12 +13,12 @@
 </p>
 <p align="center"><a href="README.md">English</a> · <strong>Русский</strong></p>
 <p align="center">
-  <a href="https://github.com/skarpsill/Shoal/releases/tag/v0.6.29"><strong>Скачать 0.6.29</strong></a> &nbsp; · &nbsp;
+  <a href="https://github.com/skarpsill/Shoal/releases/tag/v0.6.30"><strong>Скачать 0.6.30</strong></a> &nbsp; · &nbsp;
   <a href="https://github.com/skarpsill/Shoal/releases">Все релизы</a> &nbsp; · &nbsp;
   <a href="GUIDE.md">Техническое руководство</a>
 </p>
 
-> **Новое в 0.6.29** — исправления воспроизведения через ALSA, автоматический выбор частоты PCM и диагностика буферов в Linux, Windows и macOS.
+> **Новое в 0.6.30** — правила участия в проекте и установка ASIO4ALL по выбору пользователя в сборках с ASIO. Готовый пакет Windows поддерживает только WASAPI.
 > Задайте `SHOAL_PCM_TRACE=1`, чтобы записать в журнал заявленный период, ёмкость очереди и самый большой блок PCM в кадрах.
 
 > **Коротко:** Shoal — лёгкий локальный аудиоплеер на Rust с честным bit-perfect трактом, Native DSD/DoP, gapless-воспроизведением и полноценной DSP-студией. Без аккаунтов, подписок и телеметрии.
@@ -114,21 +114,25 @@ DSP полностью опционален и работает в `f64`:
 
 ASIO-драйверы не входят в поставку Shoal: это внешние системные компоненты (вендорский драйвер или ASIO4ALL). В сборке с ASIO Shoal умеет показывать установленные драйверы и предлагает установить ASIO4ALL через WinGet или официальный установщик с проверкой подписи.
 
+Установщик, собранный командой `./packaging/windows/build.ps1 -Asio`, поддерживает WASAPI и ASIO. Если в системе нет зарегистрированного 64-битного ASIO-драйвера, можно по желанию скачать ASIO4ALL 2.16 с asio4all.org. Перед запросом прав администратора Shoal проверит SHA-256, цифровую подпись Windows и издателя. Установка без интернета и тихая установка обходятся без драйвера. При наличии фирменного драйвера используйте его.
+
+Для проверки только Windows запустите **Shoal CI** вручную с флажком `asio`. CI проверит SHA-256 архива Steinberg SDK, соберёт установщик и протестирует тихую установку. Выгрузка ASIO-сборки доступна только при ручном запуске на main с `ASIO_DISTRIBUTION_APPROVED=true` после выполнения условий выбранной лицензии SDK.
+
 ## Скачать и установить
 
-**0.6.29** — предварительная версия для тестирования. Выберите пакет для своей системы.
+**0.6.30** — предварительная версия для тестирования. Выберите пакет для своей системы.
 
 | Система | Скачать | Что учесть |
 |---|---|---|
-| Windows x64 | [EXE](https://github.com/skarpsill/Shoal/releases/download/v0.6.29/Shoal-0.6.29-windows-x64-wasapi-unsigned.exe) | WASAPI Shared / Exclusive. Установщик без цифровой подписи. |
-| macOS 12+ | [DMG](https://github.com/skarpsill/Shoal/releases/download/v0.6.29/Shoal-0.6.29-universal-adhoc.dmg) | Apple Silicon и Intel. Подпись ad hoc, без нотариального заверения Apple. |
-| Arch Linux | [pkg.tar.zst](https://github.com/skarpsill/Shoal/releases/download/v0.6.29/shoal-0.6.29-1-x86_64.pkg.tar.zst) | Установите через `sudo pacman -U ./shoal-0.6.29-1-x86_64.pkg.tar.zst` |
-| Debian / Ubuntu | [DEB](https://github.com/skarpsill/Shoal/releases/download/v0.6.29/shoal_0.6.29_amd64.deb) | glibc 2.43+ |
-| Fedora | [RPM](https://github.com/skarpsill/Shoal/releases/download/v0.6.29/shoal-0.6.29-1.x86_64.rpm) | glibc 2.43+ |
-| Linux | [AppImage](https://github.com/skarpsill/Shoal/releases/download/v0.6.29/Shoal-0.6.29-x86_64.AppImage) | glibc 2.43+. Разрешите запуск файла в его свойствах. |
-| Linux | [Flatpak](https://github.com/skarpsill/Shoal/releases/download/v0.6.29/Shoal-0.6.29-x86_64.flatpak) | Freedesktop 25.08. Звук через системный аудиосервер. |
+| Windows x64 | [EXE](https://github.com/skarpsill/Shoal/releases/download/v0.6.30/Shoal-0.6.30-windows-x64-wasapi-unsigned.exe) | WASAPI Shared / Exclusive. Установщик без цифровой подписи. |
+| macOS 12+ | [DMG](https://github.com/skarpsill/Shoal/releases/download/v0.6.30/Shoal-0.6.30-universal-adhoc.dmg) | Apple Silicon и Intel. Подпись ad hoc, без нотариального заверения Apple. |
+| Arch Linux | [pkg.tar.zst](https://github.com/skarpsill/Shoal/releases/download/v0.6.30/shoal-0.6.30-1-x86_64.pkg.tar.zst) | Установите через `sudo pacman -U ./shoal-0.6.30-1-x86_64.pkg.tar.zst` |
+| Debian / Ubuntu | [DEB](https://github.com/skarpsill/Shoal/releases/download/v0.6.30/shoal_0.6.30_amd64.deb) | glibc 2.43+ |
+| Fedora | [RPM](https://github.com/skarpsill/Shoal/releases/download/v0.6.30/shoal-0.6.30-1.x86_64.rpm) | glibc 2.43+ |
+| Linux | [AppImage](https://github.com/skarpsill/Shoal/releases/download/v0.6.30/Shoal-0.6.30-x86_64.AppImage) | glibc 2.43+. Разрешите запуск файла в его свойствах. |
+| Linux | [Flatpak](https://github.com/skarpsill/Shoal/releases/download/v0.6.30/Shoal-0.6.30-x86_64.flatpak) | Freedesktop 25.08. Звук через системный аудиосервер. |
 
-Все пакеты Linux рассчитаны на x86_64. [Контрольные суммы SHA-256](https://github.com/skarpsill/Shoal/releases/download/v0.6.29/SHA256SUMS) доступны для всех семи пакетов.
+Все пакеты Linux рассчитаны на x86_64. [Контрольные суммы SHA-256](https://github.com/skarpsill/Shoal/releases/download/v0.6.30/SHA256SUMS) доступны для всех семи пакетов.
 
 Flatpak — удобный путь для Steam Deck и систем с Flatpak; он выводит звук через системный аудиосервер. Для прямого ALSA `hw:` и DoP используйте нативную сборку (Arch/DEB/RPM/AppImage).
 
@@ -145,7 +149,7 @@ cargo test --locked
 
 Скрипты упаковки автоматически нумеруют сборки: `0.6.1`, `0.6.2`, `0.6.3` и далее. Локальный счётчик хранится в `.package-build-number`; в CI используется номер запуска GitHub Actions. Для явного выбора версии задайте `SHOAL_PACKAGE_VERSION=0.6.10`. Базовая версия в `Cargo.toml` при этом не меняется.
 
-GitHub Actions собирает пакеты для Linux, Windows и macOS. При отправке тега вида `v0.6.29` серия должна совпадать с `Cargo.toml` (`0.6`); пакеты получают версию из тега, а после успешных проверок создаётся черновик GitHub Release с семью пакетами и файлом `SHA256SUMS`. Пока базовая версия в `Cargo.toml` содержит суффикс предвыпуска (`-beta`), релиз получает отметку предварительного выпуска. Публикация выполняется вручную после проверки пакетов.
+GitHub Actions собирает пакеты для Linux, Windows и macOS. При отправке тега вида `v0.6.30` серия должна совпадать с `Cargo.toml` (`0.6`); пакеты получают версию из тега, а после успешных проверок создаётся черновик GitHub Release с семью пакетами и файлом `SHA256SUMS`. Пока базовая версия в `Cargo.toml` содержит суффикс предвыпуска (`-beta`), релиз получает отметку предварительного выпуска. Публикация выполняется вручную после проверки пакетов.
 
 ## Статус беты и ограничения
 
@@ -155,6 +159,10 @@ GitHub Actions собирает пакеты для Linux, Windows и macOS. П�
 - Native DSD поддерживается на Linux/ALSA. На Windows и macOS DSD идёт через DoP на прямом пути либо через FIR-декодирование в PCM.
 - DFF со сжатием DST не поддерживается; MQA не разворачивается.
 - Вкладка «Комната» — задел под будущую коррекцию помещения, а не готовая функция.
+
+## Как помочь проекту
+
+В [руководстве для участников](CONTRIBUTING.ru.md) описано, как сообщить о проблеме со звуком, протестировать ЦАП, улучшить перевод или предложить правку кода.
 
 ## Лицензия
 

@@ -138,6 +138,37 @@ mod platform {
 }
 
 #[cfg(windows)]
+pub(crate) fn setup_driver() -> i32 {
+    install_if_missing(BUILT, platform::registered, || {
+        platform::run_installer(true)
+    })
+}
+
+#[cfg(any(windows, test))]
+fn install_if_missing(
+    built: bool,
+    mut scan: impl FnMut() -> Result<Vec<Driver>, String>,
+    install: impl FnOnce() -> Outcome,
+) -> i32 {
+    if !built {
+        return 1;
+    }
+    match scan() {
+        Ok(drivers) if drivers.iter().any(|d| !d.only_32) => return 0,
+        Err(_) => return 1,
+        _ => {}
+    }
+    match install() {
+        Outcome::Installed => match scan() {
+            Ok(drivers) if drivers.iter().any(|d| !d.only_32 && d.asio4all()) => 0,
+            _ => 1,
+        },
+        Outcome::Cancelled => 1223,
+        Outcome::Failed(_) => 1,
+    }
+}
+
+#[cfg(windows)]
 mod platform {
     use super::*;
     use std::{os::windows::process::CommandExt, process::Command};
@@ -244,12 +275,16 @@ mod platform {
         Ok(out)
     }
     pub fn install() -> Outcome {
+        run_installer(false)
+    }
+    pub(super) fn run_installer(direct: bool) -> Outcome {
         let Some(root) = std::env::var_os("SystemRoot") else {
             return Outcome::Failed("SystemRoot недоступен".into());
         };
         let shell =
             std::path::PathBuf::from(root).join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
         let result = Command::new(shell)
+            .env("SHOAL_ASIO_DIRECT", if direct { "1" } else { "0" })
             .args([
                 "-NoProfile",
                 "-NonInteractive",
@@ -286,6 +321,60 @@ mod tests {
             .env("SHOAL_TEST_SCRIPT", include_str!("install_asio.ps1"))
             .status().unwrap();
         assert!(status.success());
+    }
+
+    #[test]
+    fn setup_respects_driver_presence_and_build() {
+        let never = || panic!("unexpected driver download");
+        assert_eq!(install_if_missing(false, || panic!(), never), 1);
+        assert_eq!(
+            install_if_missing(true, || Err("registry".into()), never),
+            1
+        );
+        let mut driver = Driver {
+            name: "Vendor".into(),
+            description: String::new(),
+            visible: false,
+            only_32: false,
+        };
+        assert_eq!(
+            install_if_missing(true, || Ok(vec![driver.clone()]), never),
+            0
+        );
+        driver.only_32 = true;
+        assert_eq!(
+            install_if_missing(true, || Ok(vec![driver.clone()]), || Outcome::Cancelled),
+            1223
+        );
+    }
+
+    #[test]
+    fn setup_checks_registration_after_install() {
+        let empty = || Ok(vec![]);
+        assert_eq!(
+            install_if_missing(true, empty, || Outcome::Failed("signature".into())),
+            1
+        );
+        assert_eq!(install_if_missing(true, empty, || Outcome::Installed), 1);
+        let mut before = true;
+        assert_eq!(
+            install_if_missing(
+                true,
+                || {
+                    if std::mem::take(&mut before) {
+                        return Ok(vec![]);
+                    }
+                    Ok(vec![Driver {
+                        name: "ASIO4ALL v2".into(),
+                        description: String::new(),
+                        visible: false,
+                        only_32: false,
+                    }])
+                },
+                || Outcome::Installed
+            ),
+            0
+        );
     }
 
     fn device() -> OutputDevice {

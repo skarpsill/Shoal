@@ -77,6 +77,14 @@ fn load_app_icon() -> Option<eframe::egui::IconData> {
 }
 
 fn main() -> eframe::Result {
+    // Private installer entry point. Never start the GUI on this path.
+    #[cfg(windows)]
+    if std::env::args_os()
+        .skip(1)
+        .eq([std::ffi::OsString::from("--setup-asio4all")])
+    {
+        std::process::exit(audio::asio::setup_driver());
+    }
     if let Ok(code) = std::env::var("SHOAL_LANG") {
         i18n::set(&code)
     }

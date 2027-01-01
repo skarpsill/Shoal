@@ -81,7 +81,9 @@ try {
         Write-Warning 'Requires Microsoft Visual C++ Redistributable x64. It is not bundled.'
     }
     if ($Sign) { Set-ShoalSignature $exe }
-    & $iscc "/DAppVersion=$version" "/DNumericVersion=$numericVersion" "/DStageDir=$dir" "/DSetupName=$name" (Join-Path $PSScriptRoot 'shoal.iss')
+    $defines = @()
+    if ($Asio) { $defines += '/DAsioEnabled' }
+    & $iscc @defines "/DAppVersion=$version" "/DNumericVersion=$numericVersion" "/DStageDir=$dir" "/DSetupName=$name" (Join-Path $PSScriptRoot 'shoal.iss')
     Assert-ExitCode 'Inno Setup'
     if ($Sign) { Set-ShoalSignature $setup }
 

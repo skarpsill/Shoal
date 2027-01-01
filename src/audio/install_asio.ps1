@@ -2,7 +2,7 @@
 $ErrorActionPreference = 'Stop'
 $winget = Join-Path $env:LOCALAPPDATA 'Microsoft\WindowsApps\winget.exe'
 $available = $false
-if (Test-Path -LiteralPath $winget) {
+if ($env:SHOAL_ASIO_DIRECT -ne '1' -and (Test-Path -LiteralPath $winget)) {
     try {
         & $winget --version | Out-Null
         $available = $LASTEXITCODE -eq 0
@@ -24,8 +24,10 @@ $lock = $null
 try {
     Invoke-WebRequest -Uri $url -UseBasicParsing -OutFile $file -TimeoutSec 120
     $lock = [IO.File]::OpenRead($file)
+    $signature = Get-AuthenticodeSignature -LiteralPath $file
     if ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ne $expected -or
-        (Get-AuthenticodeSignature -LiteralPath $file).Status -ne 'Valid') { exit 10 }
+        $signature.Status -ne 'Valid' -or
+        $signature.SignerCertificate.GetNameInfo([System.Security.Cryptography.X509Certificates.X509NameType]::SimpleName, $false) -ne 'Michael Tippach') { exit 10 }
     $p = Start-Process -FilePath $file -Verb RunAs -PassThru -Wait
     if ($p.ExitCode -in @(1, 1223, 1602)) { exit 1223 }
     if ($p.ExitCode -ne 0) { exit 1 }

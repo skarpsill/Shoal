@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       asio:
-        description: Run the additional Windows ASIO build with the approved SDK
+        description: Only build and test the Windows WASAPI + ASIO installer
         type: boolean
         default: false
 
@@ -18,6 +18,7 @@ env:
 
 jobs:
   baseline:
+    if: github.event_name != 'workflow_dispatch' || !inputs.asio
     name: ${{ matrix.os }} / ${{ matrix.target }}
     runs-on: ${{ matrix.os }}
     env:
@@ -70,14 +71,7 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
-          $dumpbin = & $vswhere -latest -products '*' -find 'VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe' | Select-Object -First 1
-          if (!$dumpbin) { throw 'MSVC dumpbin not found' }
-          $env:PATH = "$(Split-Path $dumpbin);$env:PATH"
-          if (!(Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe") -and !(Get-Command ISCC.exe -ErrorAction SilentlyContinue)) {
-            choco install innosetup -y --no-progress
-            if ($LASTEXITCODE -ne 0) { throw 'Inno Setup unavailable' }
-          }
+          ./packaging/windows/prepare-tools.ps1
           ./packaging/windows/build.ps1 -SkipAsio
           Get-Content target/packages/*-wasapi-unsigned/dependencies.txt
       - uses: actions/upload-artifact@v7
@@ -138,6 +132,7 @@ jobs:
           retention-days: 7
 
   arch:
+    if: github.event_name != 'workflow_dispatch' || !inputs.asio
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -167,6 +162,7 @@ jobs:
           retention-days: 7
 
   flatpak:
+    if: github.event_name != 'workflow_dispatch' || !inputs.asio
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -210,6 +206,11 @@ jobs:
           SDK_URL: ${{ secrets.ASIO_SDK_URL }}
           SDK_SHA256: ${{ vars.ASIO_SDK_SHA256 }}
         run: |
+          # Use the pinned public SDK for build checks unless an approved pair is supplied.
+          if (!$env:SDK_URL -and !$env:SDK_SHA256) {
+            $env:SDK_URL = 'https://www.steinberg.net/asiosdk'
+            $env:SDK_SHA256 = 'ef5c3d2d6ce0ee83adfd90dad9fc1c77a7e0e82e46218312ff610919503d8da6'
+          }
           if ($env:SDK_URL -notmatch '^https://' -or $env:SDK_SHA256 -notmatch '^[0-9a-f]{64}$') {
             throw 'Configure ASIO_SDK_URL and ASIO_SDK_SHA256 in the asio environment.'
           }
@@ -235,7 +236,25 @@ jobs:
           "CPAL_ASIO_DIR=$sdk" >> $env:GITHUB_ENV
       # Keep SDK-derived build outputs out of shared caches.
       - run: cargo test --locked --features asio
-      - run: cargo build --release --locked --features asio
+      - name: Build ASIO + WASAPI installer and verify silent setup
+        run: |
+          ./packaging/windows/prepare-tools.ps1
+          ./packaging/windows/build.ps1 -Asio
+          $setup = @(Get-ChildItem target/packages/*-asio-unsigned/*-asio-unsigned.exe)
+          if ($setup.Count -ne 1) { throw 'Expected one ASIO installer' }
+          $dest = Join-Path $env:RUNNER_TEMP 'ShoalSmoke'
+          $p = Start-Process -FilePath $setup[0].FullName -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR=`"$dest`"" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "Setup failed: $($p.ExitCode)" }
+          $expected = Get-FileHash (Join-Path $setup[0].DirectoryName 'shoal.exe')
+          if ((Get-FileHash (Join-Path $dest 'shoal.exe')).Hash -ne $expected.Hash) { throw 'Installed executable mismatch' }
+      # Public artifacts require explicit distribution approval for the chosen SDK license.
+      - uses: actions/upload-artifact@v7
+        if: github.ref == 'refs/heads/main' && vars.ASIO_DISTRIBUTION_APPROVED == 'true'
+        with:
+          name: Shoal-windows-x64-asio-unsigned
+          path: target/packages/*-asio-unsigned/
+          if-no-files-found: error
+          retention-days: 7
 
   release:
     name: Prepare release draft
