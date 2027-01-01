@@ -28,26 +28,30 @@ pub(crate) fn env_first(names: &[&str]) -> Option<String> {
 fn print_help() {
     use i18n::raw;
     println!(
-        "{}\n\n{}\n  {}\n  {}\n  {}\n\n{}",
+        "{}\n\n{}\n  {}\n  {}\n  {}\n  {}\n\n{}",
         raw("app.window_title"),
         raw("cli.usage_title"),
         raw("cli.usage_open"),
         raw("cli.usage_screenshot"),
         raw("cli.usage_audio_diag"),
+        raw("cli.usage_encoding"),
         raw("cli.hotkeys")
     );
 }
 
-fn parse_args() -> Result<(Option<PathBuf>, bool, bool), String> {
+fn parse_args() -> Result<(Option<PathBuf>, bool, bool, bool), String> {
     let mut args = std::env::args().skip(1);
     let mut screenshot: Option<PathBuf> = None;
     let mut help = false;
     let mut audio_diag = false;
+    let mut encoding_repair = false;
     while let Some(arg) = args.next() {
         if arg == "--help" || arg == "-h" {
             help = true;
         } else if arg == "--audio-diag" {
             audio_diag = true;
+        } else if arg == "--encoding-repair" {
+            encoding_repair = true;
         } else if arg == "--screenshot" {
             let Some(value) = args.next() else {
                 return Err(crate::i18n::t("cli.screenshot_path_required").to_owned());
@@ -62,7 +66,7 @@ fn parse_args() -> Result<(Option<PathBuf>, bool, bool), String> {
             // Unknown flags are ignored so desktop launchers can pass extras.
         }
     }
-    Ok((screenshot, help, audio_diag))
+    Ok((screenshot, help, audio_diag, encoding_repair))
 }
 
 fn load_app_icon() -> Option<eframe::egui::IconData> {
@@ -88,7 +92,7 @@ fn main() -> eframe::Result {
     if let Ok(code) = std::env::var("SHOAL_LANG") {
         i18n::set(&code)
     }
-    let (screenshot, help, audio_diag) = match parse_args() {
+    let (screenshot, help, audio_diag, encoding_repair) = match parse_args() {
         Ok(v) => v,
         Err(msg) => {
             eprintln!("{}", i18n::raw("cli.error").replace("{message}", &msg));
@@ -102,6 +106,9 @@ fn main() -> eframe::Result {
     if audio_diag {
         print!("{}", audio::diagnostics_report());
         return Ok(());
+    }
+    if encoding_repair {
+        app::encoding_window::set_open_on_start(true);
     }
 
     let screenshot_mode = screenshot.is_some();

@@ -7,4 +7,5 @@
 pub mod legacy_text;
 pub mod playlist_text;
 pub mod tag_repair;
+pub mod tag_report;
 pub mod tagging;

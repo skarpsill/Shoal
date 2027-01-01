@@ -6,6 +6,7 @@ mod bench_tests;
 mod chrome;
 mod covers;
 mod disk_wait;
+pub(crate) mod encoding_window;
 mod import;
 mod input;
 mod overlays;
@@ -274,6 +275,9 @@ pub struct ShoalApp {
     pub(crate) interface_scan_error: Option<String>,
     pub(crate) interface_scan_at: Option<Instant>,
     pub(crate) toast: Option<Toast>,
+
+    // Metadata encoding repair window (own overlay, opened by --encoding-repair for now)
+    pub(crate) encoding_window: encoding_window::EncodingWindowState,
 
     // Screenshot mode
     pub(crate) screenshot_mode: bool,
@@ -578,6 +582,7 @@ impl ShoalApp {
             interface_scan_error: None,
             interface_scan_at: None,
             toast: None,
+            encoding_window: encoding_window::EncodingWindowState::default(),
             screenshot_mode,
             screenshot_path,
             frame_count: 0,
@@ -1344,6 +1349,9 @@ impl eframe::App for ShoalApp {
 
         if self.add_modal_open {
             self.draw_add_modal(&ctx);
+        }
+        if self.encoding_window.open {
+            self.draw_encoding_window(&ctx);
         }
         if self.asio_confirm {
             self.confirm_asio(&ctx);
