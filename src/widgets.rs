@@ -207,46 +207,6 @@ pub fn ghost_button_sized(
     response
 }
 
-/// Roundish icon-only secondary button with visible background.
-pub fn square_button(ui: &mut Ui, icon: Icon, size: f32, active: bool, tooltip: &str) -> Response {
-    let (rect, response) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
-    let hovered = response.hovered();
-    if hovered {
-        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-    }
-    let painter = ui.painter();
-    let fill = if active {
-        with_alpha(GOLD, 24)
-    } else if hovered {
-        CARD_HOVER
-    } else {
-        CARD
-    };
-    let stroke = if active || hovered {
-        Stroke::new(1.0, with_alpha(GOLD, if active { 120 } else { 70 }))
-    } else {
-        Stroke::new(1.0, BORDER)
-    };
-    painter.rect(rect, 10.0, fill, stroke, StrokeKind::Inside);
-    paint_icon(
-        painter,
-        rect.center(),
-        size * 0.46,
-        icon,
-        if active || hovered {
-            GOLD_BRIGHT
-        } else {
-            TEXT_SOFT
-        },
-        1.8,
-    );
-    if tooltip.is_empty() || !tooltips_enabled() {
-        response
-    } else {
-        response.on_hover_text(tooltip)
-    }
-}
-
 /// Large mint play/pause button for the transport bar: a filled accent disc
 /// with the classic dark play triangle or pause bars.
 pub fn play_button(ui: &mut Ui, playing: bool, size: f32) -> Response {

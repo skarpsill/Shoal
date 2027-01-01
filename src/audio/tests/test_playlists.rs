@@ -39,6 +39,7 @@ fn wav_path_and_track() -> (std::path::PathBuf, Track) {
         file_mtime_secs: 0,
         file_mtime_nanos: 0,
         file_identity: None,
+        ..Default::default()
     };
     (path, track)
 }

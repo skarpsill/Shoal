@@ -24,7 +24,8 @@ done
 lipo -create target/{aarch64,x86_64}-apple-darwin/release/shoal -output "$exe"
 lipo "$exe" -verify_arch arm64 x86_64
 lipo "$exe" -archs
-sed "s/@VERSION@/${version%%-*}/g; s/@DISPLAY_VERSION@/$version/g" packaging/macos/Info.plist >"$app/Contents/Info.plist"
+display=$(packaging/package-version.sh --display)
+sed "s/@VERSION@/$version/g; s/@BUILD@/$version/g; s/@DISPLAY_VERSION@/$display/g" packaging/macos/Info.plist >"$app/Contents/Info.plist"
 plutil -lint "$app/Contents/Info.plist"
 for size in 16 32 128 256 512; do
     sips -z "$size" "$size" assets/icons/shoal-512.png --out "$icons/icon_${size}x$size.png" >/dev/null

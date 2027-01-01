@@ -16,7 +16,9 @@ use encoding_rs::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::legacy_text::{detect_id3_legacy_detailed, encoding_report_name, LegacyDetection, RepairConfidence};
+use crate::legacy_text::{
+    detect_id3_legacy_detailed, encoding_report_name, LegacyDetection, RepairConfidence,
+};
 
 /// Playlist container family.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -180,11 +182,7 @@ pub fn decode_playlist_text_with_options(
                 needs_review: false,
                 error: None,
             },
-            Err(_) => decode_error(
-                "invalid UTF-8 after UTF-8 BOM",
-                true,
-                Vec::new(),
-            ),
+            Err(_) => decode_error("invalid UTF-8 after UTF-8 BOM", true, Vec::new()),
         };
     }
     if bytes.starts_with(&[0xFF, 0xFE]) {
@@ -196,13 +194,7 @@ pub fn decode_playlist_text_with_options(
 
     // 2. Strict UTF-8.
     if let Ok(text) = std::str::from_utf8(bytes) {
-        return decode_success(
-            text,
-            "utf-8",
-            RepairConfidence::High,
-            false,
-            Vec::new(),
-        );
+        return decode_success(text, "utf-8", RepairConfidence::High, false, Vec::new());
     }
 
     let mut warnings = Vec::new();
@@ -221,9 +213,7 @@ pub fn decode_playlist_text_with_options(
                             warnings,
                         ),
                         None => decode_error(
-                            &format!(
-                                "invalid bytes for XML declared encoding {label:?}"
-                            ),
+                            &format!("invalid bytes for XML declared encoding {label:?}"),
                             false,
                             warnings,
                         ),
@@ -300,9 +290,7 @@ pub fn decode_playlist_text_with_options(
         );
     }
     if options.allow_lossy_last_resort {
-        let (cow, had_errors) = options
-            .fallback_encoding
-            .decode_without_bom_handling(bytes);
+        let (cow, had_errors) = options.fallback_encoding.decode_without_bom_handling(bytes);
         warnings.push(format!(
             "lossy fallback decoding with {} produced replacement characters",
             encoding_report_name(options.fallback_encoding)
@@ -454,7 +442,9 @@ pub fn apply_playlist(path: &Path, options: &PlaylistApplyOptions) -> PlaylistAp
         return result;
     }
     if options.dry_run {
-        result.warnings.push("dry-run: playlist not rewritten".to_string());
+        result
+            .warnings
+            .push("dry-run: playlist not rewritten".to_string());
         return result;
     }
 
@@ -666,9 +656,8 @@ fn extract_xml_declared_encoding(bytes: &[u8]) -> Option<String> {
             if index < bytes.len() && (bytes[index] == b'"' || bytes[index] == b'\'') {
                 let quote = bytes[index];
                 let value_start = index + 1;
-                if let Some(relative_end) = bytes[value_start..]
-                    .iter()
-                    .position(|byte| *byte == quote)
+                if let Some(relative_end) =
+                    bytes[value_start..].iter().position(|byte| *byte == quote)
                 {
                     let value_end = value_start + relative_end;
                     let value = declaration[value_start..value_end].trim();
@@ -715,9 +704,8 @@ fn update_xml_declaration_encoding(text: &str, encoding: &str) -> String {
             if index < bytes.len() && (bytes[index] == b'"' || bytes[index] == b'\'') {
                 let quote = bytes[index];
                 let value_start = index + 1;
-                if let Some(relative_end) = bytes[value_start..]
-                    .iter()
-                    .position(|byte| *byte == quote)
+                if let Some(relative_end) =
+                    bytes[value_start..].iter().position(|byte| *byte == quote)
                 {
                     let value_end = value_start + relative_end;
                     let mut out = String::with_capacity(text.len() + encoding.len());
@@ -867,7 +855,8 @@ mod tests {
 
     #[test]
     fn encode_preserves_line_endings_bom_policy_and_xml_declaration() {
-        let cue = "FILE \"Группа крови.flac\" WAVE\r\n  TRACK 01 AUDIO\r\n    TITLE \"Группа крови\"\r\n";
+        let cue =
+            "FILE \"Группа крови.flac\" WAVE\r\n  TRACK 01 AUDIO\r\n    TITLE \"Группа крови\"\r\n";
         let bytes = encode_playlist_utf8(cue, PlaylistKind::Cue);
         assert!(!bytes.starts_with(&[0xEF, 0xBB, 0xBF]));
         assert_eq!(std::str::from_utf8(&bytes).unwrap(), cue);
@@ -910,15 +899,13 @@ mod tests {
                 ..EncodeOptions::default()
             },
         );
-        assert_eq!(
-            legacy,
-            encode_strict(WINDOWS_1251, "TITLE \"Кино\"\r\n")
-        );
+        assert_eq!(legacy, encode_strict(WINDOWS_1251, "TITLE \"Кино\"\r\n"));
     }
 
     #[test]
     fn decode_then_encode_roundtrips_cp1251_cue_with_crlf() {
-        let original = "PERFORMER \"Кино\"\r\nTITLE \"Группа крови\"\r\nFILE \"Группа крови.flac\" WAVE\r\n";
+        let original =
+            "PERFORMER \"Кино\"\r\nTITLE \"Группа крови\"\r\nFILE \"Группа крови.flac\" WAVE\r\n";
         let legacy = encode_strict(WINDOWS_1251, original);
         let decoded = decode_playlist_text(&legacy, PlaylistKind::Cue);
         assert_eq!(decoded.text, original);
@@ -950,18 +937,12 @@ mod tests {
         assert!(applied.written);
         assert!(applied.error.is_none());
         assert!(applied.warnings.is_empty(), "{:?}", applied.warnings);
-        assert_eq!(
-            std::fs::read(&cue_path).unwrap(),
-            cue.as_bytes()
-        );
+        assert_eq!(std::fs::read(&cue_path).unwrap(), cue.as_bytes());
         assert_eq!(
             std::fs::read(backup_dir.join("album.cue")).unwrap(),
             original_bytes
         );
-        assert_eq!(
-            std::fs::read(&audio).unwrap(),
-            b"fake audio bytes"
-        );
+        assert_eq!(std::fs::read(&audio).unwrap(), b"fake audio bytes");
 
         let repeated = apply_playlist(&cue_path, &PlaylistApplyOptions::default());
         assert!(!repeated.written);

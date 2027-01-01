@@ -47,9 +47,44 @@ pub struct CoverArt {
     pub size: [usize; 2], // width, height
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Track {
     pub id: u64, // 0 when freshly scanned; assigned by Library
+    #[serde(default)]
+    pub album_artist: String,
+    #[serde(default)]
+    pub disc_no: u16,
+    #[serde(default)]
+    pub compilation: bool,
+    #[serde(default)]
+    pub composer: String,
+    #[serde(default)]
+    pub performer: String,
+    #[serde(default)]
+    pub grouping: String,
+    #[serde(default)]
+    pub original_year: u16,
+    #[serde(default)]
+    pub sort_title: String,
+    #[serde(default)]
+    pub sort_artist: String,
+    #[serde(default)]
+    pub sort_album: String,
+    #[serde(default)]
+    pub sort_album_artist: String,
+    #[serde(default)]
+    pub rating: u8,
+    #[serde(default)]
+    pub play_count: u32,
+    #[serde(default)]
+    pub skip_count: u32,
+    #[serde(default)]
+    pub last_played: Option<u64>,
+    #[serde(default)]
+    pub date_added: u64,
+    #[serde(default)]
+    pub tags_scanned: bool,
+
     pub title: String,
     pub artist: String,
     pub album: String,
@@ -164,6 +199,18 @@ fn track_same_content(a: &Track, b: &Track) -> bool {
         && a.start_secs.to_bits() == b.start_secs.to_bits()
         && a.playlist_path == b.playlist_path
         && a.title == b.title
+        && a.album_artist == b.album_artist
+        && a.disc_no == b.disc_no
+        && a.compilation == b.compilation
+        && a.composer == b.composer
+        && a.performer == b.performer
+        && a.grouping == b.grouping
+        && a.original_year == b.original_year
+        && a.sort_title == b.sort_title
+        && a.sort_artist == b.sort_artist
+        && a.sort_album == b.sort_album
+        && a.sort_album_artist == b.sort_album_artist
+        && a.tags_scanned == b.tags_scanned
         && a.artist == b.artist
         && a.album == b.album
         && a.genre == b.genre
@@ -177,6 +224,13 @@ fn track_same_content(a: &Track, b: &Track) -> bool {
         && a.lossless == b.lossless
         && a.bitrate_kbps == b.bitrate_kbps
         && a.file_stamp() == b.file_stamp()
+}
+
+pub(crate) fn unix_time() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
 }
 
 fn metadata_stamp(meta: &fs::Metadata) -> FileStamp {
@@ -193,6 +247,33 @@ fn metadata_stamp(meta: &fs::Metadata) -> FileStamp {
 }
 
 impl Track {
+    pub fn effective_album_artist(&self) -> &str {
+        match self.album_artist.trim() {
+            "" if self.compilation => "Various Artists",
+            "" => self.artist.trim(),
+            name => name,
+        }
+    }
+
+    fn album_key(&self) -> String {
+        let name = self.effective_album_artist().to_lowercase();
+        format!(
+            "{}:{}|{}",
+            name.len(),
+            name,
+            self.album.trim().to_lowercase()
+        )
+    }
+
+    fn inherit_history(&mut self, old: &Track) {
+        self.favorite = old.favorite;
+        self.rating = old.rating;
+        self.play_count = old.play_count;
+        self.skip_count = old.skip_count;
+        self.last_played = old.last_played;
+        self.date_added = old.date_added;
+    }
+
     pub fn is_mp3(&self) -> bool {
         self.format.eq_ignore_ascii_case("MP3")
             || self
@@ -236,9 +317,9 @@ pub fn display_tag(s: &str) -> &str {
     }
 }
 impl Track {
-    /// Tracks above CD quality (more than 44.1 kHz or more than 16 bit).
+    /// Lossy sources remain lossy regardless of their decoded PCM resolution.
     pub fn is_hires(&self) -> bool {
-        self.sample_rate > 44_100 || self.bit_depth > 16
+        self.is_dsd() || ((self.sample_rate > 44_100 || self.bit_depth > 16) && self.is_lossless())
     }
 
     /// DSD source format (DSD64/DSD128/... or generic DSD).
@@ -344,6 +425,13 @@ pub struct Playlist {
 // System playlist names also identify the persisted collection. Localize only
 // at presentation time so switching languages never changes the library.
 impl Playlist {
+    pub(crate) fn system(&self) -> bool {
+        matches!(
+            self.name.as_str(),
+            PLAYLIST_ALL | PLAYLIST_RECENT | PLAYLIST_HIRES
+        )
+    }
+
     pub fn display_name(&self) -> &str {
         match self.name.as_str() {
             PLAYLIST_ALL => crate::i18n::t("playlists.system_all_name"),
@@ -432,6 +520,13 @@ pub struct SmartPlaylist {
 
 #[derive(Clone, Debug)]
 pub struct Album {
+    pub key: String,
+    pub album_artist: String,
+    pub disc_count: u16,
+    pub track_count: usize,
+    pub total_duration: f64,
+    pub date_added: u64,
+    pub compilation: bool,
     pub title: String,
     pub artist: String,
     pub year: u16,
@@ -443,12 +538,29 @@ pub struct Album {
 }
 
 #[derive(Clone, Debug)]
-pub struct Artist {
+pub struct BrowseGroup {
+    pub album_indices: Vec<usize>,
+    pub offsets: Vec<usize>,
+    pub track_ids: Vec<u64>,
     pub name: String,
     pub track_count: usize,
     pub album_count: usize,
     pub color_seed: u32,
     pub hires: bool,
+}
+
+impl BrowseGroup {
+    pub fn album_tracks(&self, index: usize) -> &[u64] {
+        let Ok(pos) = self.album_indices.binary_search(&index) else {
+            return &[];
+        };
+        &self.track_ids[self.offsets[pos]
+            ..self
+                .offsets
+                .get(pos + 1)
+                .copied()
+                .unwrap_or(self.track_ids.len())]
+    }
 }
 
 /// Normalize a user search query once per frame/view.
@@ -467,7 +579,8 @@ pub struct LibraryStats {
     pub albums: usize,
     pub artists: usize,
     pub hires: usize,
-    pub non_hires: usize,
+    pub cd: usize,
+    pub lossy: usize,
     pub lossless: usize,
     pub favorites: usize,
     pub folders: usize,
@@ -497,7 +610,9 @@ pub struct Library {
     #[serde(skip)]
     pub(crate) albums_cache: OnceLock<Vec<Album>>,
     #[serde(skip)]
-    pub(crate) artists_cache: OnceLock<Vec<Artist>>,
+    pub(crate) artists_cache: OnceLock<Vec<BrowseGroup>>,
+    #[serde(skip)]
+    pub(crate) genres_cache: OnceLock<Vec<BrowseGroup>>,
     #[serde(skip)]
     pub(crate) folders_cache: OnceLock<Vec<FolderGroup>>,
     #[serde(skip)]
@@ -702,6 +817,7 @@ impl Library {
         self.search_text.take();
         self.albums_cache.take();
         self.artists_cache.take();
+        self.genres_cache.take();
         self.folders_cache.take();
         self.smart_cache.take();
         self.stats_cache.take();
@@ -729,7 +845,11 @@ impl Library {
                         .map(|p| p.display().to_string())
                         .unwrap_or_default();
                     format!(
-                        "{} {} {} {} {} {} {}",
+                        "{} {} {} {} {} {} {} {} {} {} {}",
+                        track.album_artist,
+                        track.composer,
+                        track.performer,
+                        track.grouping,
                         track.title,
                         track.artist,
                         track.album,
@@ -758,7 +878,45 @@ impl Library {
         self.tracks.get_mut(idx)
     }
 
+    // Listening history is not part of the text or collection indexes.
+    pub fn record_play(&mut self, id: u64) -> bool {
+        let Some(i) = self.index_of(id) else {
+            return false;
+        };
+        let t = &mut self.tracks[i];
+        t.play_count = t.play_count.saturating_add(1);
+        t.last_played = Some(unix_time());
+        true
+    }
+    pub fn record_skip(&mut self, id: u64) -> bool {
+        let Some(i) = self.index_of(id) else {
+            return false;
+        };
+        let t = &mut self.tracks[i];
+        t.skip_count = t.skip_count.saturating_add(1);
+        true
+    }
+    pub fn set_rating(&mut self, id: u64, rating: u8) -> bool {
+        let Some(i) = self.index_of(id) else {
+            return false;
+        };
+        self.tracks[i].rating = rating.min(5);
+        true
+    }
+
     /// Toggle/update favourite without invalidating the derived/search caches.
+    pub(crate) fn favorite_many(&mut self, ids: &HashSet<u64>) {
+        let add = self
+            .tracks
+            .iter()
+            .any(|t| ids.contains(&t.id) && !t.favorite);
+        for t in &mut self.tracks {
+            if ids.contains(&t.id) {
+                t.favorite = add;
+            }
+        }
+        self.stats_cache.take();
+    }
     pub fn set_favorite(&mut self, id: u64, favorite: bool) -> bool {
         let Some(idx) = self.index_of(id) else {
             return false;
@@ -907,14 +1065,17 @@ impl Library {
                     }
                     let id = existing.id;
                     matched_existing.insert(id);
-                    let favorite = existing.favorite;
                     track.id = id;
-                    track.favorite = favorite;
+                    track.inherit_history(existing);
                     track.is_demo = false;
                     // A changed file needs a fresh R128 analysis; unchanged
                     // files were skipped by the scanner and keep their result.
-                    track.loudness_lufs = None;
-                    track.peak_level = None;
+                    let backfill = !existing.tags_scanned
+                        && track.tags_scanned
+                        && existing.file_stamp() == track.file_stamp()
+                        && existing.duration.to_bits() == track.duration.to_bits();
+                    track.loudness_lufs = existing.loudness_lufs.filter(|_| backfill);
+                    track.peak_level = existing.peak_level.filter(|_| backfill);
                     *existing = track;
                     update.updated_ids.push(id);
                     continue;
@@ -1010,7 +1171,7 @@ impl Library {
             });
             if let Some(old) = old {
                 track.id = old.id;
-                track.favorite = old.favorite;
+                track.inherit_history(old);
                 track.loudness_lufs = old.loudness_lufs;
                 track.peak_level = old.peak_level;
                 track.color_seed = old.color_seed;
@@ -1040,6 +1201,9 @@ impl Library {
                 track.id = self.next_id;
                 self.next_id = self.next_id.saturating_add(1);
                 update.added_ids.push(track.id);
+            }
+            if track.date_added == 0 {
+                track.date_added = unix_time();
             }
             self.tracks.push(track);
         }
@@ -1175,6 +1339,9 @@ impl Library {
                 added_hires_ids.push(id);
             }
             added_ids.push(id);
+            if track.date_added == 0 {
+                track.date_added = unix_time();
+            }
             self.tracks.push(track);
         }
 
@@ -1243,24 +1410,23 @@ impl Library {
         }
     }
 
-    /// Albums grouped by (album, artist), ordered by year descending, then title.
+    /// Group by album artist and title, independently of per-track credits.
     pub fn albums(&self) -> &[Album] {
         self.albums_cache.get_or_init(|| self.compute_albums())
     }
 
     fn compute_albums(&self) -> Vec<Album> {
-        let mut grouped: BTreeMap<(String, String), Vec<&Track>> = BTreeMap::new();
+        let mut grouped: BTreeMap<String, Vec<&Track>> = BTreeMap::new();
         for track in &self.tracks {
-            grouped
-                .entry((track.album.clone(), track.artist.clone()))
-                .or_default()
-                .push(track);
+            grouped.entry(track.album_key()).or_default().push(track);
         }
 
         let mut albums: Vec<Album> = grouped
             .into_iter()
-            .map(|((title, artist), mut tracks)| {
+            .map(|(key, mut tracks)| {
                 tracks.sort_by(|a, b| compare_track_order(a, b));
+                let title = tracks[0].album.trim().to_owned();
+                let artist = tracks[0].effective_album_artist().to_owned();
                 let year = tracks.iter().map(|t| t.year).max().unwrap_or(0);
                 let genre = tracks
                     .iter()
@@ -1273,6 +1439,19 @@ impl Library {
                 let cover_track_id = track_ids.first().copied().unwrap_or(0);
                 let color_seed = seed_from_text(&format!("{}|{}", title, artist));
                 Album {
+                    key,
+                    album_artist: artist.clone(),
+                    disc_count: tracks.iter().map(|t| t.disc_no).max().unwrap_or(0).max(1),
+                    track_count: tracks.len(),
+                    total_duration: tracks.iter().map(|t| t.duration).sum(),
+                    date_added: tracks
+                        .iter()
+                        .map(|t| t.date_added)
+                        .filter(|d| *d > 0)
+                        .min()
+                        .unwrap_or(0),
+                    compilation: artist.eq_ignore_ascii_case("Various Artists")
+                        || tracks.iter().any(|t| t.compilation),
                     title,
                     artist,
                     year,
@@ -1296,37 +1475,87 @@ impl Library {
     }
 
     /// Artists grouped by name, sorted alphabetically.
-    pub fn artists(&self) -> &[Artist] {
-        self.artists_cache.get_or_init(|| self.compute_artists())
+    pub fn artists(&self) -> &[BrowseGroup] {
+        self.artists_cache
+            .get_or_init(|| self.compute_groups(false))
     }
 
-    fn compute_artists(&self) -> Vec<Artist> {
-        let mut grouped: BTreeMap<String, Vec<&Track>> = BTreeMap::new();
-        for track in &self.tracks {
-            grouped.entry(track.artist.clone()).or_default().push(track);
-        }
+    pub fn genres(&self) -> &[BrowseGroup] {
+        self.genres_cache.get_or_init(|| self.compute_groups(true))
+    }
 
-        let mut artists: Vec<Artist> = grouped
-            .into_iter()
-            .map(|(name, tracks)| {
-                let albums: BTreeSet<&str> = tracks.iter().map(|t| t.album.as_str()).collect();
-                Artist {
-                    track_count: tracks.len(),
-                    album_count: albums.len(),
-                    color_seed: seed_from_text(&name),
-                    hires: tracks.iter().any(|t| t.is_hires()),
-                    name,
+    fn compute_groups(&self, genres: bool) -> Vec<BrowseGroup> {
+        let mut grouped = BTreeMap::<String, BrowseGroup>::new();
+        // Visit each album once. Both roles are indexed, but each ID is added once.
+        for (index, album) in self.albums().iter().enumerate() {
+            for &id in &album.track_ids {
+                let Some(track) = self.track(id) else {
+                    continue;
+                };
+                let names = if genres {
+                    [
+                        Some(if track.genre.trim() == DEFAULT_GENRE {
+                            ""
+                        } else {
+                            track.genre.trim()
+                        }),
+                        None,
+                    ]
+                } else {
+                    [
+                        Some(track.artist.trim()),
+                        Some(track.effective_album_artist()),
+                    ]
+                };
+                for name in names.into_iter().flatten() {
+                    if !genres && name.is_empty() {
+                        continue;
+                    }
+                    let group = grouped
+                        .entry(name.to_lowercase())
+                        .or_insert_with(|| BrowseGroup {
+                            album_indices: vec![],
+                            offsets: vec![],
+                            name: name.to_owned(),
+                            color_seed: seed_from_text(name),
+                            hires: false,
+                            track_count: 0,
+                            album_count: 0,
+                            track_ids: vec![],
+                        });
+                    if group.track_ids.last() == Some(&id) {
+                        continue;
+                    }
+                    group.track_ids.push(id);
+                    group.track_count += 1;
+                    group.hires |= track.is_hires();
+                    if group.album_indices.last() != Some(&index) {
+                        group.album_indices.push(index);
+                        group.offsets.push(group.track_ids.len() - 1);
+                        group.album_count += 1;
+                    }
                 }
-            })
-            .collect();
+            }
+        }
+        grouped.into_values().collect()
+    }
 
-        artists.sort_by(|a, b| {
-            a.name
-                .to_lowercase()
-                .cmp(&b.name.to_lowercase())
-                .then_with(|| a.name.cmp(&b.name))
-        });
-        artists
+    pub fn artist_tracks(&self, name: &str) -> &[u64] {
+        self.artists()
+            .iter()
+            .find(|a| a.name == name)
+            .map_or(&[], |a| &a.track_ids)
+    }
+
+    pub fn artist_albums(&self, name: &str) -> Vec<&Album> {
+        let Some(artist) = self.artists().iter().find(|a| a.name == name) else {
+            return vec![];
+        };
+        artist
+            .album_indices
+            .iter()
+            .map(|&i| &self.albums()[i])
+            .collect()
     }
 
     pub fn stats(&self) -> LibraryStats {
@@ -1335,26 +1564,23 @@ impl Library {
             let mut lossless = 0usize;
             let mut favorites = 0usize;
             let mut total_duration = 0.0f64;
-            let mut album_keys: HashSet<(&str, &str)> = HashSet::with_capacity(self.tracks.len());
-            let mut artist_keys: HashSet<&str> = HashSet::new();
             let mut folder_keys: HashSet<&Path> = HashSet::new();
             for track in &self.tracks {
                 hires += usize::from(track.is_hires());
-                lossless += usize::from(track.is_lossless());
+                lossless += usize::from(track.is_dsd() || track.is_lossless());
                 favorites += usize::from(track.favorite);
                 total_duration += track.duration;
-                album_keys.insert((track.album.as_str(), track.artist.as_str()));
-                artist_keys.insert(track.artist.as_str());
                 if let Some(parent) = track.path.as_deref().and_then(Path::parent) {
                     folder_keys.insert(parent);
                 }
             }
             LibraryStats {
                 tracks: self.tracks.len(),
-                albums: album_keys.len(),
-                artists: artist_keys.len(),
+                albums: self.albums().len(),
+                artists: self.artists().len(),
                 hires,
-                non_hires: self.tracks.len() - hires,
+                cd: lossless - hires,
+                lossy: self.tracks.len() - lossless,
                 lossless,
                 favorites,
                 folders: folder_keys.len(),
@@ -2633,6 +2859,7 @@ fn demo_track(
         file_mtime_secs: 0,
         file_mtime_nanos: 0,
         file_identity: None,
+        ..Default::default()
     }
 }
 
@@ -2794,6 +3021,10 @@ fn extend_unique(dst: &mut Vec<u64>, src: &[u64]) {
 
 /// Ordering of tracks inside an album: track number (unknown = 0 last), title, id.
 fn compare_track_order(a: &Track, b: &Track) -> Ordering {
+    let disc = a.disc_no.max(1).cmp(&b.disc_no.max(1));
+    if disc != Ordering::Equal {
+        return disc;
+    }
     match (a.track_no == 0, b.track_no == 0) {
         (true, false) => return Ordering::Greater,
         (false, true) => return Ordering::Less,
@@ -2812,6 +3043,7 @@ fn compare_scanned_tracks(a: &Track, b: &Track) -> Ordering {
         .to_lowercase()
         .cmp(&b.album.to_lowercase())
         .then_with(|| a.album.cmp(&b.album))
+        .then_with(|| a.disc_no.max(1).cmp(&b.disc_no.max(1)))
         .then_with(|| match (a.track_no == 0, b.track_no == 0) {
             (true, false) => Ordering::Greater,
             (false, true) => Ordering::Less,
@@ -3266,6 +3498,13 @@ fn scan_cue_file(path: &Path, text: &str, scan: &mut PlaylistScan<'_>) -> Option
             track.duration = duration;
             track.playlist_path = Some(path.to_path_buf());
             track.track_no = tracks[i].track_no;
+            if let Some(artist) = tracks[i]
+                .album_artist
+                .as_ref()
+                .filter(|a| !a.trim().is_empty())
+            {
+                track.album_artist = artist.clone();
+            }
             track.title = tracks[i]
                 .title
                 .clone()
@@ -3478,7 +3717,27 @@ fn read_track_with_stamp(path: &Path, ext: &str, stamp: FileStamp) -> Option<Tra
     // RGBA for every scanned file would be unbounded on large libraries.
     let art = None;
 
+    use lofty::tag::ItemKey::*;
+    let value = |key| tag.and_then(|t| t.get_string(key)).unwrap_or("").trim();
     Some(Track {
+        album_artist: value(AlbumArtist).to_owned(),
+        disc_no: tag.and_then(|t| t.disk()).unwrap_or(0).min(u16::MAX as u32) as u16,
+        compilation: matches!(
+            value(FlagCompilation).to_ascii_lowercase().as_str(),
+            "1" | "true" | "yes"
+        ),
+        composer: value(Composer).to_owned(),
+        performer: value(Performer).to_owned(),
+        grouping: value(ContentGroup).to_owned(),
+        original_year: value(OriginalReleaseDate)
+            .get(..4)
+            .and_then(|y| y.parse().ok())
+            .unwrap_or(0),
+        sort_title: value(TrackTitleSortOrder).to_owned(),
+        sort_artist: value(TrackArtistSortOrder).to_owned(),
+        sort_album: value(AlbumTitleSortOrder).to_owned(),
+        sort_album_artist: value(AlbumArtistSortOrder).to_owned(),
+        tags_scanned: true,
         id: 0,
         title,
         artist,
@@ -3506,6 +3765,7 @@ fn read_track_with_stamp(path: &Path, ext: &str, stamp: FileStamp) -> Option<Tra
         file_mtime_secs: stamp.mtime_secs,
         file_mtime_nanos: stamp.mtime_nanos,
         file_identity: None,
+        ..Default::default()
     })
 }
 
@@ -3558,6 +3818,135 @@ pub(crate) fn load_embedded_cover(path: &Path) -> Option<CoverArt> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn browse_groups_preserve_order_and_filter_mixed_albums() {
+        let mut lib = Library::default();
+        for (id, album, artist, genre) in [
+            (4, "B", "Lead", " jazz "),
+            (3, "B", "Lead", "Rock"),
+            (2, "A", "Lead", "Rock"),
+            (1, "A", "Lead", "Jazz"),
+            (5, "B", "Guest", DEFAULT_GENRE),
+            (6, "B", "Guest", ""),
+        ] {
+            let mut t = make_track(None, false);
+            t.id = id;
+            t.album = album.into();
+            t.album_artist = "Various Artists".into();
+            t.artist = artist.into();
+            t.genre = genre.into();
+            t.track_no = id as u16;
+            lib.tracks.push(t);
+        }
+        assert_eq!(lib.artist_tracks("Lead"), [1, 2, 3, 4]);
+        assert_eq!(lib.albums()[1].track_ids, [3, 4, 5, 6]);
+        let jazz = lib.genres().iter().find(|g| g.name == "Jazz").unwrap();
+        assert_eq!(jazz.track_ids, [1, 4]);
+        assert_eq!(jazz.album_tracks(1), [4]);
+        assert_eq!(jazz.album_tracks(0), [1]);
+        assert!(jazz.album_tracks(2).is_empty());
+        assert_eq!(lib.genres()[0].track_ids, [5, 6]);
+        lib.remove_track(4);
+        assert_eq!(
+            lib.genres()
+                .iter()
+                .find(|g| g.name == "Jazz")
+                .unwrap()
+                .track_ids,
+            [1]
+        );
+    }
+
+    #[test]
+    fn library_album_artist_discs_and_roles() {
+        let mut l = Library::default();
+        for (id, artist, disc, no) in [(1, "Guest", 2, 1), (2, "Lead", 1, 2), (3, "Guest", 1, 1)] {
+            let mut t = make_track(None, id == 1);
+            t.id = id;
+            t.album_artist = "Lead".into();
+            t.artist = artist.into();
+            t.disc_no = disc;
+            t.track_no = no;
+            t.date_added = 100 + id;
+            l.tracks.push(t);
+        }
+        let a = &l.albums()[0];
+        assert_eq!(a.track_ids, [3, 2, 1]);
+        assert_eq!((a.track_count, a.disc_count, a.date_added), (3, 2, 101));
+        assert_eq!(a.total_duration, 180.);
+        assert_eq!(l.artist_tracks("Lead"), [3, 2, 1]);
+        assert_eq!(l.artist_tracks("Guest"), [3, 1]);
+        assert_eq!(l.artist_albums("Guest").len(), 1);
+        assert_eq!((l.stats().albums, l.stats().artists), (1, 2));
+        let original = a.key.clone();
+        l.track_mut(1).unwrap().track_no = 2;
+        assert_eq!(l.albums()[0].key, original);
+        for t in &mut l.tracks {
+            t.album_artist.clear();
+            t.compilation = true;
+        }
+        l.invalidate_caches();
+        assert!(l.albums()[0].compilation);
+        assert_eq!(l.albums()[0].album_artist, "Various Artists");
+        assert_eq!(l.stats().artists, 3);
+    }
+
+    #[test]
+    fn rating_round_trip_is_independent_of_favorite() {
+        let mut lib = Library::default();
+        lib.tracks.push(Track {
+            id: 17,
+            favorite: true,
+            ..Default::default()
+        });
+        assert!(!lib.set_rating(42, 4));
+        assert!(lib.set_rating(17, 4));
+        let mut restored: Library =
+            serde_json::from_slice(&serde_json::to_vec(&lib).unwrap()).unwrap();
+        assert_eq!(restored.track(17).unwrap().rating, 4);
+        assert!(restored.set_rating(17, 0));
+        assert_eq!(restored.track(17).unwrap().rating, 0);
+        assert!(restored.track(17).unwrap().favorite);
+    }
+
+    #[test]
+    fn library_accepts_legacy_tracks_and_preserves_history_on_backfill() {
+        let mut t = make_track(Some("/music/old.flac"), false);
+        t.id = 1;
+        let mut json = serde_json::to_value(&t).unwrap();
+        for k in [
+            "disc_no",
+            "album_artist",
+            "tags_scanned",
+            "play_count",
+            "date_added",
+            "rating",
+        ] {
+            json.as_object_mut().unwrap().remove(k);
+        }
+        let old: Track = serde_json::from_value(json).unwrap();
+        assert_eq!(old.effective_album_artist(), old.artist);
+        let mut l = Library {
+            tracks: vec![old],
+            ..Default::default()
+        };
+        l.set_rating(1, 8);
+        l.record_play(1);
+        l.record_skip(1);
+        l.set_analysis(1, -12., 0.9);
+        t.album_artist = "Ensemble".into();
+        t.tags_scanned = true;
+        l.apply_scan(&mut ScanReport {
+            tracks: vec![t],
+            ..Default::default()
+        });
+        let t = l.track(1).unwrap();
+        assert_eq!(t.album_artist, "Ensemble");
+        assert_eq!((t.rating, t.play_count, t.skip_count), (5, 1, 1));
+        assert!(t.last_played.is_some());
+        assert_eq!(t.loudness_lufs, Some(-12.));
+    }
+
     fn make_track(path: Option<&str>, hires: bool) -> Track {
         Track {
             id: 0,
@@ -3587,7 +3976,38 @@ mod tests {
             file_mtime_secs: 0,
             file_mtime_nanos: 0,
             file_identity: None,
+            ..Default::default()
         }
+    }
+
+    #[test]
+    fn collection_quality_partitions_sources() {
+        let empty = Library::default().stats();
+        assert_eq!((empty.hires, empty.cd, empty.lossy), (0, 0, 0));
+        let mut library = Library::default();
+        for (i, (format, sample_rate, bit_depth)) in [
+            ("DSD64", 2_822_400, 1),
+            ("FLAC", 44_100, 24),
+            ("FLAC", 96_000, 16),
+            ("FLAC", 44_100, 16),
+            ("MP3", 48_000, 32),
+            ("AAC", 44_100, 16),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            library.tracks.push(Track {
+                id: i as u64 + 1,
+                format: format.into(),
+                sample_rate,
+                bit_depth,
+                ..Default::default()
+            });
+        }
+        let stats = library.stats();
+        assert_eq!((stats.hires, stats.cd, stats.lossy), (3, 1, 2));
+        assert_eq!(stats.hires + stats.cd + stats.lossy, stats.tracks);
+        assert!(!library.tracks[4].is_hires());
     }
 
     #[test]
@@ -3608,7 +4028,7 @@ mod tests {
         assert_eq!(stats.albums, 3);
         assert_eq!(stats.artists, 3);
         assert_eq!(stats.hires, 7);
-        assert_eq!(stats.non_hires, 1);
+        assert_eq!((stats.cd, stats.lossy), (1, 0));
         assert_eq!(stats.lossless, 8);
         assert!(stats.total_duration > 0.0);
 
@@ -4364,6 +4784,11 @@ mod tests {
         assert!(library.set_analysis(id_a, -15.5, 0.75));
         assert!(library.set_favorite(id_b, true));
         assert!(library.set_analysis(id_b, -14.0, 0.8));
+        library.record_play(id_b);
+        library.record_skip(id_b);
+        library.set_rating(id_b, 4);
+        let added = library.track(id_b).unwrap().date_added;
+        assert!(added > 0);
         library.playlists.push(Playlist {
             name: "Mix".into(),
             description: String::new(),
@@ -4399,6 +4824,10 @@ mod tests {
         assert!(update.removed_ids.is_empty());
         let tb = library.track(id_b).unwrap();
         assert_eq!(tb.path.as_deref(), Some(moved.as_path()));
+        assert_eq!(
+            (tb.rating, tb.play_count, tb.skip_count, tb.date_added),
+            (4, 1, 1, added)
+        );
         assert!(tb.favorite);
         assert_eq!(tb.loudness_lufs, Some(-14.0));
         assert_eq!(library.tracks.len(), 3);

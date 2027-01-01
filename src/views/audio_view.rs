@@ -21,19 +21,21 @@ impl ShoalApp {
                 GOLD,
                 1.7,
             );
-            let (msg, col) = if sv.native_dsd_active {
+            let (msg, col) = if sv.out_rate == 0 {
+                (crate::i18n::t("audio.stopped"), TEXT_DIM)
+            } else if sv.native_dsd_active {
                 (crate::i18n::t("audio.status_native"), MINT)
             } else if sv.dop_active {
                 (crate::i18n::t("audio.status_dop"), MINT)
             } else if sv.mp3_enhance_active {
                 (crate::i18n::t("audio.status_mp3"), GOLD)
-            } else if dsd_source && !self.audio.dsp_active() {
+            } else if dsd_source {
                 (crate::i18n::t("audio.status_dsd_pcm"), GOLD)
             } else if sv.bit_perfect {
                 (crate::i18n::t("audio.status_bit_perfect"), MINT)
             } else if sv.resampled {
                 (crate::i18n::t("audio.status_resampled"), GOLD)
-            } else if sv.eq_active {
+            } else if sv.dsp_active {
                 (crate::i18n::t("audio.status_dsp"), GOLD)
             } else {
                 (crate::i18n::t("audio.status_no_processing"), TEXT_SOFT)
@@ -240,7 +242,9 @@ impl ShoalApp {
         // Badges in the middle
         let midpoint = rect.left() + rect.width() * 0.56;
         let mut badge_x = midpoint;
-        let badges: Vec<(&str, Color32)> = if sv.native_dsd_active {
+        let badges: Vec<(&str, Color32)> = if sv.out_rate == 0 {
+            vec![]
+        } else if sv.native_dsd_active {
             vec![("DSD · NATIVE", MINT)]
         } else if sv.dop_active {
             vec![("DOP", MINT)]
@@ -248,7 +252,7 @@ impl ShoalApp {
             vec![(crate::i18n::t("signal.badge_mp3"), GOLD)]
         } else if sv.bit_perfect {
             vec![(crate::i18n::t("signal.badge_bit_perfect"), MINT)]
-        } else if self.audio.dsp_active() {
+        } else if sv.dsp_active {
             vec![("DSP", GOLD)]
         } else if sv.resampled {
             vec![(crate::i18n::t("audio.badge_resampled"), GOLD)]

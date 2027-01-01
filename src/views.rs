@@ -28,7 +28,7 @@ use crate::audio::{
     EQ_BAND_COUNT, EQ_PRESET_NAMES,
 };
 use crate::model::{
-    Album, Artist, FolderFile, FolderGroup, FolderNode, Library, SmartKind, SmartPlaylist,
+    Album, BrowseGroup, FolderFile, FolderGroup, FolderNode, Library, SmartKind, SmartPlaylist,
 };
 use crate::theme::*;
 use crate::widgets::*;
@@ -38,23 +38,19 @@ const EQ_FREQ_LABELS: [&str; 15] = [
     "16k",
 ];
 
-const EQ_GROUPS: [(&str, usize, usize); 3] = [
-    ("audio.eq.group_low", 0, 5),
-    ("audio.eq.group_mid", 5, 10),
-    ("audio.eq.group_high", 10, 15),
-];
+const EQ_GROUPS: [(&str, usize, usize); 3] = [("LOW", 0, 5), ("MID", 5, 10), ("HIGH", 10, 15)];
 
 const EQ_ZONES: [(&str, usize, usize); 10] = [
-    ("audio.eq.zone_sub_bass", 0, 2),
-    ("audio.eq.zone_mid_bass", 2, 4),
-    ("audio.eq.zone_upper_bass", 4, 5),
-    ("audio.eq.zone_lower_mid", 5, 7),
-    ("audio.eq.zone_mid_mid", 7, 9),
-    ("audio.eq.zone_upper_mid", 9, 10),
-    ("audio.eq.zone_lower_high", 10, 12),
-    ("audio.eq.zone_mid_high", 12, 13),
-    ("audio.eq.zone_upper_high", 13, 14),
-    ("audio.eq.zone_top_octave", 14, 15),
+    ("SUB", 0, 2),
+    ("BASS", 2, 4),
+    ("HI BASS", 4, 5),
+    ("LO MID", 5, 7),
+    ("MID", 7, 9),
+    ("HI MID", 9, 10),
+    ("PRES", 10, 12),
+    ("HIGH", 12, 13),
+    ("AIR", 13, 14),
+    ("TOP", 14, 15),
 ];
 
 fn total_duration_label(secs: f64) -> String {
@@ -74,20 +70,20 @@ fn fmt_rate(rate: u32) -> String {
     if rate == 0 {
         return "—".to_owned();
     }
-    if rate >= 1_000_000 {
-        tr!(
-            "units.mhz",
-            value = format!("{:.1}", rate as f64 / 1_000_000.0)
-        )
-        .replace('.', crate::i18n::decimal_point())
+    let (divisor, key) = if rate >= 1_000_000 {
+        (1_000_000., "units.mhz")
     } else {
-        let k = rate as f64 / 1000.0;
-        let s = if (k - k.round()).abs() < 0.005 {
-            format!("{}", k.round() as i64)
-        } else {
-            format!("{k:.1}").replace('.', crate::i18n::decimal_point())
-        };
-        tr!("units.khz", value = s)
+        (1_000., "units.khz")
+    };
+    let number = format!("{:.6}", rate as f64 / divisor);
+    let value = number
+        .trim_end_matches('0')
+        .trim_end_matches('.')
+        .replace('.', crate::i18n::decimal_point());
+    if key == "units.mhz" {
+        tr!("units.mhz", value = value)
+    } else {
+        tr!("units.khz", value = value)
     }
 }
 
@@ -117,6 +113,8 @@ impl ShoalApp {
                 crate::app::TrackFilter::All => true,
                 crate::app::TrackFilter::Hires => track.is_hires(),
                 crate::app::TrackFilter::Lossless => track.is_lossless(),
+                crate::app::TrackFilter::Lossy => !track.is_lossless() && !track.is_dsd(),
+                crate::app::TrackFilter::Dsd => track.is_dsd(),
                 crate::app::TrackFilter::Favorites => track.favorite,
             };
             if ok {
@@ -215,22 +213,22 @@ fn draw_folder_node(
         1.6,
     );
     let name_left = x + 34.0;
-    let name_right = if depth == 0 {
-        if count > 0 {
-            rect.right() - 60.0
-        } else {
-            rect.right() - 34.0
-        }
-    } else if count > 0 {
-        play_rect.left() - 8.0
+    let actions_left = delete_rect.map_or(play_rect.left(), |r| r.left());
+    let count_right = actions_left - 8.;
+    let count_width = if count > 0 {
+        p.layout_no_wrap(count.to_string(), regular(10.), TEXT_DIM)
+            .size()
+            .x
+            + 8.
     } else {
-        rect.right() - 10.0
+        0.
     };
+    let name_right = count_right - count_width;
     let name = fit_text(
         p,
         &node.name,
         &medium(12.5),
-        (name_right - name_left - 26.0).max(40.0),
+        (name_right - name_left).max(0.),
     );
     p.text(
         Pos2::new(name_left, cy),
@@ -241,7 +239,7 @@ fn draw_folder_node(
     );
     if count > 0 {
         p.text(
-            Pos2::new(play_rect.left() - 8.0, cy),
+            Pos2::new(count_right, cy),
             Align2::RIGHT_CENTER,
             count.to_string(),
             regular(10.0),
@@ -644,7 +642,7 @@ fn section_caption(ui: &mut Ui, text: &str) {
     ui.label(RichText::new(text).font(medium(8.2)).color(GOLD));
 }
 
-fn audio_row_toggle(ui: &mut Ui, title: &str, subtitle: &str, value: &mut bool) -> bool {
+pub(crate) fn audio_row_toggle(ui: &mut Ui, title: &str, subtitle: &str, value: &mut bool) -> bool {
     let rtl = crate::i18n::current().code == "ar";
     let width = ui.available_width();
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 38.0), Sense::hover());

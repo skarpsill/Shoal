@@ -4,7 +4,9 @@ mod asio_manager;
 #[cfg(test)]
 mod bench_tests;
 mod chrome;
+pub(crate) mod collection;
 mod covers;
+mod diagnostics_window;
 mod disk_wait;
 pub(crate) mod encoding_window;
 mod import;
@@ -26,7 +28,7 @@ use egui::{
     UiBuilder, Vec2, ViewportCommand,
 };
 
-use crate::art::{paint_cover, paint_icon, paint_logo, Icon};
+use crate::art::{paint_cover, paint_icon, Icon};
 use crate::audio::{
     analyze_track, leveling_gain_db, list_output_devices, AudioEngine, AudioInterfaceReport,
     AudioSettings, DsdMode, DsdPcmRatio, InterfaceScanReport, LoudnessResult, OutputDevice,
@@ -51,6 +53,7 @@ pub(crate) enum View {
     Library,
     Albums,
     Artists,
+    Genres,
     Tracks,
     Folders,
     Playlists,
@@ -66,6 +69,7 @@ impl View {
             View::Library => crate::i18n::t("view.library.title"),
             View::Albums => crate::i18n::t("view.albums.title"),
             View::Artists => crate::i18n::t("view.artists.title"),
+            View::Genres => crate::i18n::t("view.genres.title"),
             View::Tracks => crate::i18n::t("view.tracks.title"),
             View::Folders => crate::i18n::t("view.folders.title"),
             View::Playlists => crate::i18n::t("view.playlists.title"),
@@ -80,6 +84,7 @@ impl View {
             View::Library => crate::i18n::t("view.library.subtitle"),
             View::Albums => crate::i18n::t("view.albums.subtitle"),
             View::Artists => crate::i18n::t("view.artists.subtitle"),
+            View::Genres => crate::i18n::t("view.genres.subtitle"),
             View::Tracks => crate::i18n::t("view.tracks.subtitle"),
             View::Folders => crate::i18n::t("view.folders.subtitle"),
             View::Playlists => crate::i18n::t("view.playlists.subtitle"),
@@ -91,10 +96,46 @@ impl View {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum RepeatMode {
-    Off,
-    All,
-    One,
+pub(crate) enum PlaybackMode {
+    Order,
+    RepeatAll,
+    RepeatOne,
+    Shuffle,
+}
+
+impl PlaybackMode {
+    fn next(self) -> Self {
+        match self {
+            Self::Order => Self::RepeatAll,
+            Self::RepeatAll => Self::RepeatOne,
+            Self::RepeatOne => Self::Shuffle,
+            Self::Shuffle => Self::Order,
+        }
+    }
+    // Older sessions could enable both flags. Preserve the old automatic choice.
+    fn restore(shuffle: bool, repeat: &str) -> Self {
+        match repeat.trim().to_ascii_lowercase().as_str() {
+            "one" => Self::RepeatOne,
+            _ if shuffle => Self::Shuffle,
+            "all" => Self::RepeatAll,
+            _ => Self::Order,
+        }
+    }
+    fn repeat_key(self) -> &'static str {
+        match self {
+            Self::RepeatAll => "all",
+            Self::RepeatOne => "one",
+            _ => "off",
+        }
+    }
+    fn label(self) -> &'static str {
+        crate::i18n::t(match self {
+            Self::Order => "transport.order_tooltip",
+            Self::RepeatAll => "transport.repeat_all_tooltip",
+            Self::RepeatOne => "transport.repeat_one_tooltip",
+            Self::Shuffle => "transport.shuffle_tooltip",
+        })
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -102,6 +143,8 @@ pub(crate) enum TrackFilter {
     All,
     Hires,
     Lossless,
+    Lossy,
+    Dsd,
     Favorites,
 }
 
@@ -200,7 +243,7 @@ pub(crate) struct SignalView {
     pub source_rate: u32,
     pub resampled: bool,
     pub bit_perfect: bool,
-    pub eq_active: bool,
+    pub dsp_active: bool,
     pub fallback: bool,
     pub dop_active: bool,
     pub native_dsd_active: bool,
@@ -213,11 +256,11 @@ pub struct ShoalApp {
     pub(crate) view: View,
     pub(crate) current_id: Option<u64>,
     pub(crate) queue: Vec<u64>,
+    pub(crate) play_next: std::collections::VecDeque<u64>,
     pub(crate) queue_pos: usize,
     pub(crate) is_playing: bool,
     pub(crate) position: f64,
-    pub(crate) shuffle: bool,
-    pub(crate) repeat: RepeatMode,
+    pub(crate) mode: PlaybackMode,
     pub(crate) audio: AudioSettings,
     pub(crate) audio_tab: AudioTab,
     pub(crate) peak_l: f32,
@@ -230,6 +273,7 @@ pub struct ShoalApp {
     pub(crate) analysis_total: usize,
     analysis_rx: Option<Receiver<AnalysisMsg>>,
     pub(crate) show_quality: bool,
+    pub(crate) updates: crate::updates::Updates,
     pub(crate) button_tips: bool,
     settings_dirty: bool,
     last_settings_save: Instant,
@@ -241,13 +285,19 @@ pub struct ShoalApp {
     pub(crate) engine: Option<AudioEngine>,
     pub(crate) engine_error: Option<String>,
     pub(crate) using_fallback: bool,
+    listening: collection::Listening,
+    pub(crate) tools: collection::TrackTools,
     sim_last_tick: Instant,
     pub(crate) scrubbing: bool,
     pub(crate) search: String,
     pub(crate) track_filter: TrackFilter,
+    pub(crate) selected_group: Option<(String, String)>,
+    pub(crate) selected_album: Option<(String, String)>,
+    pub(crate) prior_modes: Option<PlaybackMode>,
     pub(crate) selected_playlist: Option<usize>,
     pub(crate) selected_smart: Option<SmartPlaylist>,
     pub(crate) selected_folder: Option<PathBuf>,
+    sidebar_logo: Option<egui::TextureHandle>,
     cover_cache: CoverCache,
     /// Folder-tree nodes currently expanded in the "Folders" view.
     pub(crate) expanded_folders: HashSet<PathBuf>,
@@ -275,6 +325,13 @@ pub struct ShoalApp {
     pub(crate) interface_scan_error: Option<String>,
     pub(crate) interface_scan_at: Option<Instant>,
     pub(crate) toast: Option<Toast>,
+
+    // Beta diagnostics window (own overlay, opened by --diagnostics for now)
+    pub(crate) diagnostics_open: bool,
+    pub(crate) diagnostics_include_audio: bool,
+    pub(crate) diagnostics_last_export: Option<PathBuf>,
+    pub(crate) diagnostics_last_crash: Option<String>,
+    pub(crate) diagnostics_status: Option<String>,
 
     // Metadata encoding repair window (own overlay, opened by --encoding-repair for now)
     pub(crate) encoding_window: encoding_window::EncodingWindowState,
@@ -383,11 +440,10 @@ impl ShoalApp {
         if let Some(s) = &session {
             expanded_folders.extend(s.expanded_folders.iter().cloned());
         }
-        let restored_shuffle = session.as_ref().map(|s| s.shuffle).unwrap_or(false);
-        let repeat = session
+        let mode = session
             .as_ref()
-            .map(|s| repeat_from_key(&s.repeat))
-            .unwrap_or(RepeatMode::Off);
+            .map(|s| PlaybackMode::restore(s.shuffle, &s.repeat))
+            .unwrap_or(PlaybackMode::Order);
 
         let mut output_devices = list_output_devices();
         let mut selected_device = output_devices
@@ -517,17 +573,23 @@ impl ShoalApp {
                     .and_then(|s| AudioTab::from_key(&s.audio_tab))
             })
             .unwrap_or(AudioTab::Output);
+        let diagnostics_open = crate::diagnostics::open_on_start();
+        let diagnostics_last_crash = if screenshot_mode || demo_requested {
+            None
+        } else {
+            crate::diagnostics::take_pending_crash()
+        };
 
-        Self {
+        let mut app = Self {
             library,
             view,
             current_id,
             queue,
+            play_next: Default::default(),
             queue_pos,
             is_playing,
             position,
-            shuffle: restored_shuffle,
-            repeat,
+            mode,
             audio,
             audio_tab,
             peak_l: 0.0,
@@ -540,6 +602,11 @@ impl ShoalApp {
             analysis_total: 0,
             analysis_rx: None,
             show_quality: prefs.show_quality,
+            updates: crate::updates::Updates::new(
+                prefs.updates,
+                &cc.egui_ctx,
+                !screenshot_mode && !demo_requested,
+            ),
             button_tips: prefs.button_tips,
             settings_dirty: migrate_key,
             last_settings_save: Instant::now(),
@@ -551,13 +618,29 @@ impl ShoalApp {
             engine: None,
             engine_error: None,
             using_fallback,
+            listening: Default::default(),
+            tools: Default::default(),
             sim_last_tick: Instant::now(),
             scrubbing: false,
             search: String::new(),
             track_filter: TrackFilter::All,
+            selected_group: None,
+            selected_album: None,
+            prior_modes: session
+                .as_ref()
+                .and_then(|s| s.prior_modes.as_ref())
+                .map(|(shuffle, repeat)| PlaybackMode::restore(*shuffle, repeat)),
             selected_playlist,
             selected_smart,
             selected_folder,
+            sidebar_logo: crate::load_app_icon().map(|icon| {
+                let image = egui::ColorImage::from_rgba_unmultiplied(
+                    [icon.width as usize, icon.height as usize],
+                    &icon.rgba,
+                );
+                cc.egui_ctx
+                    .load_texture("shoal_logo", image, egui::TextureOptions::LINEAR)
+            }),
             cover_cache: CoverCache::new(),
             expanded_folders,
             last_session_save: Instant::now(),
@@ -582,13 +665,30 @@ impl ShoalApp {
             interface_scan_error: None,
             interface_scan_at: None,
             toast: None,
+            diagnostics_open,
+            diagnostics_include_audio: true,
+            diagnostics_last_export: None,
+            diagnostics_last_crash,
+            diagnostics_status: None,
             encoding_window: encoding_window::EncodingWindowState::default(),
             screenshot_mode,
             screenshot_path,
             frame_count: 0,
             screenshot_requested: false,
             screenshot_done: Arc::new(AtomicBool::new(false)),
+        };
+        if app.diagnostics_last_crash.is_some() {
+            app.show_toast(crate::i18n::t("diagnostics.crash_notice"), ToastKind::Warn);
         }
+        crate::diagnostics::log_info(
+            "app",
+            format!(
+                "window ready (tracks={}, roots={})",
+                app.library.tracks.len(),
+                app.library.roots.len()
+            ),
+        );
+        app
     }
 
     // ── Derived helpers ────────────────────────────────────────────────
@@ -620,7 +720,7 @@ impl ShoalApp {
     }
 
     pub(crate) fn signal_view(&self) -> SignalView {
-        let dsp_active = self.audio.dsp_active();
+        let dsp_active = self.audio.dsp_active() || self.audio.volume_active();
         if let Some(engine) = &self.engine {
             let info = engine.info();
             SignalView {
@@ -631,79 +731,11 @@ impl ShoalApp {
                 source_rate: info.source_rate,
                 resampled: info.resampled,
                 bit_perfect: info.bit_perfect,
-                eq_active: dsp_active,
+                dsp_active: dsp_active && !info.native_dsd_active && !info.dop_active,
                 fallback: false,
                 dop_active: info.dop_active,
                 native_dsd_active: info.native_dsd_active,
                 mp3_enhance_active: info.mp3_enhance_active,
-            }
-        } else if let Some(track) = self.current_track() {
-            let base_rate = if track.is_dsd() {
-                (track.sample_rate / self.audio.dsd_pcm_ratio.decimation()).max(1)
-            } else if track.sample_rate > 0 {
-                track.sample_rate
-            } else {
-                48_000
-            };
-            let out_rate = match self.audio.output_format.rate_policy {
-                crate::audio::OutputRatePolicy::SourceRate => base_rate,
-                crate::audio::OutputRatePolicy::DeviceDefault => 48_000,
-                crate::audio::OutputRatePolicy::Fixed => self.audio.output_format.fixed_rate.max(1),
-            };
-            let resampled = out_rate != base_rate;
-            let path = self
-                .output_devices
-                .get(self.selected_device)
-                .map_or(crate::audio::OutputPath::Unknown, |d| d.path);
-            let native_dsd_active = self.engine_error.is_none()
-                && track.is_dsd()
-                && path == crate::audio::OutputPath::AlsaHw
-                && matches!(self.audio.dsd_mode, DsdMode::Native)
-                && !resampled
-                && !dsp_active;
-            let dop_active = self.engine_error.is_none()
-                && !native_dsd_active
-                && track.is_dsd()
-                && path.allows_dop()
-                && matches!(self.audio.dsd_mode, DsdMode::Dop)
-                && !resampled
-                && !dsp_active
-                && !self.audio.volume_active();
-            let mp3_bitrate = track.bitrate_kbps.min(u16::MAX as u32) as u16;
-            let mp3_enhance_active =
-                track.is_mp3() && self.audio.mp3_enhance.active_for(mp3_bitrate, out_rate);
-            let bit_perfect = !mp3_enhance_active
-                && (native_dsd_active
-                    || (self.engine_error.is_none()
-                        && !dop_active
-                        && !resampled
-                        && !dsp_active
-                        && !self.audio.volume_active()
-                        && path.is_direct()
-                        && !self.audio.output_format.dither));
-            SignalView {
-                device_name: self.device_display_name(),
-                out_rate: if native_dsd_active {
-                    track.sample_rate / 32
-                } else {
-                    out_rate
-                },
-                channels: 2,
-                format_label: if native_dsd_active {
-                    "Native DSD · DSD_U32_BE".to_owned()
-                } else if dop_active {
-                    crate::i18n::t("common.dop_24bit").to_owned()
-                } else {
-                    "PCM".to_owned()
-                },
-                source_rate: base_rate,
-                resampled,
-                bit_perfect,
-                eq_active: dsp_active,
-                fallback: self.engine_error.is_some() && !self.screenshot_mode,
-                dop_active,
-                native_dsd_active,
-                mp3_enhance_active,
             }
         } else {
             SignalView {
@@ -714,7 +746,7 @@ impl ShoalApp {
                 source_rate: 0,
                 resampled: false,
                 bit_perfect: false,
-                eq_active: dsp_active,
+                dsp_active: false,
                 fallback: self.engine_error.is_some() && !self.screenshot_mode,
                 dop_active: false,
                 native_dsd_active: false,
@@ -749,13 +781,14 @@ impl ShoalApp {
     }
 
     /// Persist the current library snapshot (tracks, playlists, roots, tree).
-    fn persist_library(&mut self) {
+    pub(crate) fn persist_library(&mut self) {
         if self.screenshot_mode {
             return;
         }
         match storage::save_library(&self.library) {
             Ok(()) => self.library.release_art_cache(),
             Err(err) => {
+                crate::diagnostics::log_error("library", format!("save failed: {err}"));
                 eprintln!("library save failed: {err}");
                 self.show_toast(
                     tr!("toast.library_save_failed", error = err),
@@ -773,8 +806,11 @@ impl ShoalApp {
             queue: self.queue.clone(),
             queue_pos: self.queue_pos,
             position: self.position,
-            shuffle: self.shuffle,
-            repeat: repeat_key(self.repeat).to_string(),
+            prior_modes: self
+                .prior_modes
+                .map(|m| (m == PlaybackMode::Shuffle, m.repeat_key().into())),
+            shuffle: self.mode == PlaybackMode::Shuffle,
+            repeat: self.mode.repeat_key().into(),
             selected_playlist: self.selected_playlist,
             selected_smart_kind: self
                 .selected_smart
@@ -792,6 +828,7 @@ impl ShoalApp {
             return;
         }
         if let Err(err) = storage::save_session(&self.capture_session()) {
+            crate::diagnostics::log_error("session", format!("save failed: {err}"));
             eprintln!("session save failed: {err}");
         }
     }
@@ -809,10 +846,12 @@ impl ShoalApp {
             version: settings::SETTINGS_VERSION,
             language: crate::i18n::current().code.to_owned(),
             show_quality: self.show_quality,
+            updates: self.updates.prefs.clone(),
             button_tips: self.button_tips,
             audio: self.audio.clone(),
         };
         if let Err(err) = settings::save_settings(&file) {
+            crate::diagnostics::log_error("settings", format!("save failed: {err}"));
             eprintln!("settings save failed: {err}");
             self.show_toast(
                 tr!("toast.settings_save_failed", error = err),
@@ -1015,6 +1054,9 @@ impl ShoalApp {
             self.cover_cache.remove(*id);
         }
         self.queue.retain(|id| !removed_set.contains(id));
+        if self.queue.is_empty() {
+            self.restore_queue_modes();
+        }
         if self.queue_pos >= self.queue.len() {
             self.queue_pos = self.queue.len().saturating_sub(1);
         }
@@ -1139,6 +1181,7 @@ fn view_key(view: View) -> &'static str {
         View::Library => "library",
         View::Albums => "albums",
         View::Artists => "artists",
+        View::Genres => "genres",
         View::Tracks => "tracks",
         View::Folders => "folders",
         View::Playlists => "playlists",
@@ -1153,6 +1196,7 @@ fn view_from_key(key: &str) -> View {
         "library" => View::Library,
         "albums" => View::Albums,
         "artists" => View::Artists,
+        "genres" => View::Genres,
         "tracks" => View::Tracks,
         "folders" => View::Folders,
         "playlists" => View::Playlists,
@@ -1160,22 +1204,6 @@ fn view_from_key(key: &str) -> View {
         "settings" => View::Settings,
         "audio" => View::Audio,
         _ => View::NowPlaying,
-    }
-}
-
-fn repeat_key(repeat: RepeatMode) -> &'static str {
-    match repeat {
-        RepeatMode::Off => "off",
-        RepeatMode::All => "all",
-        RepeatMode::One => "one",
-    }
-}
-
-fn repeat_from_key(key: &str) -> RepeatMode {
-    match key.trim().to_ascii_lowercase().as_str() {
-        "all" => RepeatMode::All,
-        "one" => RepeatMode::One,
-        _ => RepeatMode::Off,
     }
 }
 
@@ -1194,6 +1222,19 @@ impl eframe::App for ShoalApp {
             self.handle_shortcuts(&ctx);
         }
         self.poll_asio(&ctx);
+        let downloading = self.updates.downloading;
+        if self.updates.poll(&ctx) {
+            self.mark_settings_dirty();
+        }
+        if downloading && !self.updates.downloading {
+            let kind = if self.updates.saved.is_some() {
+                ToastKind::Success
+            } else {
+                ToastKind::Error
+            };
+            self.show_toast(crate::i18n::t(self.updates.status), kind);
+        }
+        self.update_notice(&ctx);
         self.handle_dropped(&ctx);
         self.poll_scan();
         self.poll_interface_scan();
@@ -1337,7 +1378,7 @@ impl eframe::App for ShoalApp {
                     View::NowPlaying => self.view_now_playing(ui),
                     View::Library => self.view_library(ui),
                     View::Albums => self.view_albums(ui),
-                    View::Artists => self.view_artists(ui),
+                    View::Artists | View::Genres => self.view_groups(ui),
                     View::Tracks => self.view_tracks(ui),
                     View::Folders => self.view_folders(ui),
                     View::Playlists => self.view_playlists(ui),
@@ -1349,6 +1390,9 @@ impl eframe::App for ShoalApp {
 
         if self.add_modal_open {
             self.draw_add_modal(&ctx);
+        }
+        if self.diagnostics_open {
+            self.draw_diagnostics_window(&ctx);
         }
         if self.encoding_window.open {
             self.draw_encoding_window(&ctx);
@@ -1373,6 +1417,7 @@ impl eframe::App for ShoalApp {
         if self.screenshot_mode {
             return;
         }
+        crate::diagnostics::log_info("app", "shutting down");
         let _ = storage::save_library(&self.library);
         let _ = storage::save_session(&self.capture_session());
         self.persist_settings();

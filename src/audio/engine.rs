@@ -641,7 +641,9 @@ impl AudioEngine {
                         } else {
                             "pcm_config"
                         };
-                    eprintln!("shoal-pcm event={event} path={output_path:?} rate={out_rate} period_frames={actual} ring_frames={capacity}");
+                    crate::diagnostics::pcm_trace(&format!(
+                        "shoal-pcm event={event} path={output_path:?} rate={out_rate} period_frames={actual} ring_frames={capacity}"
+                    ));
                 }
                 break result;
             }
@@ -1183,6 +1185,7 @@ mod tests {
             file_mtime_secs: 0,
             file_mtime_nanos: 0,
             file_identity: None,
+            ..Default::default()
         }
     }
 

@@ -134,6 +134,7 @@ fn migrate_legacy_from(new_dir: &Path, candidates: &[PathBuf]) {
             }
         }
         copy_dir_recursive(&legacy.join("cache"), &new_dir.join("cache"));
+        crate::diagnostics::log_info("storage", "library migrated from legacy location");
         eprintln!("Shoal: библиотека перенесена из {}", legacy.display());
         break;
     }
@@ -179,6 +180,7 @@ pub(crate) struct SessionSnapshot {
     pub queue: Vec<u64>,
     pub queue_pos: usize,
     pub position: f64,
+    pub prior_modes: Option<(bool, String)>,
     pub shuffle: bool,
     pub repeat: String,
     pub selected_playlist: Option<usize>,
@@ -243,6 +245,17 @@ fn read_library_file(path: &Path) -> Option<Library> {
         return None;
     }
     let mut library = parsed.library;
+    let now = crate::model::unix_time();
+    for track in &mut library.tracks {
+        if track.date_added == 0 {
+            track.date_added = if track.file_mtime_secs > 0 {
+                track.file_mtime_secs
+            } else {
+                now
+            };
+        }
+        track.rating = track.rating.min(5);
+    }
     if library.folder_tree.is_empty() && (!library.tracks.is_empty() || !library.roots.is_empty()) {
         library.rebuild_folder_tree();
     }
@@ -281,6 +294,10 @@ fn load_library_from(dir: &Path) -> Option<Library> {
     }
     let backup = backup_path(dir);
     if let Some(library) = read_library_file(&backup) {
+        crate::diagnostics::log_warn(
+            "storage",
+            "library.json unreadable; restored from library.json.bak",
+        );
         eprintln!("library.json is unreadable; restored from library.json.bak");
         return Some(library);
     }
@@ -493,6 +510,7 @@ mod tests {
             file_mtime_secs: 0,
             file_mtime_nanos: 0,
             file_identity: None,
+            ..Default::default()
         }
     }
 
@@ -598,6 +616,7 @@ mod tests {
             queue: vec![5, 7, 9],
             queue_pos: 1,
             position: 42.5,
+            prior_modes: None,
             shuffle: true,
             repeat: "all".to_string(),
             selected_playlist: Some(2),

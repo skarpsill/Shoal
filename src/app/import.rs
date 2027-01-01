@@ -89,9 +89,10 @@ impl ShoalApp {
             .tracks
             .iter()
             .filter(|t| t.playlist_path.is_none())
-            .filter(|t| t.file_identity.is_some())
+            .filter(|t| t.file_identity.is_some() && t.tags_scanned)
             .filter_map(|t| t.path.as_ref().map(|path| (path.clone(), t.file_stamp())))
             .collect();
+        crate::diagnostics::log_info("scan", format!("scan started roots={}", existing.len()));
         let (tx, rx) = channel::<ScanReport>();
         std::thread::spawn(move || {
             let report = crate::model::scan_paths_incremental(
@@ -112,6 +113,7 @@ impl ShoalApp {
         self.scan_cancel.store(true, Ordering::Relaxed);
         self.scan_rx = None;
         self.scanning = false;
+        crate::diagnostics::log_info("scan", "cancelled");
     }
 
     pub(super) fn poll_scan(&mut self) {
@@ -127,6 +129,7 @@ impl ShoalApp {
             Err(TryRecvError::Disconnected) => {
                 self.scan_rx = None;
                 self.scanning = false;
+                crate::diagnostics::log_error("scan", "scan worker disconnected");
                 self.show_toast(crate::i18n::t("toast.scan_failed"), ToastKind::Error);
             }
             Err(TryRecvError::Empty) => {}
@@ -206,6 +209,17 @@ impl ShoalApp {
         self.cancel_prepared_next();
         let update = self.library.apply_scan(&mut report);
         let added = update.added_ids.len();
+        crate::diagnostics::log_info(
+            "scan",
+            format!(
+                "scan finished added={} updated={} removed={} moved={} skipped={}",
+                added,
+                update.updated_ids.len(),
+                update.removed_ids.len(),
+                update.moved_ids.len(),
+                report.skipped_files
+            ),
+        );
         let added_ids = update.added_ids.clone();
         let had_demo = update.had_demo;
         for id in update
@@ -234,11 +248,13 @@ impl ShoalApp {
                 self.gapless_engine_armed_for = None;
                 self.is_playing = false;
                 self.position = 0.0;
-                self.current_id = self
-                    .queue
-                    .get(self.queue_pos)
-                    .copied()
-                    .or_else(|| self.library.tracks.first().map(|t| t.id));
+                self.current_id = self.queue.get(self.queue_pos).copied().or_else(|| {
+                    if self.prior_modes.is_some() {
+                        None
+                    } else {
+                        self.library.tracks.first().map(|t| t.id)
+                    }
+                });
                 if let Some(next) = self.current_id {
                     if was_playing {
                         self.start_track(next, 0.0, true);
@@ -254,6 +270,8 @@ impl ShoalApp {
             self.using_fallback = false;
             self.is_playing = false;
             self.position = 0.0;
+            self.restore_queue_modes();
+            self.play_next.clear();
             self.queue = self.library.tracks.iter().map(|t| t.id).collect();
             self.queue_pos = 0;
             self.current_id = self.queue.first().copied();
@@ -265,18 +283,23 @@ impl ShoalApp {
                 ToastKind::Success,
             );
         } else {
-            let mut added_set: HashSet<u64> = added_ids.iter().copied().collect();
-            for id in &self.queue {
-                added_set.remove(id);
-            }
-            self.queue
-                .extend(added_ids.iter().copied().filter(|id| added_set.remove(id)));
-            if self.current_id.is_none() {
-                self.current_id = added_ids
-                    .first()
-                    .copied()
-                    .or_else(|| self.library.tracks.first().map(|t| t.id));
-                self.position = 0.0;
+            // A browse queue contains only the IDs selected at playback start.
+            if self.prior_modes.is_none() {
+                let mut added_set: HashSet<u64> = added_ids.iter().copied().collect();
+                for id in &self.queue {
+                    added_set.remove(id);
+                }
+                self.queue
+                    .extend(added_ids.iter().copied().filter(|id| added_set.remove(id)));
+                if self.current_id.is_none() {
+                    self.current_id = added_ids
+                        .first()
+                        .copied()
+                        .or_else(|| self.library.tracks.first().map(|t| t.id));
+                    self.position = 0.0;
+                }
+            } else if self.queue.is_empty() {
+                self.restore_queue_modes();
             }
             if added == 0 {
                 self.show_toast(crate::i18n::t("import.no_new"), ToastKind::Info);

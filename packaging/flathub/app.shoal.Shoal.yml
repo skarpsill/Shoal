@@ -9,6 +9,7 @@ finish-args:
   - --socket=wayland
   - --socket=fallback-x11
   - --share=ipc
+  - --share=network
   - --device=dri
   - --socket=pulseaudio
   - --filesystem=xdg-music:ro
@@ -21,7 +22,8 @@ modules:
   - name: shoal
     buildsystem: simple
     build-commands:
-      - cargo build --release --locked --offline
+      - |
+        cargo build --release --locked --offline
       - bash packaging/linux/install.sh /app
     sources:
       - type: dir

@@ -629,7 +629,11 @@ pub fn diagnostics_report() -> String {
     use std::fmt::Write;
 
     let mut out = String::new();
-    let _ = writeln!(out, "Shoal audio diagnostics");
+    let _ = writeln!(
+        out,
+        "Shoal audio diagnostics · {}",
+        crate::version::display()
+    );
     out.push_str("PCM playback: SHOAL_PCM_TRACE=1 logs period_frames, ring_frames, block_frames and max_block_frames. Supported buffer ranges are not live measurements.\n");
     #[cfg(target_os = "linux")]
     {

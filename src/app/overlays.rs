@@ -123,38 +123,44 @@ impl ShoalApp {
                                 .auto_shrink([false, true])
                                 .show(ui, |ui| {
                                     for root in &roots {
-                                        ui.horizontal(|ui| {
-                                            let label = fit_text(
-                                                ui.painter(),
-                                                &root.display().to_string(),
-                                                &regular(11.5),
-                                                (ui.available_width() - 36.0).max(40.0),
-                                            );
-                                            ui.label(
-                                                RichText::new(label)
-                                                    .font(regular(11.5))
-                                                    .color(TEXT_SOFT),
-                                            );
-                                            ui.with_layout(
-                                                Layout::right_to_left(Align::Center),
-                                                |ui| {
-                                                    if icon_button(
-                                                        ui,
-                                                        Icon::Trash,
-                                                        22.0,
-                                                        TEXT_DIM,
-                                                        DANGER,
-                                                        crate::i18n::t(
-                                                            "modal.remove_folder_tooltip",
-                                                        ),
-                                                    )
-                                                    .clicked()
-                                                    {
-                                                        remove_root = Some(root.clone());
-                                                    }
-                                                },
-                                            );
-                                        });
+                                        let (row, _) = ui.allocate_exact_size(
+                                            Vec2::new(ui.available_width(), 30.),
+                                            Sense::hover(),
+                                        );
+                                        let button = Rect::from_center_size(
+                                            Pos2::new(row.right() - 15., row.center().y),
+                                            Vec2::splat(26.),
+                                        );
+                                        let label = fit_text(
+                                            ui.painter(),
+                                            &root.display().to_string(),
+                                            &regular(11.5),
+                                            (button.left() - row.left() - 8.).max(0.),
+                                        );
+                                        ui.painter().text(
+                                            row.left_center(),
+                                            Align2::LEFT_CENTER,
+                                            label,
+                                            regular(11.5),
+                                            TEXT_SOFT,
+                                        );
+                                        let mut trash = ui.new_child(
+                                            egui::UiBuilder::new()
+                                                .max_rect(button)
+                                                .layout(Layout::left_to_right(Align::Center)),
+                                        );
+                                        if icon_button(
+                                            &mut trash,
+                                            Icon::Trash,
+                                            26.,
+                                            TEXT_DIM,
+                                            DANGER,
+                                            crate::i18n::t("modal.remove_folder_tooltip"),
+                                        )
+                                        .clicked()
+                                        {
+                                            remove_root = Some(root.clone());
+                                        }
                                     }
                                 });
                         }

@@ -1,5 +1,5 @@
 pkgname=shoal
-pkgver=0.6.0beta1
+pkgver=0.7.0
 pkgrel=1
 pkgdesc='Hi-fi player for local music collections'
 arch=('x86_64')

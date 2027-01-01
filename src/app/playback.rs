@@ -66,13 +66,12 @@ fn next_queue_choice(
     queue: &[u64],
     current_id: Option<u64>,
     queue_pos: usize,
-    shuffle: bool,
-    repeat: RepeatMode,
+    mode: PlaybackMode,
     rng_state: u64,
     auto: bool,
     exists: impl Fn(u64) -> bool,
 ) -> Option<NextChoice> {
-    if auto && repeat == RepeatMode::One {
+    if auto && mode == PlaybackMode::RepeatOne {
         return current_id.filter(|id| exists(*id)).map(|id| NextChoice {
             id,
             rng_after: rng_state,
@@ -82,7 +81,7 @@ fn next_queue_choice(
     if valid.is_empty() {
         return None;
     }
-    if shuffle {
+    if mode == PlaybackMode::Shuffle {
         if valid.len() == 1 {
             return Some(NextChoice {
                 id: valid[0],
@@ -108,7 +107,7 @@ fn next_queue_choice(
             rng_after: rng_state,
         })
     } else if auto {
-        if repeat == RepeatMode::All {
+        if mode == PlaybackMode::RepeatAll {
             Some(NextChoice {
                 id: valid[0],
                 rng_after: rng_state,
@@ -136,12 +135,43 @@ impl ShoalApp {
             return;
         }
         let first = valid[0];
+        self.restore_queue_modes();
+        self.play_next.clear();
         self.queue = std::mem::take(&mut valid);
         self.queue_pos = 0;
+        self.manual_transition();
         self.start_track(first, 0.0, true);
     }
 
     pub(crate) fn play_track_in_queue(&mut self, id: u64, queue: Vec<u64>) {
+        if self.library.track(id).is_none() {
+            return;
+        }
+        self.restore_queue_modes();
+        self.start_in_queue(id, queue);
+    }
+
+    pub(super) fn restore_queue_modes(&mut self) {
+        if let Some(mode) = self.prior_modes.take() {
+            self.mode = mode;
+        }
+    }
+
+    pub(crate) fn shuffle_collection(&mut self) {
+        self.restore_queue_modes();
+        self.mode = PlaybackMode::Shuffle;
+    }
+
+    pub(crate) fn play_browse_track(&mut self, id: u64, queue: Vec<u64>) {
+        if !queue.contains(&id) || self.library.track(id).is_none() {
+            return;
+        }
+        self.prior_modes.get_or_insert(self.mode);
+        self.mode = PlaybackMode::RepeatAll;
+        self.start_in_queue(id, queue);
+    }
+
+    fn start_in_queue(&mut self, id: u64, queue: Vec<u64>) {
         let valid: Vec<u64> = queue
             .into_iter()
             .filter(|q| self.library.track(*q).is_some())
@@ -149,6 +179,7 @@ impl ShoalApp {
         if self.library.track(id).is_none() {
             return;
         }
+        self.play_next.clear();
         if let Some(pos) = valid.iter().position(|q| *q == id) {
             self.queue = valid;
             self.queue_pos = pos;
@@ -157,6 +188,7 @@ impl ShoalApp {
             self.queue.push(id);
             self.queue_pos = self.queue.len() - 1;
         }
+        self.manual_transition();
         self.start_track(id, 0.0, true);
     }
 
@@ -178,6 +210,7 @@ impl ShoalApp {
         } else {
             0.0
         };
+        self.listening.align(id, start_pos);
         self.position = start_pos;
 
         if self.screenshot_mode {
@@ -270,6 +303,7 @@ impl ShoalApp {
                 };
                 let dop_fallback = dsd_fallback;
                 let path_reason = engine.info().path_fallback.clone();
+                let info = engine.info().clone();
                 if path_reason.is_some() {
                     if let Some(shared) =
                         self.output_devices
@@ -295,6 +329,35 @@ impl ShoalApp {
                             self.mark_settings_dirty();
                         }
                     }
+                }
+                crate::diagnostics::log_info(
+                    "audio",
+                    format!(
+                        "output started path={} output_hz={} source_hz={} format={} resampled={} dop={} native_dsd={} mp3_dsp={}",
+                        info.path.key(),
+                        info.sample_rate,
+                        info.source_rate,
+                        info.format_label,
+                        info.resampled,
+                        info.dop_active,
+                        info.native_dsd_active,
+                        info.mp3_enhance_active
+                    ),
+                );
+                if let Some(reason) = &path_reason {
+                    crate::diagnostics::log_warn(
+                        "audio",
+                        format!("output path fallback: {reason}"),
+                    );
+                }
+                if let Some(reason) = &dsd_reason {
+                    crate::diagnostics::log_warn("audio", format!("DSD fallback: {reason}"));
+                }
+                if native_fallback {
+                    crate::diagnostics::log_warn(
+                        "audio",
+                        "native output unavailable; using system output",
+                    );
                 }
                 self.engine = Some(engine);
                 self.engine_error = None;
@@ -323,6 +386,7 @@ impl ShoalApp {
             }
             Err(err) if wasapi => self.stop_output_error(err),
             Err(err) => {
+                crate::diagnostics::log_error("audio", format!("output start failed: {err}"));
                 self.engine = None;
                 self.engine_error = Some(err);
                 self.using_fallback = true;
@@ -341,6 +405,7 @@ impl ShoalApp {
     }
 
     fn stop_output_error(&mut self, err: String) {
+        crate::diagnostics::log_error("audio", format!("output stopped with error: {err}"));
         self.engine = None;
         self.gapless_engine_armed_for = None;
         self.engine_prepared_next = None;
@@ -400,6 +465,7 @@ impl ShoalApp {
         } else {
             0.0
         };
+        self.listening.seek(pos);
         self.position = pos;
         if was_prepared {
             if let Some(id) = self.current_id {
@@ -449,18 +515,9 @@ impl ShoalApp {
         self.mark_settings_dirty();
     }
 
-    pub(crate) fn cycle_repeat(&mut self) {
+    pub(crate) fn cycle_playback_mode(&mut self) {
         self.cancel_prepared_next();
-        self.repeat = match self.repeat {
-            RepeatMode::Off => RepeatMode::All,
-            RepeatMode::All => RepeatMode::One,
-            RepeatMode::One => RepeatMode::Off,
-        };
-    }
-
-    pub(crate) fn toggle_shuffle(&mut self) {
-        self.cancel_prepared_next();
-        self.shuffle = !self.shuffle;
+        self.mode = self.mode.next();
     }
 
     pub(crate) fn toggle_favorite(&mut self, id: u64) {
@@ -592,8 +649,11 @@ impl ShoalApp {
             return;
         }
         let first = queue[0];
+        self.restore_queue_modes();
+        self.play_next.clear();
         self.queue = queue;
         self.queue_pos = 0;
+        self.manual_transition();
         self.start_track(first, 0.0, true);
     }
 
@@ -608,6 +668,9 @@ impl ShoalApp {
         let was_current = self.current_id == Some(id);
         let was_playing = self.is_playing;
         self.queue.retain(|q| *q != id);
+        if self.queue.is_empty() {
+            self.restore_queue_modes();
+        }
         if self.queue_pos >= self.queue.len() {
             self.queue_pos = self.queue.len().saturating_sub(1);
         }
@@ -644,6 +707,10 @@ impl ShoalApp {
     }
 
     pub(crate) fn clear_detail_selections(&mut self) {
+        self.tools.selected.clear();
+        self.tools.anchor = None;
+        self.selected_group = None;
+        self.selected_album = None;
         self.selected_playlist = None;
         self.selected_smart = None;
         self.selected_folder = None;
@@ -673,13 +740,79 @@ impl ShoalApp {
         }
     }
 
+    pub(crate) fn enqueue_tracks(&mut self, ids: &[u64], next: bool) {
+        let mut chosen = HashSet::new();
+        let ordered: Vec<_> = ids
+            .iter()
+            .copied()
+            .filter(|id| {
+                Some(*id) != self.current_id
+                    && self.library.track(*id).is_some()
+                    && chosen.insert(*id)
+            })
+            .collect();
+        if ordered.is_empty() {
+            return;
+        }
+        self.cancel_prepared_next();
+        self.queue.retain(|id| !chosen.contains(id));
+        self.play_next.retain(|id| !chosen.contains(id));
+        self.queue_pos = self
+            .current_id
+            .and_then(|id| self.queue.iter().position(|x| *x == id))
+            .unwrap_or(0);
+        let at = if next && self.current_id.is_some() {
+            (self.queue_pos + 1).min(self.queue.len())
+        } else if next {
+            0
+        } else {
+            self.queue.len()
+        };
+        if next {
+            for id in ordered.iter().rev() {
+                self.play_next.push_front(*id);
+            }
+        }
+        self.queue.splice(at..at, ordered);
+        if self.current_id.is_none() {
+            self.current_id = self.queue.first().copied();
+            if next {
+                self.play_next.pop_front();
+            }
+        }
+        self.persist_session();
+    }
+
+    fn consume_requested(&mut self, id: u64) {
+        while self
+            .play_next
+            .front()
+            .is_some_and(|n| self.library.track(*n).is_none())
+        {
+            self.play_next.pop_front();
+        }
+        if self.play_next.front() == Some(&id) {
+            self.play_next.pop_front();
+        }
+    }
+
     fn peek_next_choice(&self, auto: bool) -> Option<NextChoice> {
+        // An explicit request takes precedence over shuffle/repeat until consumed.
+        if let Some(&id) = self
+            .play_next
+            .iter()
+            .find(|&&id| self.library.track(id).is_some() && self.queue.contains(&id))
+        {
+            return Some(NextChoice {
+                id,
+                rng_after: self.rng_state,
+            });
+        }
         next_queue_choice(
             &self.queue,
             self.current_id,
             self.queue_pos,
-            self.shuffle,
-            self.repeat,
+            self.mode,
             self.rng_state,
             auto,
             |id| self.library.track(id).is_some(),
@@ -792,7 +925,9 @@ impl ShoalApp {
             self.resync_after_unexpected_transition();
             return;
         }
+        self.consume_requested(prepared.id);
         self.rng_state = prepared.rng_after;
+        self.listening = Default::default();
         self.current_id = Some(track.id);
         if let Some(pos) = self.queue.iter().position(|q| *q == track.id) {
             self.queue_pos = pos;
@@ -838,6 +973,7 @@ impl ShoalApp {
             self.prepared_next = None;
             self.peek_next_choice(false)?
         };
+        self.consume_requested(choice.id);
         self.rng_state = choice.rng_after;
         Some(choice.id)
     }
@@ -852,7 +988,7 @@ impl ShoalApp {
         if valid.is_empty() {
             return None;
         }
-        if self.shuffle && valid.len() > 1 {
+        if self.mode == PlaybackMode::Shuffle && valid.len() > 1 {
             let mut idx = self.random_index(valid.len());
             if Some(valid[idx]) == self.current_id {
                 idx = (idx + 1) % valid.len();
@@ -873,6 +1009,7 @@ impl ShoalApp {
     pub(crate) fn next_track_manual(&mut self) {
         self.cancel_prepared_next();
         if let Some(next) = self.next_queue_id(false) {
+            self.manual_transition();
             self.start_track(next, 0.0, true);
         }
     }
@@ -884,11 +1021,13 @@ impl ShoalApp {
             return;
         }
         if let Some(prev) = self.prev_queue_id() {
+            self.manual_transition();
             self.start_track(prev, 0.0, self.is_playing);
         }
     }
 
     fn on_track_finished(&mut self) {
+        self.listening = Default::default();
         if self.current_id.is_none() {
             self.is_playing = false;
             return;
@@ -963,10 +1102,17 @@ impl ShoalApp {
             self.show_toast(crate::i18n::t("toast.md5_mismatch"), ToastKind::Warn);
         }
         if let Some(engine) = &self.engine {
+            let pos = engine.position_secs();
+            if self.is_playing && !self.scrubbing {
+                if let Some(id) = self.current_id {
+                    if self.listening.advance(id, pos) {
+                        self.library.record_play(id);
+                    }
+                }
+            }
             if engine.is_finished() && self.is_playing {
                 self.on_track_finished();
             } else if !self.scrubbing {
-                let pos = engine.position_secs();
                 if pos.is_finite() {
                     self.position = pos;
                 }
@@ -1009,36 +1155,35 @@ mod tests {
         queue: &[u64],
         current: Option<u64>,
         pos: usize,
-        shuffle: bool,
-        repeat: RepeatMode,
+        mode: PlaybackMode,
         rng: u64,
         auto: bool,
     ) -> Option<NextChoice> {
-        next_queue_choice(queue, current, pos, shuffle, repeat, rng, auto, |_| true)
+        next_queue_choice(queue, current, pos, mode, rng, auto, |_| true)
     }
 
     #[test]
     fn next_queue_choice_respects_order_repeat_and_manual_wrap() {
         assert_eq!(
-            choice(&[1, 2, 3], Some(2), 1, false, RepeatMode::Off, 7, true),
+            choice(&[1, 2, 3], Some(2), 1, PlaybackMode::Order, 7, true),
             Some(NextChoice {
                 id: 3,
                 rng_after: 7
             })
         );
         assert_eq!(
-            choice(&[1, 2, 3], Some(3), 2, false, RepeatMode::Off, 7, true),
+            choice(&[1, 2, 3], Some(3), 2, PlaybackMode::Order, 7, true),
             None
         );
         assert_eq!(
-            choice(&[1, 2, 3], Some(3), 2, false, RepeatMode::All, 7, true),
+            choice(&[1, 2, 3], Some(3), 2, PlaybackMode::RepeatAll, 7, true),
             Some(NextChoice {
                 id: 1,
                 rng_after: 7
             })
         );
         assert_eq!(
-            choice(&[1, 2, 3], Some(3), 2, false, RepeatMode::Off, 7, false),
+            choice(&[1, 2, 3], Some(3), 2, PlaybackMode::Order, 7, false),
             Some(NextChoice {
                 id: 1,
                 rng_after: 7
@@ -1048,15 +1193,29 @@ mod tests {
 
     #[test]
     fn repeat_one_restarts_the_current_track_without_shuffle() {
-        for shuffle in [false, true] {
+        assert_eq!(
+            choice(&[1, 2, 3], Some(2), 1, PlaybackMode::RepeatOne, 99, true),
+            Some(NextChoice {
+                id: 2,
+                rng_after: 99
+            })
+        );
+    }
+
+    #[test]
+    fn mode_cycle_and_legacy_sessions() {
+        use PlaybackMode::*;
+        let mut mode = Order;
+        for expected in [RepeatAll, RepeatOne, Shuffle, Order] {
+            mode = mode.next();
+            assert_eq!(mode, expected);
             assert_eq!(
-                choice(&[1, 2, 3], Some(2), 1, shuffle, RepeatMode::One, 99, true),
-                Some(NextChoice {
-                    id: 2,
-                    rng_after: 99
-                })
+                PlaybackMode::restore(mode == Shuffle, mode.repeat_key()),
+                mode
             );
         }
+        assert_eq!(PlaybackMode::restore(true, "one"), RepeatOne);
+        assert_eq!(PlaybackMode::restore(true, "all"), Shuffle);
     }
 
     #[test]
@@ -1066,8 +1225,7 @@ mod tests {
             &[10, 20, 30, 40],
             Some(20),
             1,
-            true,
-            RepeatMode::Off,
+            PlaybackMode::Shuffle,
             rng,
             true,
         )
@@ -1076,8 +1234,7 @@ mod tests {
             &[10, 20, 30, 40],
             Some(20),
             1,
-            true,
-            RepeatMode::Off,
+            PlaybackMode::Shuffle,
             rng,
             true,
         )
@@ -1096,16 +1253,10 @@ mod tests {
 
     #[test]
     fn next_queue_choice_skips_missing_library_tracks() {
-        let result = next_queue_choice(
-            &[1, 2, 3],
-            Some(1),
-            0,
-            false,
-            RepeatMode::Off,
-            0,
-            true,
-            |id| id != 2,
-        );
+        let result =
+            next_queue_choice(&[1, 2, 3], Some(1), 0, PlaybackMode::Order, 0, true, |id| {
+                id != 2
+            });
         assert_eq!(
             result,
             Some(NextChoice {
@@ -1118,7 +1269,7 @@ mod tests {
     #[test]
     fn single_item_shuffle_does_not_advance_rng() {
         assert_eq!(
-            choice(&[5], Some(5), 0, true, RepeatMode::All, 42, true),
+            choice(&[5], Some(5), 0, PlaybackMode::Shuffle, 42, true),
             Some(NextChoice {
                 id: 5,
                 rng_after: 42
@@ -1154,6 +1305,7 @@ mod tests {
             file_mtime_secs: 0,
             file_mtime_nanos: 0,
             file_identity: None,
+            ..Default::default()
         }
     }
 

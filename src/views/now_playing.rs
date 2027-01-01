@@ -158,7 +158,13 @@ impl ShoalApp {
                 );
                 x = r.right() + 8.0;
             } else {
-                let label = crate::i18n::t("now_playing.badge_cd");
+                let label = crate::i18n::t(if !track.is_lossless() {
+                    "collection.lossy"
+                } else if track.sample_rate == 44100 && track.bit_depth == 16 {
+                    "now_playing.badge_cd"
+                } else {
+                    "tracks.filter_lossless"
+                });
                 let font = medium(9.4);
                 let w = tracked_width(painter, label, &font, 1.3) + 24.0;
                 let r = Rect::from_min_size(Pos2::new(x, pill_row.top()), Vec2::new(w, 26.0));
@@ -338,7 +344,11 @@ impl ShoalApp {
                 ),
                 (
                     crate::i18n::t("now_playing.tech_bit_depth"),
-                    track.bit_depth_label(),
+                    if track.is_lossless() {
+                        track.bit_depth_label()
+                    } else {
+                        "—".to_owned()
+                    },
                     VIOLET,
                 ),
                 (
@@ -489,7 +499,11 @@ impl ShoalApp {
         let sv = self.signal_view();
         let track = self.current_track();
         let dsd_source = track.map(|t| t.is_dsd()).unwrap_or(false);
-        let dsd_pcm = dsd_source && !sv.dop_active && !sv.native_dsd_active && !sv.fallback;
+        let connected = sv.out_rate > 0;
+        let dsd_pcm = connected && dsd_source && !sv.dop_active && !sv.native_dsd_active;
+        let eq_active = sv.dsp_active && self.audio.eq_any_active();
+        let processing = sv.dsp_active || sv.resampled || dsd_pcm || sv.mp3_enhance_active;
+        let passthrough = sv.native_dsd_active || sv.dop_active;
         let mp3_active = sv.mp3_enhance_active;
         let state_good = sv.bit_perfect && !dsd_pcm;
         gradient_round_rect(
@@ -531,7 +545,9 @@ impl ShoalApp {
             1.6,
         );
         // badge
-        let (badge_text, badge_col) = if sv.native_dsd_active {
+        let (badge_text, badge_col) = if !connected {
+            (crate::i18n::t("signal.no_signal"), TEXT_DIM)
+        } else if sv.native_dsd_active {
             (crate::i18n::t("signal.badge_dsd_native"), MINT)
         } else if sv.dop_active {
             (crate::i18n::t("signal.badge_dsd_dop"), MINT)
@@ -543,8 +559,10 @@ impl ShoalApp {
             (crate::i18n::t("signal.badge_bit_perfect"), MINT)
         } else if sv.resampled {
             (crate::i18n::t("signal.badge_resampling"), GOLD)
-        } else if sv.eq_active {
+        } else if eq_active {
             (crate::i18n::t("signal.badge_dsp_eq"), GOLD)
+        } else if sv.dsp_active {
+            ("DSP", GOLD)
         } else {
             (crate::i18n::t("signal.badge_no_processing"), TEXT_SOFT)
         };
@@ -573,63 +591,113 @@ impl ShoalApp {
         let inner_w = rect.width() - 36.0;
         let conn = 20.0;
         let node_w = ((inner_w - conn * 3.0) / 4.0).max(70.0);
-        let eq_active = sv.eq_active;
         let src_title = track
             .map(|t| {
                 if t.is_dsd() {
-                    t.format.to_uppercase()
+                    t.format_short()
                 } else {
-                    format!("{} {}", t.format.to_uppercase(), t.format_short())
+                    t.format.to_uppercase()
                 }
             })
-            .unwrap_or_else(|| "—".to_owned());
+            .unwrap_or_else(|| "—".into());
         let src_sub = track
-            .map(|t| format!("{} · {}", t.bit_depth_label(), t.rate_khz_label()))
+            .map(|t| {
+                if !t.is_lossless() {
+                    if t.bitrate_kbps > 0 {
+                        format!(
+                            "{} · {}",
+                            tr!("now_playing.bitrate", bitrate = t.bitrate_kbps),
+                            t.rate_khz_label()
+                        )
+                    } else {
+                        t.rate_khz_label()
+                    }
+                } else {
+                    format!("{} · {}", t.bit_depth_label(), t.rate_khz_label())
+                }
+            })
             .unwrap_or_else(|| crate::i18n::t("signal.source").to_owned());
+        let mut stages = Vec::new();
+        if sv.native_dsd_active {
+            stages.push("Native DSD");
+        }
+        if sv.dop_active {
+            stages.push("DoP");
+        }
+        if dsd_pcm {
+            stages.push("DSD → PCM");
+        }
+        if mp3_active {
+            stages.push("MP3 DSP");
+        }
+        if sv.resampled {
+            stages.push(crate::i18n::t("signal.badge_resampling"));
+        }
+        if eq_active {
+            if self.audio.eq.is_active() {
+                stages.push(crate::i18n::t("signal.eq_15_bands"));
+            }
+            if self.audio.peq.is_active() {
+                stages.push("PEQ");
+            }
+        }
+        if sv.dsp_active && !eq_active {
+            stages.push("DSP");
+        }
+        let stage_title = stages.first().copied().unwrap_or_else(|| {
+            crate::i18n::t(if connected {
+                "signal.no_processing_node"
+            } else {
+                "signal.no_signal"
+            })
+        });
+        let stage_sub = if stages.len() > 1 {
+            stages[1..].join(" + ")
+        } else if passthrough {
+            track.map(|t| t.rate_khz_label()).unwrap_or_default()
+        } else if dsd_pcm {
+            "FIR".into()
+        } else if processing {
+            crate::i18n::t("signal.dsp_enabled").into()
+        } else if connected {
+            "PCM".into()
+        } else {
+            "—".into()
+        };
         let dev_short = sv.device_name.clone();
         let nodes: [(Icon, String, String, Color32); 4] = [
             (Icon::Disc, src_title, src_sub, GOLD),
             (
-                if dsd_pcm || mp3_active {
-                    Icon::Wave
-                } else if eq_active {
+                if eq_active {
                     Icon::Equalizer
+                } else if processing {
+                    Icon::Wave
                 } else {
                     Icon::Shield
                 },
-                if dsd_pcm {
-                    crate::i18n::t("signal.badge_dsd_pcm").to_owned()
-                } else if mp3_active {
-                    crate::i18n::t("signal.badge_mp3").to_owned()
-                } else if eq_active {
-                    crate::i18n::t("signal.eq_15_bands").to_owned()
-                } else {
-                    crate::i18n::t("signal.no_processing_node").to_owned()
-                },
-                if dsd_pcm {
-                    crate::i18n::t("signal.fir_filter").to_owned()
-                } else if mp3_active {
-                    crate::i18n::t("audio.mp3.node_sub").to_owned()
-                } else if eq_active {
-                    crate::i18n::t("signal.dsp_enabled").to_owned()
-                } else {
-                    crate::i18n::t("signal.direct_signal").to_owned()
-                },
-                if dsd_pcm || mp3_active || eq_active {
-                    GOLD
-                } else {
-                    MINT
-                },
+                stage_title.to_owned(),
+                stage_sub,
+                if processing { GOLD } else { MINT },
             ),
             (
                 Icon::Device,
                 dev_short,
-                crate::i18n::t("signal.device_output").to_owned(),
+                if connected {
+                    format!(
+                        "{} · {} ch",
+                        crate::i18n::t("signal.device_output"),
+                        sv.channels
+                    )
+                } else {
+                    crate::i18n::t("audio.stopped").to_owned()
+                },
                 BLUE,
             ),
             (
                 Icon::Wave,
-                if sv.out_rate > 0 {
+                if sv.native_dsd_active {
+                    fmt_rate(sv.source_rate)
+                } else if sv.out_rate > 0 {
                     fmt_rate(sv.out_rate)
                 } else {
                     "—".to_owned()
@@ -647,7 +715,8 @@ impl ShoalApp {
         for (i, (icon, title, sub, accent)) in nodes.iter().enumerate() {
             let x = rect.left() + 18.0 + (node_w + conn) * i as f32;
             let nr = Rect::from_min_size(Pos2::new(x, nodes_top), Vec2::new(node_w, nodes_h));
-            let node_fill = if i == 1 && (eq_active || dsd_pcm || mp3_active) {
+            let active = connected && (i != 1 || processing || passthrough);
+            let node_fill = if active && i == 1 {
                 Color32::from_rgb(24, 30, 38)
             } else {
                 Color32::from_rgb(14, 21, 32)
@@ -656,14 +725,14 @@ impl ShoalApp {
                 nr,
                 11.0,
                 node_fill,
-                Stroke::new(
-                    1.0,
-                    if i == 1 || i == 3 {
-                        with_alpha(*accent, 60)
-                    } else {
-                        BORDER
-                    },
-                ),
+                if active {
+                    Stroke::new(
+                        1.4,
+                        with_alpha(*accent, if self.is_playing { 155 } else { 105 }),
+                    )
+                } else {
+                    Stroke::new(1., BORDER)
+                },
                 StrokeKind::Inside,
             );
             let narrow = node_w < 128.0;
@@ -678,6 +747,8 @@ impl ShoalApp {
             let tw = nr.width() - if narrow { 34.0 } else { 39.0 };
             let tf = medium(if narrow { 10.0 } else { 11.0 });
             let title_fit = fit_text(p, title, &tf, tw.max(18.0));
+            ui.interact(nr, ui.scope_id().with(("signal_node", i)), Sense::hover())
+                .on_hover_text(format!("{title}\n{sub}"));
             p.text(
                 Pos2::new(tx, nr.center().y - 9.0),
                 Align2::LEFT_CENTER,
@@ -713,7 +784,7 @@ impl ShoalApp {
                     [Pos2::new(x1 - 4.0, y + 3.5), Pos2::new(x1, y)],
                     Stroke::new(1.4, line_col),
                 );
-                if self.is_playing {
+                if connected && self.is_playing {
                     let t = (time * 0.45 + i as f32 * 0.33).fract();
                     let dot_x = x0 + (x1 - x0) * t;
                     p.circle_filled(Pos2::new(dot_x, y), 2.3, GOLD_BRIGHT);
@@ -722,44 +793,33 @@ impl ShoalApp {
         }
 
         // footer explanation
-        let footer = if dsd_pcm {
-            tr!(
-                "signal.footer_dsd_pcm",
-                source = track
-                    .map(|t| t.rate_khz_label())
-                    .unwrap_or_else(|| "DSD".to_owned()),
-                output = if sv.out_rate > 0 {
-                    fmt_rate(sv.out_rate)
-                } else {
-                    "—".to_owned()
-                }
-            )
-        } else if sv.resampled {
-            tr!(
-                "signal.footer_resampled",
-                source = fmt_rate(sv.source_rate),
-                output = fmt_rate(sv.out_rate)
-            )
-        } else if eq_active {
-            tr!(
-                "signal.footer_eq",
-                source = fmt_rate(sv.source_rate),
-                output = if sv.out_rate > 0 {
-                    fmt_rate(sv.out_rate)
-                } else {
-                    "—".to_owned()
-                }
+        let footer = if !connected {
+            crate::i18n::t("audio.stopped").to_owned()
+        } else if passthrough {
+            let transport = if sv.dop_active { "DoP" } else { "DSD_U32_BE" };
+            format!(
+                "DSD {} · {transport} · {}",
+                fmt_rate(sv.source_rate),
+                fmt_rate(sv.out_rate)
             )
         } else {
-            tr!(
-                "signal.footer_preserved",
-                source = fmt_rate(sv.source_rate),
-                output = if sv.out_rate > 0 {
-                    fmt_rate(sv.out_rate)
+            let mut rates = vec![fmt_rate(sv.source_rate)];
+            if dsd_pcm {
+                rates.insert(0, fmt_rate(track.map_or(0, |t| t.sample_rate)));
+            }
+            if sv.resampled {
+                rates.push(fmt_rate(sv.out_rate));
+            }
+            let mut parts = vec![rates.join(" → ")];
+            parts.extend(stages.iter().map(|s| s.to_string()));
+            if sv.dsp_active && self.audio.volume_active() {
+                parts.push(if self.audio.volume.muted {
+                    "Mute".to_string()
                 } else {
-                    "—".to_owned()
-                }
-            )
+                    format!("{:+.1} dB", self.audio.volume.level_db)
+                });
+            }
+            parts.join("  ·  ")
         };
         let footer = if sv.fallback {
             if self.using_fallback {

@@ -29,7 +29,6 @@ pub const GOLD_DEEP: Color32 = Color32::from_rgb(19, 143, 152);
 pub const MINT: Color32 = Color32::from_rgb(101, 226, 192);
 // Shoal brand palette: deep-sea tile with mint/aqua fish silhouettes.
 pub const SHOAL_DEEP: Color32 = Color32::from_rgb(3, 25, 36);
-pub const SHOAL_TILE_HIGH: Color32 = Color32::from_rgb(13, 83, 96);
 pub const SHOAL_MINT: Color32 = Color32::from_rgb(140, 245, 225);
 pub const SHOAL_AQUA: Color32 = Color32::from_rgb(57, 217, 196);
 pub const SHOAL_TEAL: Color32 = Color32::from_rgb(19, 143, 152);

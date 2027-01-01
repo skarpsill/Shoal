@@ -405,12 +405,9 @@ pub fn write_tags(
         // where the ID3v2 field still carries the same legacy value (or is
         // missing). A correct ID3v2 value always wins.
         let mut desired_v2: Option<Vec<TagField>> = snap_v2.map(|tag| tag.fields.clone());
-        if let (Some(fresh_v2), Some(fresh_v1), Some(snap_v1), Some(desired)) = (
-            fresh_v2,
-            fresh_v1,
-            snap_v1,
-            desired_v2.as_mut(),
-        ) {
+        if let (Some(fresh_v2), Some(fresh_v1), Some(snap_v1), Some(desired)) =
+            (fresh_v2, fresh_v1, snap_v1, desired_v2.as_mut())
+        {
             for (index, field) in snap_v1.fields.iter().enumerate() {
                 let old_value = fresh_v1.fields.get(index).map(|f| f.value.as_str());
                 if old_value == Some(field.value.as_str()) {
@@ -509,7 +506,8 @@ pub fn write_tags(
             if !tagged.tag_support(tag_type).is_writable() {
                 report.warnings.push(format!(
                     "tag {} is not writable in {}; skipped",
-                    snap_tag.kind, path.display()
+                    snap_tag.kind,
+                    path.display()
                 ));
                 continue;
             }
@@ -617,11 +615,7 @@ pub fn write_tags(
         verify_tag_fields(actual, &expected_tag.fields)?;
     }
 
-    if let Ok(file) = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(&temp_path)
-    {
+    if let Ok(file) = OpenOptions::new().read(true).write(true).open(&temp_path) {
         let _ = file.sync_all();
     }
     temp_path
@@ -877,8 +871,7 @@ fn apply_fields_to_tag(tag: &mut Tag, desired: &[TagField]) -> Result<usize, Tag
                 let key = item.key();
                 let language = *item.lang();
                 let description = item.description().to_string();
-                let mut replacement =
-                    TagItem::new(key, ItemValue::Text(field.value.clone()));
+                let mut replacement = TagItem::new(key, ItemValue::Text(field.value.clone()));
                 replacement.set_lang(language);
                 replacement.set_description(description);
                 kept.push(replacement);
@@ -890,10 +883,7 @@ fn apply_fields_to_tag(tag: &mut Tag, desired: &[TagField]) -> Result<usize, Tag
         }
     }
 
-    let mut extras: Vec<(usize, &TagField)> = pending
-        .into_values()
-        .flatten()
-        .collect();
+    let mut extras: Vec<(usize, &TagField)> = pending.into_values().flatten().collect();
     extras.sort_by_key(|(index, _)| *index);
     for (_, field) in extras {
         if field.value.contains('\u{FFFD}') {
@@ -903,9 +893,8 @@ fn apply_fields_to_tag(tag: &mut Tag, desired: &[TagField]) -> Result<usize, Tag
             )));
         }
         let tag_type = tag.tag_type();
-        let item_key = item_key_for_field(&field.key, tag_type).ok_or_else(|| {
-            TagError::InvalidSnapshot(format!("unknown field `{}`", field.key))
-        })?;
+        let item_key = item_key_for_field(&field.key, tag_type)
+            .ok_or_else(|| TagError::InvalidSnapshot(format!("unknown field `{}`", field.key)))?;
         let mut item = TagItem::new(item_key, ItemValue::Text(field.value.clone()));
         item.set_lang(parse_language(field.language.as_deref())?);
         if !field.description.is_empty() {
@@ -937,9 +926,8 @@ fn build_tag(kind: TagKind, fields: &[TagField]) -> Result<Tag, TagError> {
                 field.key
             )));
         }
-        let item_key = item_key_for_field(&field.key, tag_type).ok_or_else(|| {
-            TagError::InvalidSnapshot(format!("unknown field `{}`", field.key))
-        })?;
+        let item_key = item_key_for_field(&field.key, tag_type)
+            .ok_or_else(|| TagError::InvalidSnapshot(format!("unknown field `{}`", field.key)))?;
         let mut item = TagItem::new(item_key, ItemValue::Text(field.value.clone()));
         item.set_lang(parse_language(field.language.as_deref())?);
         if !field.description.is_empty() {
@@ -1176,8 +1164,9 @@ mod tests {
         let mut offset = 4;
         loop {
             let header = bytes[offset];
-            let len = u32::from_be_bytes([0, bytes[offset + 1], bytes[offset + 2], bytes[offset + 3]])
-                as usize;
+            let len =
+                u32::from_be_bytes([0, bytes[offset + 1], bytes[offset + 2], bytes[offset + 3]])
+                    as usize;
             offset += 4 + len;
             if header & 0x80 != 0 {
                 break;
@@ -1248,12 +1237,8 @@ mod tests {
                 break;
             }
             let frame_id = &raw[pos..pos + 4];
-            let size = u32::from_be_bytes([
-                raw[pos + 4],
-                raw[pos + 5],
-                raw[pos + 6],
-                raw[pos + 7],
-            ]) as usize;
+            let size = u32::from_be_bytes([raw[pos + 4], raw[pos + 5], raw[pos + 6], raw[pos + 7]])
+                as usize;
             let payload_start = pos + 10;
             if frame_id == id {
                 return Some(&raw[payload_start..payload_start + size]);
@@ -1773,10 +1758,7 @@ mod tests {
     fn unsupported_and_corrupt_files_return_errors() {
         let (_dir, path) = temp_file("notes.txt");
         fs::write(&path, b"not audio").unwrap();
-        assert!(matches!(
-            read_tags(&path),
-            Err(TagError::UnsupportedFormat)
-        ));
+        assert!(matches!(read_tags(&path), Err(TagError::UnsupportedFormat)));
 
         let (_dir2, bad) = temp_file("broken.flac");
         fs::write(&bad, b"definitely not flac").unwrap();

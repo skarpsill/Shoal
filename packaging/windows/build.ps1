@@ -55,7 +55,9 @@ try {
     $packageVersionScript = Join-Path (Split-Path -Parent $PSScriptRoot) 'package-version.ps1'
     $version = (& $packageVersionScript).Trim()
     if ($version -notmatch '^(\d+\.\d+\.\d+)$') { throw "Unsupported package version: $version" }
-    $numericVersion = $Matches[1]
+    $numericVersion = $baseVersion
+    $displayVersion = $baseVersion
+    if ($baseVersion.StartsWith('0.')) { $displayVersion += 'b' }
     # Link the CRT statically so the installer does not require a separate
     # Microsoft Visual C++ Redistributable x64 installation.
     $env:RUSTFLAGS = (@($env:RUSTFLAGS, '-C target-feature=+crt-static') |
@@ -84,7 +86,7 @@ try {
     if ($Sign) { Set-ShoalSignature $exe }
     $defines = @()
     if ($Asio) { $defines += '/DAsioEnabled' }
-    & $iscc @defines "/DAppVersion=$version" "/DNumericVersion=$numericVersion" "/DStageDir=$dir" "/DSetupName=$name" (Join-Path $PSScriptRoot 'shoal.iss')
+    & $iscc @defines "/DAppVersion=$displayVersion" "/DNumericVersion=$numericVersion" "/DStageDir=$dir" "/DSetupName=$name" (Join-Path $PSScriptRoot 'shoal.iss')
     Assert-ExitCode 'Inno Setup'
     if ($Sign) { Set-ShoalSignature $setup }
 

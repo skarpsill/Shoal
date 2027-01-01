@@ -13,12 +13,12 @@
 </p>
 <p align="center"><a href="README.md">English</a> · <strong>Русский</strong></p>
 <p align="center">
-  <a href="https://github.com/skarpsill/Shoal/releases/tag/v0.6.30"><strong>Скачать 0.6.30</strong></a> &nbsp; · &nbsp;
+  <a href="https://github.com/skarpsill/Shoal/releases/tag/v0.7.0b"><strong>Скачать 0.7.0b</strong></a> &nbsp; · &nbsp;
   <a href="https://github.com/skarpsill/Shoal/releases">Все релизы</a> &nbsp; · &nbsp;
   <a href="GUIDE.md">Техническое руководство</a>
 </p>
 
-> **Новое в 0.6.30** — правила участия в проекте и установка ASIO4ALL по выбору пользователя в сборках с ASIO. Готовый пакет Windows поддерживает только WASAPI.
+> **Новое в 0.7.0b** — навигация по альбомам, исполнителям и жанрам, история прослушиваний, оценки, компактный эквалайзер и скачивание обновлений с проверкой SHA-256. Установщик Windows использует WASAPI.
 > Задайте `SHOAL_PCM_TRACE=1`, чтобы записать в журнал заявленный период, ёмкость очереди и самый большой блок PCM в кадрах.
 
 > **Коротко:** Shoal — лёгкий локальный аудиоплеер на Rust с честным bit-perfect трактом, Native DSD/DoP, gapless-воспроизведением и полноценной DSP-студией. Без аккаунтов, подписок и телеметрии.
@@ -120,21 +120,27 @@ ASIO-драйверы не входят в поставку Shoal: это вне
 
 ## Скачать и установить
 
-**0.6.30** — предварительная версия для тестирования. Выберите пакет для своей системы.
+**0.7.0b** — предварительная версия для тестирования. Выберите пакет для своей системы.
 
 | Система | Скачать | Что учесть |
 |---|---|---|
-| Windows x64 | [EXE](https://github.com/skarpsill/Shoal/releases/download/v0.6.30/Shoal-0.6.30-windows-x64-wasapi-unsigned.exe) | WASAPI Shared / Exclusive. Установщик без цифровой подписи. |
-| macOS 12+ | [DMG](https://github.com/skarpsill/Shoal/releases/download/v0.6.30/Shoal-0.6.30-universal-adhoc.dmg) | Apple Silicon и Intel. Подпись ad hoc, без нотариального заверения Apple. |
-| Arch Linux | [pkg.tar.zst](https://github.com/skarpsill/Shoal/releases/download/v0.6.30/shoal-0.6.30-1-x86_64.pkg.tar.zst) | Установите через `sudo pacman -U ./shoal-0.6.30-1-x86_64.pkg.tar.zst` |
-| Debian / Ubuntu | [DEB](https://github.com/skarpsill/Shoal/releases/download/v0.6.30/shoal_0.6.30_amd64.deb) | glibc 2.43+ |
-| Fedora | [RPM](https://github.com/skarpsill/Shoal/releases/download/v0.6.30/shoal-0.6.30-1.x86_64.rpm) | glibc 2.43+ |
-| Linux | [AppImage](https://github.com/skarpsill/Shoal/releases/download/v0.6.30/Shoal-0.6.30-x86_64.AppImage) | glibc 2.43+. Разрешите запуск файла в его свойствах. |
-| Linux | [Flatpak](https://github.com/skarpsill/Shoal/releases/download/v0.6.30/Shoal-0.6.30-x86_64.flatpak) | Freedesktop 25.08. Звук через системный аудиосервер. |
+| Windows x64 | [EXE](https://github.com/skarpsill/Shoal/releases/download/v0.7.0b/Shoal-0.7.0-windows-x64-wasapi-unsigned.exe) | WASAPI Shared / Exclusive. Установщик без цифровой подписи. |
+| macOS 12+ | [DMG](https://github.com/skarpsill/Shoal/releases/download/v0.7.0b/Shoal-0.7.0-universal-adhoc.dmg) | Apple Silicon и Intel. Подпись ad hoc, без нотариального заверения Apple. |
+| Arch Linux | [pkg.tar.zst](https://github.com/skarpsill/Shoal/releases/download/v0.7.0b/shoal-0.7.0-1-x86_64.pkg.tar.zst) | Установите через `sudo pacman -U ./shoal-0.7.0-1-x86_64.pkg.tar.zst` |
+| Debian / Ubuntu | [DEB](https://github.com/skarpsill/Shoal/releases/download/v0.7.0b/shoal_0.7.0_amd64.deb) | glibc 2.43+ |
+| Fedora | [RPM](https://github.com/skarpsill/Shoal/releases/download/v0.7.0b/shoal-0.7.0-1.x86_64.rpm) | glibc 2.43+ |
+| Linux | [AppImage](https://github.com/skarpsill/Shoal/releases/download/v0.7.0b/Shoal-0.7.0-x86_64.AppImage) | glibc 2.43+. Разрешите запуск файла в его свойствах. |
+| Linux | [Flatpak](https://github.com/skarpsill/Shoal/releases/download/v0.7.0b/Shoal-0.7.0-x86_64.flatpak) | Freedesktop 25.08. Звук через системный аудиосервер. |
 
-Все пакеты Linux рассчитаны на x86_64. [Контрольные суммы SHA-256](https://github.com/skarpsill/Shoal/releases/download/v0.6.30/SHA256SUMS) доступны для всех семи пакетов.
+Все пакеты Linux рассчитаны на x86_64. [Контрольные суммы SHA-256](https://github.com/skarpsill/Shoal/releases/download/v0.7.0b/SHA256SUMS) доступны для всех семи пакетов.
 
 Flatpak — удобный путь для Steam Deck и систем с Flatpak; он выводит звук через системный аудиосервер. Для прямого ALSA `hw:` и DoP используйте нативную сборку (Arch/DEB/RPM/AppImage).
+
+## Обновления
+
+В разделе **Настройки → Обновления** можно проверить выпуски на GitHub. Проверка при запуске по умолчанию выключена. В бета-версии поиск включает предварительные выпуски. Уведомление о новой сборке появляется один раз. Старые пакеты без данных для сравнения можно скачать вручную.
+
+Нажмите **Скачать** и выберите папку. На Linux перед загрузкой можно изменить формат пакета. Shoal сверит размер и SHA-256 с данными GitHub. Существующие файлы останутся на месте. Установите пакет вручную. Для этой функции Flatpak получает доступ к сети.
 
 ## Сборка из исходников
 
@@ -147,9 +153,13 @@ cargo test --locked
 
 Для разовой локальной проверки в Bash запустите `./scripts/check-local.sh`. Скрипт проверяет форматирование, запускает тесты и удаляет собственные файлы сборки при выходе. Обычные команды Cargo сохраняют кэш для повторных запусков.
 
-Скрипты упаковки автоматически нумеруют сборки: `0.6.1`, `0.6.2`, `0.6.3` и далее. Локальный счётчик хранится в `.package-build-number`; в CI используется номер запуска GitHub Actions. Для явного выбора версии задайте `SHOAL_PACKAGE_VERSION=0.6.10`. Базовая версия в `Cargo.toml` при этом не меняется.
+### Версия, канал и сборка
 
-GitHub Actions собирает пакеты для Linux, Windows и macOS. При отправке тега вида `v0.6.30` серия должна совпадать с `Cargo.toml` (`0.6`); пакеты получают версию из тега, а после успешных проверок создаётся черновик GitHub Release с семью пакетами и файлом `SHA256SUMS`. Пока базовая версия в `Cargo.toml` содержит суффикс предвыпуска (`-beta`), релиз получает отметку предварительного выпуска. Публикация выполняется вручную после проверки пакетов.
+Откройте **Настройки → О приложении** или выполните `shoal --version`. В обозначении `0.7.0b` версия — `0.7`, номер сборки — `0`, буква `b` означает бету. До версии 1.0 все выпуски считаются бета-версиями. Начиная с `1.0.0` суффикс исчезает.
+
+Для новой сборки укажите числовую версию в поле `package.version` файла `Cargo.toml` и обновите `Cargo.lock`. Для `0.7.0` тег GitHub — `v0.7.0b`. В именах пакетов остаётся числовая версия. Повторный запуск CI сохраняет номер сборки.
+
+GitHub Actions создаёт черновик с семью пакетами и `SHA256SUMS`. Канал определяет отметку предварительного выпуска. После проверки пакетов черновик публикуется вручную.
 
 ## Статус беты и ограничения
 
@@ -159,6 +169,18 @@ GitHub Actions собирает пакеты для Linux, Windows и macOS. П�
 - Native DSD поддерживается на Linux/ALSA. На Windows и macOS DSD идёт через DoP на прямом пути либо через FIR-декодирование в PCM.
 - DFF со сжатием DST не поддерживается; MQA не разворачивается.
 - Вкладка «Комната» — задел под будущую коррекцию помещения, а не готовая функция.
+
+## Обратная связь в бете и диагностика
+
+Shoal хранит диагностические логи локально в `<Документы>/Shoal/logs` (каталог данных можно переопределить переменной `SHOAL_DATA_DIR`). Автоматически ничего не отправляется.
+
+- Откройте **Настройки → Бета-тест и обратная связь → Открыть диагностику**, чтобы экспортировать ZIP-архив, открыть папку логов или начать письмо. Это же окно открывается командой `shoal --diagnostics`.
+- В терминале `shoal --export-diagnostics [DIR]` создаёт тот же архив без запуска плеера.
+- Прикрепите ZIP к письму вручную. Внутри свежие логи, отчёты о падениях, сводка настроек, опциональный отчёт об аудиоустройствах и трассировка PCM. Домашние пути, путь данных и пути медиатеки заменяются на `<HOME>`, `<DATA>` и `<LIBRARY>`; музыкальные файлы не включаются. Не прикладывайте музыку и личные документы.
+- В окне диагностики отчёт об аудиоустройствах включается отдельным пунктом и может раскрыть модель ЦАП — отключите его, если не хотите делиться именами устройств. Команда `--export-diagnostics` включает этот отчёт всегда.
+- Кнопка отправки открывает почтовый клиент с готовой темой и текстом; если клиент не запускается, шаблон копируется в буфер обмена, а папка с архивом открывается — письмо можно отправить вручную.
+
+Нативные падения (например, в драйвере или системной библиотеке) не перехватываются Rust panic hook. Если Shoal закрылся аварийно, приложите системный отчёт: Windows — `%LOCALAPPDATA%\CrashDumps` или «Просмотр событий», macOS — `~/Library/Logs/DiagnosticReports`, Linux — `coredumpctl list` / `coredumpctl info <pid>`.
 
 ## Как помочь проекту
 

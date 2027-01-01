@@ -1,6 +1,5 @@
 //! Optional PCM observations from the control thread. Never log in a callback.
 use super::{AudioEngine, AudioSettings, EngineStats, OutputInfo, Track};
-use std::io::Write;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub(super) struct Trace {
@@ -38,12 +37,12 @@ impl Trace {
         let bitrate = track.bitrate_kbps.min(u16::MAX as u32) as u16;
         let mp3_active = track.is_mp3() && settings.mp3_enhance.enabled && info.mp3_enhance_active;
         let mp3_cutoff = settings.mp3_enhance.cutoff_hz_or_auto(bitrate);
-        let _ = writeln!(std::io::stderr(),
-            "shoal-pcm unix_ms={} event=start version={} input={:?} input_hz={} dsd={} ratio_setting={:?} pcm_hz={} output_hz={} format={:?} path={:?} device={:?} eq={} mp3={} mp3_bitrate={} mp3_cutoff={}",
-            unix_ms(), env!("CARGO_PKG_VERSION"), track.format, track.sample_rate, track.is_dsd(),
+        crate::diagnostics::pcm_trace(&format!(
+            "shoal-pcm unix_ms={} event=start version={} channel={} build={} input={:?} input_hz={} dsd={} ratio_setting={:?} pcm_hz={} output_hz={} format={:?} path={:?} device={:?} eq={} mp3={} mp3_bitrate={} mp3_cutoff={}",
+            unix_ms(), crate::version::VERSION, crate::version::CHANNEL, crate::version::BUILD.unwrap_or("local"), track.format, track.sample_rate, track.is_dsd(),
             settings.dsd_pcm_ratio, info.source_rate, info.sample_rate, info.format_label,
             info.path, info.device_name, settings.eq_any_active(), mp3_active, bitrate,
-            mp3_cutoff);
+            mp3_cutoff));
         Some(Self::new(Instant::now()))
     }
 
@@ -78,11 +77,11 @@ impl AudioEngine {
             return;
         }
         let elapsed = now.duration_since(trace.start).as_millis();
-        let _ = writeln!(std::io::stderr(),
+        crate::diagnostics::pcm_trace(&format!(
             "shoal-pcm unix_ms={} event={} elapsed_ms={} position_s={:.3} callbacks={} block_frames={} max_block_frames={} lock_misses={} data_underruns={} device_errors={} storage_wait={} min_fill_permille={} decode_p99_ns={} dsp_p99_ns={} render_p99_ns={} max_render_permille={}",
             unix_ms(), if closing {"stop"} else {"sample"}, elapsed, self.position_secs(),
             s.callbacks, s.last_block_frames, s.max_block_frames, s.lock_misses, s.data_underruns, s.device_errors, waiting,
-            s.min_fill_permille, s.decode.p99_ns, s.dsp.p99_ns, s.render.p99_ns, s.max_render_permille);
+            s.min_fill_permille, s.decode.p99_ns, s.dsp.p99_ns, s.render.p99_ns, s.max_render_permille));
     }
 }
 

@@ -104,7 +104,7 @@ impl ShoalApp {
         ui.add_space(10.0);
 
         // Graphic 15-band card
-        let eq_h = if compact { 414.0 } else { 464.0 };
+        let eq_h = if compact { 364.0 } else { 400.0 };
         let rect = allocate_audio_card(
             ui,
             w,
@@ -157,7 +157,6 @@ impl ShoalApp {
             );
             cui.spacing_mut().item_spacing.x = 7.0;
             for (i, name) in EQ_PRESET_NAMES.iter().enumerate() {
-                let name = &crate::i18n::t(name);
                 if ghost_button(
                     &mut cui,
                     name,
@@ -181,24 +180,24 @@ impl ShoalApp {
 
         let chart_pad_x = 20.0;
         let chart_top_off = if compact { 76.0 } else { 88.0 };
-        let chart_bottom_off = if compact { 24.0 } else { 26.0 };
+        let chart_bottom_off = if compact { 12.0 } else { 14.0 };
         let chart = Rect::from_min_max(
             Pos2::new(rect.left() + chart_pad_x, rect.top() + chart_top_off),
             Pos2::new(rect.right() - chart_pad_x, rect.bottom() - chart_bottom_off),
         );
-        let freq_label_h = if compact { 14.0 } else { 16.0 };
+        let freq_label_h = 24.;
         let table = Rect::from_min_max(
             chart.min,
             Pos2::new(chart.right(), chart.bottom() - freq_label_h),
         );
         let group_h = if compact { 20.0 } else { 23.0 };
-        let zone_h = if compact { 74.0 } else { 84.0 };
+        let zone_h = 22.;
         let plot = Rect::from_min_max(
             Pos2::new(table.left(), table.top() + group_h),
             Pos2::new(table.right(), table.bottom() - zone_h),
         );
         let zone_strip = Rect::from_min_max(Pos2::new(table.left(), plot.bottom()), table.max);
-        let gain_label_h = if compact { 14.0 } else { 16.0 };
+        let gain_label_h = 20.;
         let track_top = plot.top() + gain_label_h + 10.0;
         let track_bottom = plot.bottom() - 10.0;
         let max_db = 12.0_f32;
@@ -260,24 +259,24 @@ impl ShoalApp {
                 );
             }
             for (name, start, end) in EQ_ZONES.iter() {
-                let name = &crate::i18n::t(name);
                 let x0 = chart.left() + col_w * *start as f32;
                 let x1 = chart.left() + col_w * *end as f32;
                 let tint = zone_tints[(*start / 5).min(2)];
-                let lf = regular(if compact { 7.0 } else { 7.4 });
-                let lcol = with_alpha(mix(TEXT_SOFT, tint, 0.45), if enabled { 165 } else { 95 });
-                let galley = p.layout_no_wrap((*name).to_owned(), lf, lcol);
-                p.add(
-                    egui::epaint::TextShape::new(
-                        Pos2::new((x0 + x1) * 0.5, zone_strip.center().y),
-                        galley,
-                        lcol,
-                    )
-                    .with_angle_and_anchor(-std::f32::consts::FRAC_PI_2, Align2::CENTER_CENTER),
+                let font = medium(9.);
+                let text = fit_text(p, name, &font, x1 - x0 - 4.);
+                p.text(
+                    Pos2::new((x0 + x1) * 0.5, zone_strip.center().y),
+                    Align2::CENTER_CENTER,
+                    text,
+                    font,
+                    if enabled {
+                        mix(TEXT_SOFT, tint, 0.45)
+                    } else {
+                        TEXT_DIM
+                    },
                 );
             }
             for (gi, (label, start, end)) in EQ_GROUPS.iter().enumerate() {
-                let label = &crate::i18n::t(label);
                 let tint = zone_tints[gi];
                 let x0 = chart.left() + col_w * *start as f32;
                 let x1 = chart.left() + col_w * *end as f32;
@@ -292,7 +291,7 @@ impl ShoalApp {
                     Stroke::new(1.0, with_alpha(tint, 72)),
                     StrokeKind::Inside,
                 );
-                let gf = medium(if compact { 7.6 } else { 8.2 });
+                let gf = bold(10.);
                 let tw = tracked_width(p, label, &gf, 1.4);
                 tracked(
                     p,
@@ -321,8 +320,8 @@ impl ShoalApp {
             for i in 0..EQ_BAND_COUNT {
                 let cx = chart.left() + col_w * (i as f32 + 0.5);
                 let hit = Rect::from_min_max(
-                    Pos2::new(cx - col_w * 0.46, plot.top()),
-                    Pos2::new(cx + col_w * 0.46, chart.bottom()),
+                    Pos2::new(cx - col_w * 0.46, track_top - 7.),
+                    Pos2::new(cx + col_w * 0.46, track_bottom + 7.),
                 );
                 let resp = ui.interact(
                     hit,
@@ -405,7 +404,7 @@ impl ShoalApp {
                     kr,
                     Stroke::new(1.4, if enabled { accent } else { TEXT_DIM }),
                 );
-                let gf = medium(if compact { 7.8 } else { 8.4 });
+                let gf = medium(10.5);
                 let gtxt = if gain.abs() < 0.05 {
                     "0".to_owned()
                 } else if gain > 0.0 {
@@ -430,8 +429,8 @@ impl ShoalApp {
                     Pos2::new(cx, freq_label_y),
                     Align2::CENTER_CENTER,
                     EQ_FREQ_LABELS[i],
-                    regular(if compact { 7.2 } else { 7.9 }),
-                    if enabled { TEXT_DIM } else { TEXT_FAINT },
+                    bold(if compact { 12. } else { 13. }),
+                    if enabled { TEXT } else { TEXT_SOFT },
                 );
             }
             if custom_gain.is_some() {

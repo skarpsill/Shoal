@@ -300,7 +300,7 @@ impl ShoalApp {
             self.play_folder(&folder.path, None);
         }
         if shuffle_all && !ids.is_empty() {
-            self.shuffle = true;
+            self.shuffle_collection();
             let start = self.random_index(ids.len());
             self.play_folder(&folder.path, Some(ids[start]));
         }

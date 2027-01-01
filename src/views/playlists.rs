@@ -496,7 +496,7 @@ impl ShoalApp {
                     self.play_track_in_queue(ids[0], ids.clone());
                 }
                 if shuffle_all && !ids.is_empty() {
-                    self.shuffle = true;
+                    self.shuffle_collection();
                     let start = self.random_index(ids.len());
                     self.play_track_in_queue(ids[start], ids.clone());
                 }
@@ -689,7 +689,7 @@ impl ShoalApp {
             self.play_track_in_queue(ids[0], ids.clone());
         }
         if shuffle_all && !ids.is_empty() {
-            self.shuffle = true;
+            self.shuffle_collection();
             let start = self.random_index(ids.len());
             self.play_track_in_queue(ids[start], ids.clone());
         }

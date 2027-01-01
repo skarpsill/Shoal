@@ -5,12 +5,15 @@ mod i18n;
 mod app;
 mod art;
 mod audio;
+mod diagnostics;
 mod media_io;
 mod model;
 mod playlists;
 mod settings;
 mod storage;
 mod theme;
+mod updates;
+mod version;
 mod views;
 mod widgets;
 
@@ -27,46 +30,73 @@ pub(crate) fn env_first(names: &[&str]) -> Option<String> {
 
 fn print_help() {
     use i18n::raw;
+    println!("{}", version::display());
     println!(
-        "{}\n\n{}\n  {}\n  {}\n  {}\n  {}\n\n{}",
+        "{}\n\n{}\n  {}\n  {}\n  {}\n  {}\n  {}\n  {}\n\n{}",
         raw("app.window_title"),
         raw("cli.usage_title"),
         raw("cli.usage_open"),
         raw("cli.usage_screenshot"),
         raw("cli.usage_audio_diag"),
+        raw("cli.usage_diagnostics"),
         raw("cli.usage_encoding"),
+        raw("cli.usage_export_diag"),
         raw("cli.hotkeys")
     );
 }
 
-fn parse_args() -> Result<(Option<PathBuf>, bool, bool, bool), String> {
-    let mut args = std::env::args().skip(1);
-    let mut screenshot: Option<PathBuf> = None;
-    let mut help = false;
-    let mut audio_diag = false;
-    let mut encoding_repair = false;
-    while let Some(arg) = args.next() {
+#[derive(Default)]
+struct CliArgs {
+    screenshot: Option<PathBuf>,
+    help: bool,
+    audio_diag: bool,
+    diagnostics: bool,
+    encoding_repair: bool,
+    /// `Some(None)` = default destination, `Some(Some(dir))` = explicit directory.
+    export_diag: Option<Option<PathBuf>>,
+}
+
+fn parse_args() -> Result<CliArgs, String> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut parsed = CliArgs::default();
+    let mut index = 0;
+    while index < args.len() {
+        let arg = &args[index];
         if arg == "--help" || arg == "-h" {
-            help = true;
+            parsed.help = true;
         } else if arg == "--audio-diag" {
-            audio_diag = true;
+            parsed.audio_diag = true;
+        } else if arg == "--diagnostics" {
+            parsed.diagnostics = true;
         } else if arg == "--encoding-repair" {
-            encoding_repair = true;
+            parsed.encoding_repair = true;
         } else if arg == "--screenshot" {
-            let Some(value) = args.next() else {
+            index += 1;
+            let Some(value) = args.get(index) else {
                 return Err(crate::i18n::t("cli.screenshot_path_required").to_owned());
             };
-            screenshot = Some(PathBuf::from(value));
+            parsed.screenshot = Some(PathBuf::from(value));
         } else if let Some(value) = arg.strip_prefix("--screenshot=") {
             if value.is_empty() {
                 return Err(crate::i18n::t("cli.screenshot_path_required").to_owned());
             }
-            screenshot = Some(PathBuf::from(value));
+            parsed.screenshot = Some(PathBuf::from(value));
+        } else if arg == "--export-diagnostics" {
+            let next = args.get(index + 1).filter(|value| !value.starts_with('-'));
+            if let Some(dir) = next {
+                parsed.export_diag = Some(Some(PathBuf::from(dir)));
+                index += 1;
+            } else {
+                parsed.export_diag = Some(None);
+            }
+        } else if let Some(value) = arg.strip_prefix("--export-diagnostics=") {
+            parsed.export_diag = Some((!value.is_empty()).then(|| PathBuf::from(value)));
         } else {
             // Unknown flags are ignored so desktop launchers can pass extras.
         }
+        index += 1;
     }
-    Ok((screenshot, help, audio_diag, encoding_repair))
+    Ok(parsed)
 }
 
 fn load_app_icon() -> Option<eframe::egui::IconData> {
@@ -81,6 +111,16 @@ fn load_app_icon() -> Option<eframe::egui::IconData> {
 }
 
 fn main() -> eframe::Result {
+    if matches!(
+        std::env::args_os()
+            .nth(1)
+            .as_deref()
+            .and_then(|arg| arg.to_str()),
+        Some("--version" | "-V")
+    ) {
+        println!("{}", version::display());
+        return Ok(());
+    }
     // Private installer entry point. Never start the GUI on this path.
     #[cfg(windows)]
     if std::env::args_os()
@@ -92,24 +132,49 @@ fn main() -> eframe::Result {
     if let Ok(code) = std::env::var("SHOAL_LANG") {
         i18n::set(&code)
     }
-    let (screenshot, help, audio_diag, encoding_repair) = match parse_args() {
+    let args = match parse_args() {
         Ok(v) => v,
         Err(msg) => {
             eprintln!("{}", i18n::raw("cli.error").replace("{message}", &msg));
             std::process::exit(2);
         }
     };
-    if help {
+    if args.help {
         print_help();
         return Ok(());
     }
-    if audio_diag {
+    if args.audio_diag {
         print!("{}", audio::diagnostics_report());
         return Ok(());
     }
-    if encoding_repair {
+    if let Some(destination) = args.export_diag {
+        match diagnostics::export_diagnostics_to(&storage::data_dir(), destination.as_deref(), true)
+        {
+            Ok(path) => println!("{}", path.display()),
+            Err(err) => {
+                eprintln!("{}", i18n::format("cli.export_failed", &[("error", err)]));
+                std::process::exit(1);
+            }
+        }
+        return Ok(());
+    }
+    if args.diagnostics {
+        diagnostics::set_open_on_start(true);
+    }
+    if args.encoding_repair {
         app::encoding_window::set_open_on_start(true);
     }
+    diagnostics::init();
+    diagnostics::log_info(
+        "app",
+        format!(
+            "starting {} on {}/{}",
+            version::display(),
+            std::env::consts::OS,
+            std::env::consts::ARCH
+        ),
+    );
+    let screenshot = args.screenshot;
 
     let screenshot_mode = screenshot.is_some();
     let mut viewport = eframe::egui::ViewportBuilder::default()

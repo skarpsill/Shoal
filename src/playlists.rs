@@ -28,6 +28,7 @@ pub(crate) struct PlaylistEntry {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct CueTrack {
+    pub album_artist: Option<String>,
     pub file: PathBuf,
     pub track_no: u16,
     pub title: Option<String>,
@@ -40,11 +41,8 @@ pub(crate) struct CueTrack {
 
 /// Decode the common text encodings found in local playlists/CUE sheets.
 pub(crate) fn decode_text(bytes: &[u8]) -> String {
-    shoal::playlist_text::decode_playlist_text(
-        bytes,
-        shoal::playlist_text::PlaylistKind::Unknown,
-    )
-    .into_text()
+    shoal::playlist_text::decode_playlist_text(bytes, shoal::playlist_text::PlaylistKind::Unknown)
+        .into_text()
 }
 
 fn decode_percent(raw: &str) -> String {
@@ -577,6 +575,7 @@ pub(crate) fn parse_cue(path: &Path, text: &str) -> Vec<CueTrack> {
                         title: track.title,
                         artist: track.artist.or_else(|| album_artist.clone()),
                         album: album_title.clone(),
+                        album_artist: album_artist.clone(),
                         genre: genre.clone(),
                         year: *year,
                         start_secs,

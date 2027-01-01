@@ -380,10 +380,7 @@ pub fn scan_file_in_root(path: &Path, root: &Path, opts: &ScanOptions) -> FileSc
                     .unwrap_or_default(),
             )
         });
-    let directory = relative
-        .parent()
-        .map(Path::to_path_buf)
-        .unwrap_or_default();
+    let directory = relative.parent().map(Path::to_path_buf).unwrap_or_default();
     let ext_format = format_from_extension(&absolute);
 
     if !extension_allowed(&absolute, opts) {
@@ -453,8 +450,7 @@ pub fn scan_file_in_root(path: &Path, root: &Path, opts: &ScanOptions) -> FileSc
         );
     }
     let stamp = FileStamp::from_metadata(&meta);
-    if !opts.include_network
-        && (is_remote_or_fuse_path(&root) || is_remote_or_fuse_path(&absolute))
+    if !opts.include_network && (is_remote_or_fuse_path(&root) || is_remote_or_fuse_path(&absolute))
     {
         return skipped_scan(
             root,
@@ -995,9 +991,7 @@ fn apply_candidate(item: &FileScan, opts: &ApplyOptions) -> ApplyItemResult {
             let mut result = result;
             result.warnings.extend(report.warnings);
             if report.written {
-                if let Err(message) =
-                    verify_changes_on_disk(&item.absolute_path, &item.changes)
-                {
+                if let Err(message) = verify_changes_on_disk(&item.absolute_path, &item.changes) {
                     return error_apply(result, message);
                 }
                 result.status = ApplyStatus::Applied;
@@ -1010,11 +1004,7 @@ fn apply_candidate(item: &FileScan, opts: &ApplyOptions) -> ApplyItemResult {
     }
 }
 
-fn backup_original(
-    path: &Path,
-    relative_path: &Path,
-    backup_dir: &Path,
-) -> Result<(), String> {
+fn backup_original(path: &Path, relative_path: &Path, backup_dir: &Path) -> Result<(), String> {
     let relative = if relative_path.as_os_str().is_empty() {
         PathBuf::from(path.file_name().unwrap_or_default())
     } else {
@@ -1028,8 +1018,7 @@ fn backup_original(
         fs::create_dir_all(parent)
             .map_err(|err| format!("failed to create backup directory: {err}"))?;
     }
-    fs::copy(path, &backup_path)
-        .map_err(|err| format!("failed to create backup: {err}"))?;
+    fs::copy(path, &backup_path).map_err(|err| format!("failed to create backup: {err}"))?;
     Ok(())
 }
 
@@ -1147,10 +1136,7 @@ fn collect_input(
                     .map(|name| name.to_os_string())
                     .unwrap_or_default(),
             );
-            let directory = relative
-                .parent()
-                .map(Path::to_path_buf)
-                .unwrap_or_default();
+            let directory = relative.parent().map(Path::to_path_buf).unwrap_or_default();
             items_out.push(error_scan(
                 root,
                 absolute,
@@ -1179,10 +1165,7 @@ fn collect_input(
                             .map(|name| name.to_os_string())
                             .unwrap_or_default(),
                     );
-                    let directory = relative
-                        .parent()
-                        .map(Path::to_path_buf)
-                        .unwrap_or_default();
+                    let directory = relative.parent().map(Path::to_path_buf).unwrap_or_default();
                     items_out.push(skipped_scan(
                         root,
                         absolute,
@@ -1214,10 +1197,7 @@ fn collect_input(
                         .map(|name| name.to_os_string())
                         .unwrap_or_default(),
                 );
-                let directory = relative
-                    .parent()
-                    .map(Path::to_path_buf)
-                    .unwrap_or_default();
+                let directory = relative.parent().map(Path::to_path_buf).unwrap_or_default();
                 items_out.push(error_scan(
                     root,
                     absolute,
@@ -1480,12 +1460,9 @@ fn tag_preference(format: TagFormat) -> &'static [TagKind] {
             TagKind::Other,
         ],
         TagFormat::Mp4 => &[TagKind::Mp4Ilst, TagKind::Other],
-        TagFormat::Ape | TagFormat::WavPack | TagFormat::Musepack => &[
-            TagKind::Ape,
-            TagKind::Id3v2,
-            TagKind::Id3v1,
-            TagKind::Other,
-        ],
+        TagFormat::Ape | TagFormat::WavPack | TagFormat::Musepack => {
+            &[TagKind::Ape, TagKind::Id3v2, TagKind::Id3v1, TagKind::Other]
+        }
         TagFormat::Unknown => &[],
     }
 }
@@ -1500,11 +1477,7 @@ fn primary_tag_index(snapshot: &TagSnapshot) -> Option<usize> {
             return Some(index);
         }
     }
-    if let Some(index) = snapshot
-        .tags
-        .iter()
-        .position(|tag| !tag.fields.is_empty())
-    {
+    if let Some(index) = snapshot.tags.iter().position(|tag| !tag.fields.is_empty()) {
         return Some(index);
     }
     (!snapshot.tags.is_empty()).then_some(0)
@@ -1571,7 +1544,10 @@ fn analyze_tag(tag: &TagData, opts: &ScanOptions) -> TagAnalysis {
                 return None;
             }
             let bytes = latin1_bytes(&field.value)?;
-            bytes.iter().any(|byte| *byte >= 0x80).then_some((index, bytes))
+            bytes
+                .iter()
+                .any(|byte| *byte >= 0x80)
+                .then_some((index, bytes))
         })
         .collect();
 
@@ -1969,15 +1945,7 @@ mod tests {
 
     fn write_ambiguous_id3v1_mp3(path: &Path) {
         let mut bytes = mp3_audio();
-        bytes.extend_from_slice(&id3v1_block(
-            &cp1251("Я"),
-            &[],
-            &[],
-            b"1990",
-            &[],
-            None,
-            13,
-        ));
+        bytes.extend_from_slice(&id3v1_block(&cp1251("Я"), &[], &[], b"1990", &[], None, 13));
         fs::write(path, bytes).expect("write ambiguous mp3");
     }
 
@@ -2026,7 +1994,13 @@ mod tests {
         let path = dir.path().join("japanese.mp3");
         let mut mp3 = mp3_audio();
         mp3.extend_from_slice(&id3v1_block(
-            &title, &artist, &album, b"2020", &[], None, 13,
+            &title,
+            &artist,
+            &album,
+            b"2020",
+            &[],
+            None,
+            13,
         ));
         fs::write(&path, mp3).unwrap();
 
@@ -2061,10 +2035,7 @@ mod tests {
         assert_eq!(scan.detected_encoding.as_deref(), Some("windows-1251"));
         assert_eq!(scan.confidence, Confidence::High);
         let title = find_change(&scan, "title");
-        assert_eq!(
-            title.before,
-            latin1_from_bytes(&cp1251("Группа крови"))
-        );
+        assert_eq!(title.before, latin1_from_bytes(&cp1251("Группа крови")));
         assert_eq!(title.after, "Группа крови");
         assert_eq!(find_change(&scan, "artist").after, "Кино");
         assert_eq!(scan.root, normalize_root(dir.path()));
@@ -2161,7 +2132,10 @@ mod tests {
         assert!(broken_scan.error.is_some());
 
         assert_eq!(fs::read(&legacy).unwrap(), bytes_before);
-        assert_eq!(fs::metadata(&legacy).unwrap().modified().unwrap(), mtime_before);
+        assert_eq!(
+            fs::metadata(&legacy).unwrap().modified().unwrap(),
+            mtime_before
+        );
     }
 
     #[test]
@@ -2189,10 +2163,7 @@ mod tests {
         let mojibake = dir.path().join("mojibake.mp3");
         make_mp3_with_fields(
             &mojibake,
-            &[
-                ("title", "РџСЂРёРІРµС‚"),
-                ("artist", "ãƒ†ã‚¹ãƒˆ"),
-            ],
+            &[("title", "РџСЂРёРІРµС‚"), ("artist", "ãƒ†ã‚¹ãƒˆ")],
         );
         let scan = scan_file(&mojibake, &ScanOptions::default());
         assert_eq!(scan.status, ScanStatus::Candidate);
@@ -2614,7 +2585,12 @@ mod tests {
         let leftovers: Vec<_> = fs::read_dir(path.parent().unwrap())
             .unwrap()
             .filter_map(Result::ok)
-            .filter(|entry| entry.file_name().to_string_lossy().starts_with(".shoal-tags-"))
+            .filter(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(".shoal-tags-")
+            })
             .collect();
         assert!(leftovers.is_empty());
     }
@@ -2643,7 +2619,10 @@ mod tests {
         fs::set_permissions(&readonly, perms).unwrap();
         let readonly_report = apply_plan(&readonly_plan, &ApplyOptions::default());
         assert_eq!(readonly_report.items[0].status, ApplyStatus::Skipped);
-        assert_eq!(readonly_report.items[0].reason.as_deref(), Some("read-only"));
+        assert_eq!(
+            readonly_report.items[0].reason.as_deref(),
+            Some("read-only")
+        );
         assert_eq!(fs::read(&readonly).unwrap(), readonly_before);
         let mut perms = fs::metadata(&readonly).unwrap().permissions();
         #[cfg(unix)]
@@ -2685,10 +2664,7 @@ mod tests {
         assert_eq!(&raw[..4], b"ID3\x03");
         let snapshot = read_tags(&v23_path).unwrap();
         let v2 = snapshot.tag(TagKind::Id3v2).expect("id3v2");
-        assert_eq!(
-            v2.id3v2_version,
-            Some(crate::tagging::Id3v2Version::V3)
-        );
+        assert_eq!(v2.id3v2_version, Some(crate::tagging::Id3v2Version::V3));
         assert_eq!(
             v2.fields
                 .iter()
@@ -2698,11 +2674,7 @@ mod tests {
             "Группа крови"
         );
         let v1 = snapshot.tag(TagKind::Id3v1).expect("kept id3v1");
-        let v1_title = v1
-            .fields
-            .iter()
-            .find(|field| field.key == "title")
-            .unwrap();
+        let v1_title = v1.fields.iter().find(|field| field.key == "title").unwrap();
         assert_eq!(
             crate::legacy_text::latin1_bytes(&v1_title.value)
                 .map(|bytes| crate::legacy_text::decode_id3_field(&bytes, WINDOWS_1251))
@@ -2745,10 +2717,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         let path = root.join("mojibake.mp3");
-        make_mp3_with_fields(
-            &path,
-            &[("title", "РџСЂРёРІРµС‚"), ("artist", "ãƒ†ã‚¹ãƒˆ")],
-        );
+        make_mp3_with_fields(&path, &[("title", "РџСЂРёРІРµС‚"), ("artist", "ãƒ†ã‚¹ãƒˆ")]);
         let plan = scan_paths(&[root.to_path_buf()], &ScanOptions::default());
         assert_eq!(plan.items[0].status, ScanStatus::Candidate);
         let report = apply_plan(&plan, &ApplyOptions::default());

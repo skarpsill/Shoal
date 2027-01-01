@@ -19,6 +19,7 @@ pub(crate) struct AppSettings {
     pub version: u32,
     pub language: String,
     pub show_quality: bool,
+    pub updates: crate::updates::Preferences,
     pub button_tips: bool,
     pub audio: AudioSettings,
 }
@@ -29,6 +30,7 @@ impl Default for AppSettings {
             version: SETTINGS_VERSION,
             language: "ru".into(),
             show_quality: true,
+            updates: Default::default(),
             button_tips: true,
             audio: AudioSettings::default(),
         }
@@ -82,6 +84,10 @@ pub(crate) fn load_settings_from(dir: &Path) -> AppSettings {
         return settings;
     }
     if let Some(settings) = read_settings_file(&backup_path(dir)) {
+        crate::diagnostics::log_warn(
+            "settings",
+            "settings.json unreadable; restored from settings.json.bak",
+        );
         eprintln!("settings.json is unreadable; restored from settings.json.bak");
         return settings;
     }
@@ -154,6 +160,9 @@ mod tests {
         assert_eq!(previous.language, "ru");
         assert_eq!(previous.audio.readahead_mb, 100);
         assert!(previous.show_quality && previous.button_tips);
+        assert!(!previous.updates.auto);
+        settings.updates.auto = true;
+        settings.updates.beta = false;
         settings.language = "zh-CN".into();
         settings.show_quality = false;
         settings.button_tips = false;
@@ -182,6 +191,7 @@ mod tests {
         let loaded = load_settings_from(&dir.0);
         assert_eq!(loaded.language, settings.language);
         assert!(!loaded.show_quality && !loaded.button_tips);
+        assert!(loaded.updates.auto && !loaded.updates.beta);
         assert_eq!(loaded.audio, settings.audio);
         assert!(dir.0.join("settings.json").is_file());
         // A second save keeps the previous file in .bak.

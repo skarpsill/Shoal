@@ -13,7 +13,14 @@ impl ShoalApp {
                 Pos2::new(brand_rect.left() + 2.0, brand_rect.top() + 4.0),
                 Vec2::splat(38.0),
             );
-            paint_logo(painter, logo_rect);
+            if let Some(logo) = &self.sidebar_logo {
+                painter.image(
+                    logo.id(),
+                    logo_rect,
+                    Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                    Color32::WHITE,
+                );
+            }
             tracked(
                 painter,
                 Pos2::new(logo_rect.right() + 12.0, logo_rect.top() + 1.0),
@@ -63,6 +70,12 @@ impl ShoalApp {
                 Icon::Artist,
                 crate::i18n::t("view.artists.title"),
                 Some(stats.artists),
+            ),
+            (
+                View::Genres,
+                Icon::MusicNote,
+                crate::i18n::t("view.genres.title"),
+                Some(self.library.genres().len()),
             ),
             (
                 View::Tracks,
@@ -117,7 +130,7 @@ impl ShoalApp {
         }
         let _ = eq_marker;
         if let Some(v) = go_view {
-            if v != self.view {
+            if v != self.view || matches!(v, View::Artists | View::Genres | View::Albums) {
                 self.clear_detail_selections();
             }
             self.view = v;
@@ -159,57 +172,49 @@ impl ShoalApp {
                     TEXT_DIM,
                     1.5,
                 );
-                let big = tr!(
-                    "sidebar.quality_count",
-                    hires = stats.hires,
-                    total = stats.tracks
-                );
-                painter.text(
-                    Pos2::new(qrect.left() + 14.0, qrect.top() + 30.0),
-                    Align2::LEFT_TOP,
-                    &big,
-                    bold(21.0),
-                    TEXT,
-                );
-                painter.text(
-                    Pos2::new(qrect.left() + 14.0, qrect.top() + 58.0),
-                    Align2::LEFT_TOP,
-                    crate::i18n::t("sidebar.tracks_in_hires"),
-                    regular(11.0),
-                    TEXT_SOFT,
-                );
-                // quality bar
+                let groups = [
+                    ("Hi-Res", stats.hires, GOLD),
+                    ("CD", stats.cd, BLUE),
+                    ("Lossy", stats.lossy, Color32::from_rgb(255, 177, 103)),
+                ];
                 let bar = Rect::from_min_max(
-                    Pos2::new(qrect.left() + 14.0, qrect.bottom() - 28.0),
-                    Pos2::new(qrect.right() - 14.0, qrect.bottom() - 22.0),
+                    Pos2::new(qrect.left() + 14., qrect.bottom() - 22.),
+                    Pos2::new(qrect.right() - 14., qrect.bottom() - 14.),
                 );
-                painter.rect_filled(bar, 3.0, Color32::from_rgb(32, 45, 62));
-                if stats.tracks > 0 {
-                    let frac = stats.hires as f32 / stats.tracks as f32;
-                    let fill = Rect::from_min_max(
-                        bar.min,
-                        Pos2::new(bar.left() + bar.width() * frac, bar.bottom()),
+                painter.rect_filled(bar, 4., Color32::from_rgb(32, 45, 62));
+                let column = bar.width() / groups.len() as f32;
+                let mut sum = 0;
+                for (i, (label, count, color)) in groups.into_iter().enumerate() {
+                    let x = bar.left() + column * (i as f32 + 0.5);
+                    painter.text(
+                        Pos2::new(x, qrect.top() + 44.),
+                        Align2::CENTER_CENTER,
+                        label,
+                        medium(11.5),
+                        color,
                     );
-                    gradient_h_round_rect(painter, fill, 3.0, GOLD_DEEP, GOLD_BRIGHT);
+                    let value = count.to_string();
+                    let size = (column * 1.42 / value.len() as f32).min(18.);
+                    painter.text(
+                        Pos2::new(x, qrect.top() + 67.),
+                        Align2::CENTER_CENTER,
+                        value,
+                        bold(size),
+                        TEXT,
+                    );
+                    if count == 0 {
+                        continue;
+                    }
+                    let edge =
+                        |n: usize| bar.left() + bar.width() * (n as f32 / stats.tracks as f32);
+                    let left = edge(sum);
+                    sum += count;
+                    let clip = Rect::from_min_max(
+                        Pos2::new(left, bar.top()),
+                        Pos2::new(edge(sum), bar.bottom()),
+                    );
+                    painter.with_clip_rect(clip).rect_filled(bar, 4., color);
                 }
-                // legend
-                let ly = qrect.bottom() - 14.0;
-                painter.circle_filled(Pos2::new(qrect.left() + 18.0, ly), 2.6, GOLD);
-                painter.text(
-                    Pos2::new(qrect.left() + 25.0, ly),
-                    Align2::LEFT_CENTER,
-                    tr!("sidebar.hires_legend", count = stats.hires),
-                    regular(10.0),
-                    TEXT_SOFT,
-                );
-                painter.circle_filled(Pos2::new(qrect.left() + 92.0, ly), 2.6, BLUE);
-                painter.text(
-                    Pos2::new(qrect.left() + 99.0, ly),
-                    Align2::LEFT_CENTER,
-                    tr!("sidebar.other_legend", count = stats.non_hires),
-                    regular(10.0),
-                    TEXT_SOFT,
-                );
             }
         }
         // Keep app preferences reachable even before any music is imported.
@@ -281,12 +286,7 @@ impl ShoalApp {
                 TEXT,
             );
             let rate_txt = if sv.out_rate > 0 {
-                format!(
-                    "{} · {}",
-                    fmt_rate_short(sv.out_rate),
-                    sv.format_label
-                        .replace(crate::i18n::t("audio.output.bit_float"), "32-bit")
-                )
+                format!("{} · {}", fmt_rate_short(sv.out_rate), sv.format_label)
             } else {
                 crate::i18n::t("common.no_active_output").to_owned()
             };
@@ -522,6 +522,7 @@ impl ShoalApp {
         );
         let search_resp = search_field(&mut search_ui, &mut self.search, search_w);
         if search_resp.lost_focus()
+            && !matches!(self.view, View::Artists | View::Genres | View::Albums)
             && !self.search.trim().is_empty()
             && ui.input(|i| i.key_pressed(Key::Enter))
         {
@@ -687,30 +688,6 @@ impl ShoalApp {
                 regular(10.5),
                 TEXT_DIM,
             );
-        }
-        let mut shuffle_clicked = false;
-        let btn_rect = Rect::from_center_size(
-            Pos2::new(header_rect.right() - 16.0, header_rect.center().y + 2.0),
-            Vec2::splat(32.0),
-        );
-        let mut btn_ui = ui.new_child(
-            UiBuilder::new()
-                .max_rect(btn_rect)
-                .layout(Layout::centered_and_justified(egui::Direction::LeftToRight)),
-        );
-        if square_button(
-            &mut btn_ui,
-            Icon::Shuffle,
-            30.0,
-            self.shuffle,
-            crate::i18n::t("queue.shuffle_tooltip"),
-        )
-        .clicked()
-        {
-            shuffle_clicked = true;
-        }
-        if shuffle_clicked {
-            self.toggle_shuffle();
         }
         ui.add_space(12.0);
 
@@ -991,7 +968,9 @@ impl ShoalApp {
                 }
             });
         if let Some((id, qpos)) = to_play {
+            self.play_next.clear();
             self.queue_pos = qpos;
+            self.manual_transition();
             self.start_track(id, 0.0, true);
         }
         // subtle vertical separator
@@ -1285,8 +1264,7 @@ impl ShoalApp {
         // Center: transport controls
         let cx = (center_x0 + center_x1) * 0.5;
         let ctrl_y = rect.top() + 13.0;
-        let btn_positions: [(f32, f32, u8); 5] = [
-            (-92.0, 32.0, 0),
+        let btn_positions: [(f32, f32, u8); 4] = [
             (-50.0, 36.0, 1),
             (0.0, 52.0, 2),
             (50.0, 36.0, 3),
@@ -1302,15 +1280,6 @@ impl ShoalApp {
                     .layout(Layout::centered_and_justified(egui::Direction::LeftToRight)),
             );
             let clicked = match action {
-                0 => icon_button(
-                    &mut bui,
-                    Icon::Shuffle,
-                    32.0,
-                    if self.shuffle { GOLD_BRIGHT } else { TEXT_DIM },
-                    GOLD_BRIGHT,
-                    crate::i18n::t("transport.shuffle_tooltip"),
-                )
-                .clicked(),
                 1 => icon_button(
                     &mut bui,
                     Icon::Prev,
@@ -1331,22 +1300,24 @@ impl ShoalApp {
                 )
                 .clicked(),
                 _ => {
-                    let icon = if self.repeat == RepeatMode::One {
-                        Icon::RepeatOne
-                    } else {
-                        Icon::Repeat
+                    let icon = match self.mode {
+                        PlaybackMode::Order => Icon::ArrowRight,
+                        PlaybackMode::RepeatAll => Icon::Repeat,
+                        PlaybackMode::RepeatOne => Icon::RepeatOne,
+                        PlaybackMode::Shuffle => Icon::Shuffle,
                     };
+                    let hint = format!("{} → {}", self.mode.label(), self.mode.next().label());
                     icon_button(
                         &mut bui,
                         icon,
                         32.0,
-                        if self.repeat != RepeatMode::Off {
+                        if self.mode != PlaybackMode::Order {
                             GOLD_BRIGHT
                         } else {
                             TEXT_DIM
                         },
                         GOLD_BRIGHT,
-                        crate::i18n::t("transport.repeat_tooltip"),
+                        &hint,
                     )
                     .clicked()
                 }
@@ -1357,11 +1328,10 @@ impl ShoalApp {
         }
         for action in actions {
             match action {
-                0 => self.toggle_shuffle(),
                 1 => self.prev_track(),
                 2 => self.toggle_play(),
                 3 => self.next_track_manual(),
-                _ => self.cycle_repeat(),
+                _ => self.cycle_playback_mode(),
             }
         }
 

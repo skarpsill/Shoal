@@ -100,6 +100,7 @@ fn synth_track(i: usize, root: &Path) -> Track {
         file_mtime_secs: 0,
         file_mtime_nanos: 0,
         file_identity: None,
+        ..Default::default()
     }
 }
 
@@ -234,6 +235,7 @@ fn bench_large_library() {
             queue: library.tracks.iter().map(|t| t.id).collect(),
             queue_pos: 0,
             position: 0.0,
+            prior_modes: None,
             shuffle: false,
             repeat: "off".to_string(),
             selected_playlist: None,

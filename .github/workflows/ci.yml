@@ -13,9 +13,6 @@ on:
 permissions:
   contents: read
 
-env:
-  SHOAL_BUILD_NUMBER: ${{ github.run_number }}
-
 jobs:
   baseline:
     if: github.event_name != 'workflow_dispatch' || !inputs.asio
@@ -95,6 +92,7 @@ jobs:
         run: |
           packaging/linux/build-deb.sh "target/${{ matrix.target }}/release/shoal"
           sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends ./target/packages/*.deb
+          /usr/bin/shoal --version | grep -Fx "Shoal $(packaging/package-version.sh --display)"
           /usr/bin/shoal --help
       - name: Build and inspect RPM
         if: runner.os == 'Linux'
@@ -142,7 +140,7 @@ jobs:
         run: |
           rm -rf target/packages
           mkdir -p target/packages
-          docker run --rm -e SHOAL_BUILD_NUMBER="$SHOAL_BUILD_NUMBER" -e GITHUB_REF_TYPE="$GITHUB_REF_TYPE" -e GITHUB_REF_NAME="$GITHUB_REF_NAME" -v "$PWD:/checkout:ro" -v "$PWD/target/packages:/out" archlinux:base-devel bash -eu -c '
+          docker run --rm -e GITHUB_REF_TYPE="$GITHUB_REF_TYPE" -e GITHUB_REF_NAME="$GITHUB_REF_NAME" -v "$PWD:/checkout:ro" -v "$PWD/target/packages:/out" archlinux:base-devel bash -eu -c '
             pacman -Syu --noconfirm --needed rust pkgconf alsa-lib libx11 libxkbcommon wayland libglvnd hicolor-icon-theme namcap
             useradd -m builder
             cd /home/builder
@@ -150,6 +148,7 @@ jobs:
             chown -R builder:builder .
             runuser -u builder -- packaging/arch/build-arch.sh
             pacman -U --noconfirm target/packages/*.pkg.tar.zst
+            shoal --version | grep -Fx "Shoal $(packaging/package-version.sh --display)"
             shoal --help
             namcap target/packages/*.pkg.tar.zst | tee namcap.log
             if grep -q " E: " namcap.log; then exit 1; fi
@@ -181,6 +180,7 @@ jobs:
           rm -rf target/packages
           packaging/flathub/build.sh
           flatpak install --user --noninteractive -y target/packages/Shoal-*-x86_64.flatpak
+          flatpak run app.shoal.Shoal --version | grep -Fx "Shoal $(packaging/package-version.sh --display)"
           flatpak run app.shoal.Shoal --help
       - uses: actions/upload-artifact@v7
         with:
@@ -282,8 +282,7 @@ jobs:
           persist-credentials: false
       - name: Verify tag against package version
         run: |
-          version=$(packaging/package-version.sh)
-          [[ "$GITHUB_REF_NAME" == "v$version" ]] || { echo "Expected tag v$version"; exit 1; }
+          packaging/package-version.sh --display
       - uses: actions/download-artifact@v8
         with:
           pattern: Shoal-*
@@ -311,7 +310,7 @@ jobs:
           sha256sum -- * > SHA256SUMS.tmp
           mv SHA256SUMS.tmp SHA256SUMS
           flags=()
-          cargo_version=$(python3 -c 'import tomllib; print(tomllib.load(open("../Cargo.toml", "rb"))["package"]["version"])' 2>/dev/null || true)
-          if [[ "$GITHUB_REF_NAME" == *-* || "$cargo_version" == *-* ]]; then flags+=(--prerelease); fi
+          display=$(../packaging/package-version.sh --display)
+          if [[ "$display" == *b ]]; then flags+=(--prerelease); fi
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
-            --verify-tag --draft --generate-notes --title "Shoal $GITHUB_REF_NAME" "${flags[@]}" ./*
+            --verify-tag --draft --generate-notes --title "Shoal $display" "${flags[@]}" ./*

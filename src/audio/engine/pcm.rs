@@ -1562,6 +1562,7 @@ mod tests {
             file_mtime_secs: 0,
             file_mtime_nanos: 0,
             file_identity: None,
+            ..Default::default()
         }
     }
 
@@ -1833,6 +1834,7 @@ mod tests {
                     file_mtime_secs: 0,
                     file_mtime_nanos: 0,
                     file_identity: None,
+                    ..Default::default()
                 })
                 .collect();
             let library = Library {
