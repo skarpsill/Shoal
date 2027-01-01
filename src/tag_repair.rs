@@ -10,9 +10,9 @@ use std::collections::HashSet;
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Mutex;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use encoding_rs::Encoding;
 use serde::{Deserialize, Serialize};
@@ -146,6 +146,67 @@ pub struct RepairPlan {
     pub roots: Vec<PathBuf>,
     pub summary: ScanSummary,
     pub items: Vec<FileScan>,
+    #[serde(skip)]
+    pub cancelled: bool,
+}
+
+/// Snapshot of scan progress, including a linear-time ETA estimate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScanProgress {
+    pub discovered: usize,
+    pub processed: usize,
+    pub total: usize,
+    pub elapsed: Duration,
+    pub eta: Option<Duration>,
+    pub cancelled: bool,
+}
+
+/// Optional progress callback and cooperative cancellation token.
+#[derive(Clone, Default)]
+pub struct ScanControl {
+    cancel: Arc<AtomicBool>,
+    progress: Option<Arc<dyn Fn(ScanProgress) + Send + Sync>>,
+}
+
+impl fmt::Debug for ScanControl {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ScanControl")
+            .field("cancelled", &self.is_cancelled())
+            .field("has_progress", &self.progress.is_some())
+            .finish()
+    }
+}
+
+impl ScanControl {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn with_progress<F>(mut self, progress: F) -> Self
+    where
+        F: Fn(ScanProgress) + Send + Sync + 'static,
+    {
+        self.progress = Some(Arc::new(progress));
+        self
+    }
+
+    pub fn cancel_handle(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.cancel)
+    }
+
+    pub fn cancel(&self) {
+        self.cancel.store(true, Ordering::Relaxed);
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.cancel.load(Ordering::Relaxed)
+    }
+
+    fn emit(&self, progress: ScanProgress) {
+        if let Some(callback) = &self.progress {
+            callback(progress);
+        }
+    }
 }
 
 /// Versioned JSON report document matching the `shoal-tags` schema.
@@ -484,6 +545,16 @@ pub fn scan_file_in_root(path: &Path, root: &Path, opts: &ScanOptions) -> FileSc
 /// Recursively scan `paths`, deduplicating by canonical path and preserving
 /// deterministic path order in the resulting plan.
 pub fn scan_paths(paths: &[PathBuf], opts: &ScanOptions) -> RepairPlan {
+    scan_paths_with_control(paths, opts, &ScanControl::default())
+}
+
+/// Like [`scan_paths`], with cooperative cancellation and progress/ETA events.
+pub fn scan_paths_with_control(
+    paths: &[PathBuf],
+    opts: &ScanOptions,
+    control: &ScanControl,
+) -> RepairPlan {
+    let started = Instant::now();
     let excludes = normalize_excludes(&opts.exclude_paths);
     let mut roots: Vec<PathBuf> = Vec::new();
     let mut items_out: Vec<FileScan> = Vec::new();
@@ -491,15 +562,38 @@ pub fn scan_paths(paths: &[PathBuf], opts: &ScanOptions) -> RepairPlan {
     let mut visited_dirs: HashSet<PathBuf> = HashSet::new();
 
     for input in paths {
+        if control.is_cancelled() {
+            break;
+        }
         collect_input(
             input,
             opts,
             &excludes,
+            control,
             &mut roots,
             &mut items_out,
             &mut candidates,
             &mut visited_dirs,
         );
+    }
+
+    if control.is_cancelled() {
+        let total = items_out.len() + candidates.len();
+        control.emit(ScanProgress {
+            discovered: total,
+            processed: items_out.len(),
+            total,
+            elapsed: started.elapsed(),
+            eta: None,
+            cancelled: true,
+        });
+        let summary = summarize(&items_out);
+        return RepairPlan {
+            roots,
+            summary,
+            items: items_out,
+            cancelled: true,
+        };
     }
 
     let mut seen_files: HashSet<PathBuf> = HashSet::new();
@@ -517,14 +611,29 @@ pub fn scan_paths(paths: &[PathBuf], opts: &ScanOptions) -> RepairPlan {
         }
     }
 
+    let initial_processed = items_out.len();
+    let total = initial_processed + unique.len();
+    control.emit(ScanProgress {
+        discovered: total,
+        processed: initial_processed,
+        total,
+        elapsed: started.elapsed(),
+        eta: None,
+        cancelled: false,
+    });
+
+    let processed = AtomicUsize::new(initial_processed);
     let mut scanned: Vec<Option<FileScan>> = unique.iter().map(|_| None).collect();
     let worker_count = effective_jobs(opts.jobs).min(unique.len().max(1));
-    if !unique.is_empty() {
+    if !unique.is_empty() && !control.is_cancelled() {
         let next = AtomicUsize::new(0);
         let results = Mutex::new(&mut scanned);
         std::thread::scope(|scope| {
             for _ in 0..worker_count {
                 scope.spawn(|| loop {
+                    if control.is_cancelled() {
+                        break;
+                    }
                     let index = next.fetch_add(1, Ordering::Relaxed);
                     let Some(candidate) = unique.get(index) else {
                         break;
@@ -545,19 +654,51 @@ pub fn scan_paths(paths: &[PathBuf], opts: &ScanOptions) -> RepairPlan {
                             reason,
                         )
                     } else {
-                        scan_file_in_root(
-                            &candidate.absolute_path,
-                            &candidate.root,
-                            opts,
-                        )
+                        scan_file_in_root(&candidate.absolute_path, &candidate.root, opts)
                     };
                     if let Ok(mut guard) = results.lock() {
                         guard[index] = Some(scan);
                     }
+                    let done = processed.fetch_add(1, Ordering::Relaxed) + 1;
+                    let elapsed = started.elapsed();
+                    let remaining = total.saturating_sub(done);
+                    let eta = if done > 0 {
+                        Some(Duration::from_secs_f64(
+                            elapsed.as_secs_f64() * remaining as f64 / done as f64,
+                        ))
+                    } else {
+                        None
+                    };
+                    control.emit(ScanProgress {
+                        discovered: total,
+                        processed: done,
+                        total,
+                        elapsed,
+                        eta,
+                        cancelled: control.is_cancelled(),
+                    });
                 });
             }
         });
     }
+
+    let cancelled = control.is_cancelled();
+    let processed_final = processed.load(Ordering::Relaxed).min(total);
+    control.emit(ScanProgress {
+        discovered: total,
+        processed: processed_final,
+        total,
+        elapsed: started.elapsed(),
+        eta: Some(if processed_final >= total {
+            Duration::ZERO
+        } else {
+            Duration::from_secs_f64(
+                started.elapsed().as_secs_f64() * total.saturating_sub(processed_final) as f64
+                    / processed_final.max(1) as f64,
+            )
+        }),
+        cancelled,
+    });
 
     items_out.extend(scanned.into_iter().flatten());
     items_out.sort_by(|a, b| {
@@ -571,6 +712,7 @@ pub fn scan_paths(paths: &[PathBuf], opts: &ScanOptions) -> RepairPlan {
         roots,
         summary,
         items: items_out,
+        cancelled,
     }
 }
 
@@ -981,11 +1123,15 @@ fn collect_input(
     input: &Path,
     opts: &ScanOptions,
     excludes: &[PathBuf],
+    control: &ScanControl,
     roots: &mut Vec<PathBuf>,
     items_out: &mut Vec<FileScan>,
     candidates: &mut Vec<RawCandidate>,
     visited_dirs: &mut HashSet<PathBuf>,
 ) {
+    if control.is_cancelled() {
+        return;
+    }
     let absolute = absolutize(input);
     let link_meta = match fs::symlink_metadata(&absolute) {
         Ok(meta) => meta,
@@ -1091,7 +1237,16 @@ fn collect_input(
     if meta.is_dir() {
         let root = normalize_root(&absolute);
         push_root(roots, &root);
-        collect_dir(&absolute, &root, 0, opts, excludes, visited_dirs, candidates);
+        collect_dir(
+            &absolute,
+            &root,
+            0,
+            opts,
+            excludes,
+            control,
+            visited_dirs,
+            candidates,
+        );
     } else if meta.is_file() {
         let root = absolute
             .parent()
@@ -1127,10 +1282,11 @@ fn collect_dir(
     depth: u8,
     opts: &ScanOptions,
     excludes: &[PathBuf],
+    control: &ScanControl,
     visited_dirs: &mut HashSet<PathBuf>,
     candidates: &mut Vec<RawCandidate>,
 ) {
-    if depth > 64 || is_excluded(dir, excludes) {
+    if control.is_cancelled() || depth > 64 || is_excluded(dir, excludes) {
         return;
     }
     if !opts.include_network && is_remote_or_fuse_path(dir) {
@@ -1151,6 +1307,9 @@ fn collect_dir(
     entries.sort_by_key(|entry| entry.file_name());
 
     for entry in entries {
+        if control.is_cancelled() {
+            break;
+        }
         let name = entry.file_name();
         if name.to_string_lossy().starts_with('.') {
             continue;
@@ -1188,7 +1347,16 @@ fn collect_dir(
                 continue;
             };
             if target.is_dir() {
-                collect_dir(&path, root, depth + 1, opts, excludes, visited_dirs, candidates);
+                collect_dir(
+                    &path,
+                    root,
+                    depth + 1,
+                    opts,
+                    excludes,
+                    control,
+                    visited_dirs,
+                    candidates,
+                );
             } else if target.is_file() && extension_allowed(&path, opts) {
                 let relative = path
                     .strip_prefix(root)
@@ -1206,7 +1374,16 @@ fn collect_dir(
             continue;
         }
         if file_type.is_dir() {
-            collect_dir(&path, root, depth + 1, opts, excludes, visited_dirs, candidates);
+            collect_dir(
+                &path,
+                root,
+                depth + 1,
+                opts,
+                excludes,
+                control,
+                visited_dirs,
+                candidates,
+            );
         } else if file_type.is_file() && extension_allowed(&path, opts) {
             let relative = path
                 .strip_prefix(root)
@@ -2644,5 +2821,120 @@ mod tests {
         assert!(change.get("field").is_some());
         assert!(change.get("before").is_some());
         assert!(change.get("after").is_some());
+    }
+
+    #[test]
+    fn scan_paths_reports_progress_eta_and_final_total() {
+        let dir = tempfile::tempdir().unwrap();
+        for index in 0..5 {
+            write_legacy_id3v1_mp3(&dir.path().join(format!("track-{index}.mp3")));
+        }
+        let events: Arc<Mutex<Vec<ScanProgress>>> = Arc::new(Mutex::new(Vec::new()));
+        let collected = Arc::clone(&events);
+        let control = ScanControl::new().with_progress(move |progress| {
+            collected.lock().unwrap().push(progress);
+        });
+        let plan = scan_paths_with_control(
+            &[dir.path().to_path_buf()],
+            &ScanOptions {
+                jobs: 1,
+                ..ScanOptions::default()
+            },
+            &control,
+        );
+        assert!(!plan.cancelled);
+        assert_eq!(plan.items.len(), 5);
+        let events = events.lock().unwrap();
+        assert_eq!(events.first().unwrap().processed, 0);
+        assert!(events.first().unwrap().eta.is_none());
+        let last = events.last().unwrap();
+        assert_eq!(last.total, 5);
+        assert_eq!(last.processed, 5);
+        assert_eq!(last.discovered, 5);
+        assert_eq!(last.eta, Some(Duration::ZERO));
+        assert!(!last.cancelled);
+        assert!(events
+            .windows(2)
+            .all(|window| window[0].processed <= window[1].processed));
+    }
+
+    #[test]
+    fn scan_paths_cooperative_cancellation_stops_and_marks_plan() {
+        let dir = tempfile::tempdir().unwrap();
+        for index in 0..20 {
+            write_legacy_id3v1_mp3(&dir.path().join(format!("track-{index}.mp3")));
+        }
+        let control = ScanControl::new();
+        control.cancel();
+        let stopped = scan_paths_with_control(
+            &[dir.path().to_path_buf()],
+            &ScanOptions::default(),
+            &control,
+        );
+        assert!(stopped.cancelled);
+        assert!(stopped.items.is_empty());
+
+        let control = ScanControl::new();
+        let cancel = control.cancel_handle();
+        let control = control.with_progress(move |progress| {
+            if progress.processed >= 1 && progress.total > 1 {
+                cancel.store(true, Ordering::Relaxed);
+            }
+        });
+        let partial = scan_paths_with_control(
+            &[dir.path().to_path_buf()],
+            &ScanOptions {
+                jobs: 1,
+                ..ScanOptions::default()
+            },
+            &control,
+        );
+        assert!(partial.cancelled);
+        assert!(!partial.items.is_empty());
+        assert!(partial.items.len() < 20);
+    }
+
+    #[test]
+    #[ignore = "creates many temporary files; run explicitly for performance smoke"]
+    fn benchmark_scan_large_collection() {
+        let count: usize = std::env::var("SHOAL_TAGS_BENCH_FILES")
+            .ok()
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(10_000);
+        let dir = tempfile::tempdir().unwrap();
+        for index in 0..count {
+            let folder = dir.path().join(format!("folder-{:03}", index / 100));
+            fs::create_dir_all(&folder).unwrap();
+            let path = folder.join(format!("track-{index:05}.mp3"));
+            let mut bytes = mp3_audio();
+            bytes.extend_from_slice(&id3v1_block(
+                &cp1251("Группа крови"),
+                &cp1251("Кино"),
+                &cp1251("Группа крови"),
+                b"1990",
+                &[],
+                None,
+                13,
+            ));
+            fs::write(path, bytes).unwrap();
+        }
+        let started = Instant::now();
+        let plan = scan_paths(&[dir.path().to_path_buf()], &ScanOptions::default());
+        let elapsed = started.elapsed();
+        let rss = fs::read_to_string("/proc/self/status")
+            .ok()
+            .and_then(|status| {
+                status
+                    .lines()
+                    .find(|line| line.starts_with("VmRSS:"))
+                    .map(str::to_string)
+            })
+            .unwrap_or_else(|| "VmRSS: n/a".to_string());
+        eprintln!(
+            "scanned {} files in {:?} (candidates={}, {rss})",
+            plan.summary.scanned, elapsed, plan.summary.candidates
+        );
+        assert_eq!(plan.summary.scanned, count);
+        assert_eq!(plan.summary.candidates, count);
     }
 }
