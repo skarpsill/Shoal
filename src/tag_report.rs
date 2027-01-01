@@ -353,10 +353,13 @@ mod tests {
             ],
         };
         let diff = format_diff(&plan, &DiffOptions::default());
-        assert!(diff.contains("== /music/Кино/Группа крови =="));
-        assert!(diff.contains("/music/Кино/Группа крови/01.mp3"));
+        assert!(diff.contains(&format!(
+            "== {} ==",
+            plan.items[0].root.join(&plan.items[0].directory).display()
+        )));
+        assert!(diff.contains(&plan.items[0].absolute_path.display().to_string()));
         assert!(diff.contains("title: Ãðóïïà êðîâè → Группа крови"));
-        assert!(diff.contains("/music/Unknown/02.mp3"));
+        assert!(diff.contains(&plan.items[1].absolute_path.display().to_string()));
         assert!(!diff.contains("\x1b["));
         let colored = format_diff(
             &plan,
@@ -404,7 +407,7 @@ mod tests {
         for line in table.lines() {
             assert_eq!(line.matches(" | ").count(), 5, "{line}");
         }
-        assert!(table.contains("/music/dir with a long name/track.mp3"));
+        assert!(table.contains(&plan.items[0].absolute_path.display().to_string()));
     }
 
     #[test]
@@ -429,7 +432,10 @@ mod tests {
         let json = format_json(&plan).unwrap();
         let value: serde_json::Value = serde_json::from_str(&json).unwrap();
         assert_eq!(value["roots"][0], "/music");
-        assert_eq!(value["items"][0]["relative_path"], "Альбом/01.mp3");
+        assert_eq!(
+            value["items"][0]["relative_path"],
+            PathBuf::from("Альбом").join("01.mp3").to_str().unwrap()
+        );
         assert_eq!(value["items"][0]["directory"], "Альбом");
         assert_eq!(value["items"][0]["changes"][0]["field"], "artist");
     }

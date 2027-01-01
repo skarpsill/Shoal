@@ -2033,30 +2033,10 @@ fn mount_fstype_for(path: &Path) -> Option<String> {
     best.map(|(_, fstype)| fstype)
 }
 
-#[cfg(target_os = "windows")]
-fn is_windows_remote_drive(path: &Path) -> bool {
-    use std::os::windows::ffi::OsStrExt;
-    use windows::core::PCWSTR;
-    use windows::Win32::Storage::FileSystem::GetDriveTypeW;
-    let wide: Vec<u16> = path.as_os_str().encode_wide().collect();
-    // Drive-letter paths only: "C:\..." or "C:/...". UNC paths are handled above.
-    if wide.len() < 3
-        || wide[1] != b':' as u16
-        || (wide[2] != b'\\' as u16 && wide[2] != b'/' as u16)
-    {
-        return false;
-    }
-    let root = [wide[0], wide[1], wide[2], 0u16];
-    // DRIVE_REMOTE = 4 (GetDriveTypeW returns u32).
-    unsafe { GetDriveTypeW(PCWSTR(root.as_ptr())) == 4 }
-}
-
 pub(crate) fn is_remote_or_fuse_path(path: &Path) -> bool {
     #[cfg(windows)]
-    if let Some(std::path::Component::Prefix(prefix)) = path.components().next() {
-        if let std::path::Prefix::VerbatimDisk(letter) = prefix.kind() {
-            return is_windows_remote_drive(Path::new(&format!("{}:\\", char::from(letter))));
-        }
+    if let Some(remote) = shoal::windows_remote_path(path) {
+        return remote;
     }
     let text = path.to_string_lossy();
     let lower = text.to_ascii_lowercase();
@@ -2088,10 +2068,6 @@ pub(crate) fn is_remote_or_fuse_path(path: &Path) -> bool {
     }
     #[cfg(target_os = "macos")]
     if text.starts_with("/Volumes/") {
-        return true;
-    }
-    #[cfg(target_os = "windows")]
-    if is_windows_remote_drive(path) {
         return true;
     }
     #[cfg(target_os = "linux")]

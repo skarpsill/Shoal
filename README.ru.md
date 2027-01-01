@@ -13,12 +13,12 @@
 </p>
 <p align="center"><a href="README.md">English</a> · <strong>Русский</strong></p>
 <p align="center">
-  <a href="https://github.com/skarpsill/Shoal/releases/tag/v0.7.0b"><strong>Скачать 0.7.0b</strong></a> &nbsp; · &nbsp;
+  <a href="https://github.com/skarpsill/Shoal/releases/tag/v0.7.1b"><strong>Скачать 0.7.1b</strong></a> &nbsp; · &nbsp;
   <a href="https://github.com/skarpsill/Shoal/releases">Все релизы</a> &nbsp; · &nbsp;
   <a href="GUIDE.md">Техническое руководство</a>
 </p>
 
-> **Новое в 0.7.0b** — навигация по альбомам, исполнителям и жанрам, история прослушиваний, оценки, компактный эквалайзер и скачивание обновлений с проверкой SHA-256. Установщик Windows использует WASAPI.
+> **Новое в 0.7.1b** — навигация по альбомам, исполнителям и жанрам, история прослушиваний, оценки, компактный эквалайзер и скачивание обновлений с проверкой SHA-256. Установщик Windows использует WASAPI.
 > Задайте `SHOAL_PCM_TRACE=1`, чтобы записать в журнал заявленный период, ёмкость очереди и самый большой блок PCM в кадрах.
 
 > **Коротко:** Shoal — лёгкий локальный аудиоплеер на Rust с честным bit-perfect трактом, Native DSD/DoP, gapless-воспроизведением и полноценной DSP-студией. Без аккаунтов, подписок и телеметрии.
@@ -120,19 +120,19 @@ ASIO-драйверы не входят в поставку Shoal: это вне
 
 ## Скачать и установить
 
-**0.7.0b** — предварительная версия для тестирования. Выберите пакет для своей системы.
+**0.7.1b** — предварительная версия для тестирования. Выберите пакет для своей системы.
 
 | Система | Скачать | Что учесть |
 |---|---|---|
-| Windows x64 | [EXE](https://github.com/skarpsill/Shoal/releases/download/v0.7.0b/Shoal-0.7.0-windows-x64-wasapi-unsigned.exe) | WASAPI Shared / Exclusive. Установщик без цифровой подписи. |
-| macOS 12+ | [DMG](https://github.com/skarpsill/Shoal/releases/download/v0.7.0b/Shoal-0.7.0-universal-adhoc.dmg) | Apple Silicon и Intel. Подпись ad hoc, без нотариального заверения Apple. |
-| Arch Linux | [pkg.tar.zst](https://github.com/skarpsill/Shoal/releases/download/v0.7.0b/shoal-0.7.0-1-x86_64.pkg.tar.zst) | Установите через `sudo pacman -U ./shoal-0.7.0-1-x86_64.pkg.tar.zst` |
-| Debian / Ubuntu | [DEB](https://github.com/skarpsill/Shoal/releases/download/v0.7.0b/shoal_0.7.0_amd64.deb) | glibc 2.43+ |
-| Fedora | [RPM](https://github.com/skarpsill/Shoal/releases/download/v0.7.0b/shoal-0.7.0-1.x86_64.rpm) | glibc 2.43+ |
-| Linux | [AppImage](https://github.com/skarpsill/Shoal/releases/download/v0.7.0b/Shoal-0.7.0-x86_64.AppImage) | glibc 2.43+. Разрешите запуск файла в его свойствах. |
-| Linux | [Flatpak](https://github.com/skarpsill/Shoal/releases/download/v0.7.0b/Shoal-0.7.0-x86_64.flatpak) | Freedesktop 25.08. Звук через системный аудиосервер. |
+| Windows x64 | [EXE](https://github.com/skarpsill/Shoal/releases/download/v0.7.1b/Shoal-0.7.1-windows-x64-wasapi-unsigned.exe) | WASAPI Shared / Exclusive. Установщик без цифровой подписи. |
+| macOS 12+ | [DMG](https://github.com/skarpsill/Shoal/releases/download/v0.7.1b/Shoal-0.7.1-universal-adhoc.dmg) | Apple Silicon и Intel. Подпись ad hoc, без нотариального заверения Apple. |
+| Arch Linux | [pkg.tar.zst](https://github.com/skarpsill/Shoal/releases/download/v0.7.1b/shoal-0.7.1-1-x86_64.pkg.tar.zst) | Установите через `sudo pacman -U ./shoal-0.7.1-1-x86_64.pkg.tar.zst` |
+| Debian / Ubuntu | [DEB](https://github.com/skarpsill/Shoal/releases/download/v0.7.1b/shoal_0.7.1_amd64.deb) | glibc 2.43+ |
+| Fedora | [RPM](https://github.com/skarpsill/Shoal/releases/download/v0.7.1b/shoal-0.7.1-1.x86_64.rpm) | glibc 2.43+ |
+| Linux | [AppImage](https://github.com/skarpsill/Shoal/releases/download/v0.7.1b/Shoal-0.7.1-x86_64.AppImage) | glibc 2.43+. Разрешите запуск файла в его свойствах. |
+| Linux | [Flatpak](https://github.com/skarpsill/Shoal/releases/download/v0.7.1b/Shoal-0.7.1-x86_64.flatpak) | Freedesktop 25.08. Звук через системный аудиосервер. |
 
-Все пакеты Linux рассчитаны на x86_64. [Контрольные суммы SHA-256](https://github.com/skarpsill/Shoal/releases/download/v0.7.0b/SHA256SUMS) доступны для всех семи пакетов.
+Все пакеты Linux рассчитаны на x86_64. [Контрольные суммы SHA-256](https://github.com/skarpsill/Shoal/releases/download/v0.7.1b/SHA256SUMS) доступны для всех семи пакетов.
 
 Flatpak — удобный путь для Steam Deck и систем с Flatpak; он выводит звук через системный аудиосервер. Для прямого ALSA `hw:` и DoP используйте нативную сборку (Arch/DEB/RPM/AppImage).
 
@@ -155,9 +155,9 @@ cargo test --locked
 
 ### Версия, канал и сборка
 
-Откройте **Настройки → О приложении** или выполните `shoal --version`. В обозначении `0.7.0b` версия — `0.7`, номер сборки — `0`, буква `b` означает бету. До версии 1.0 все выпуски считаются бета-версиями. Начиная с `1.0.0` суффикс исчезает.
+Откройте **Настройки → О приложении** или выполните `shoal --version`. В обозначении `0.7.1b` версия — `0.7`, номер сборки — `1`, буква `b` означает бету. До версии 1.0 все выпуски считаются бета-версиями. Начиная с `1.0.0` суффикс исчезает.
 
-Для новой сборки укажите числовую версию в поле `package.version` файла `Cargo.toml` и обновите `Cargo.lock`. Для `0.7.0` тег GitHub — `v0.7.0b`. В именах пакетов остаётся числовая версия. Повторный запуск CI сохраняет номер сборки.
+Для новой сборки укажите числовую версию в поле `package.version` файла `Cargo.toml` и обновите `Cargo.lock`. Для `0.7.1` тег GitHub — `v0.7.1b`. В именах пакетов остаётся числовая версия. Повторный запуск CI сохраняет номер сборки.
 
 GitHub Actions создаёт черновик с семью пакетами и `SHA256SUMS`. Канал определяет отметку предварительного выпуска. После проверки пакетов черновик публикуется вручную.
 

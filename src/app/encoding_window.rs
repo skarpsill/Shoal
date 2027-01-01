@@ -1844,7 +1844,7 @@ mod tests {
     fn tag_report_can_format_sample_plan_for_copy() {
         let plan = sample_plan();
         let diff = tag_report::format_diff(&plan, &DiffOptions::default());
-        assert!(diff.contains("== /home/user/Music/"));
+        assert!(diff.contains(&format!("== /home/user/Music{}", std::path::MAIN_SEPARATOR)));
         assert!(diff.contains("Группа крови"));
     }
 }

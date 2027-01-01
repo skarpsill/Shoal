@@ -450,7 +450,11 @@ pub fn scan_file_in_root(path: &Path, root: &Path, opts: &ScanOptions) -> FileSc
         );
     }
     let stamp = FileStamp::from_metadata(&meta);
-    if !opts.include_network && (is_remote_or_fuse_path(&root) || is_remote_or_fuse_path(&absolute))
+    if !opts.include_network
+        && (is_remote_or_fuse_path(&root)
+            || is_remote_or_fuse_path(&absolute)
+            || fs::canonicalize(&root)
+                .is_ok_and(|resolved| resolved != root && is_remote_or_fuse_path(&resolved)))
     {
         return skipped_scan(
             root,
@@ -1717,11 +1721,16 @@ fn absolutize(path: &Path) -> PathBuf {
 }
 
 fn normalize_root(path: &Path) -> PathBuf {
-    let absolute = absolutize(path);
-    fs::canonicalize(&absolute).unwrap_or(absolute)
+    // Keep reports and backup paths in the same namespace as directory entries.
+    // Canonicalization is reserved for identity, exclusions and safety checks.
+    absolutize(path)
 }
 
 fn is_remote_or_fuse_path(path: &Path) -> bool {
+    #[cfg(windows)]
+    if let Some(remote) = crate::windows_remote_path(path) {
+        return remote || path.to_string_lossy().contains("kio-fuse");
+    }
     let text = path.to_string_lossy();
     let lower = text.to_ascii_lowercase();
     const NETWORK_SCHEMES: &[&str] = &[
@@ -2039,7 +2048,11 @@ mod tests {
         assert_eq!(title.after, "Группа крови");
         assert_eq!(find_change(&scan, "artist").after, "Кино");
         assert_eq!(scan.root, normalize_root(dir.path()));
-        assert_eq!(scan.absolute_path, path.canonicalize().unwrap());
+        assert_eq!(scan.absolute_path, path);
+        assert_eq!(
+            scan.absolute_path.canonicalize().unwrap(),
+            path.canonicalize().unwrap()
+        );
         assert_eq!(scan.relative_path, PathBuf::from("legacy.mp3"));
         assert!(scan.directory.as_os_str().is_empty());
     }
