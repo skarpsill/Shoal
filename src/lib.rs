@@ -4,11 +4,16 @@
 //! (`shoal`) and headless tools such as tag/encoding maintenance. Modules added
 //! here must not depend on `egui`, `eframe`, or the application UI.
 
+pub mod i18n;
 pub mod legacy_text;
+pub mod media_io;
 pub mod playlist_text;
+pub mod playlists;
 pub mod tag_repair;
 pub mod tag_report;
 pub mod tagging;
+pub mod updates;
+pub mod version;
 
 /// Return None for non-Windows paths, and distinguish mapped drives from
 /// ordinary and verbatim local drive paths without stripping UNC prefixes.

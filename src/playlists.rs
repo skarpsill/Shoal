@@ -9,17 +9,17 @@ use std::path::{Path, PathBuf};
 
 const PLAYLIST_EXTENSIONS: &[&str] = &["cue", "m3u", "m3u8", "pls", "xspf", "wpl", "asx"];
 
-pub(crate) fn is_playlist_extension(ext: &str) -> bool {
+pub fn is_playlist_extension(ext: &str) -> bool {
     let ext = ext.trim_start_matches('.').to_ascii_lowercase();
     PLAYLIST_EXTENSIONS.contains(&ext.as_str())
 }
 
-pub(crate) fn is_cue_extension(ext: &str) -> bool {
+pub fn is_cue_extension(ext: &str) -> bool {
     ext.trim_start_matches('.').eq_ignore_ascii_case("cue")
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct PlaylistEntry {
+pub struct PlaylistEntry {
     pub path: PathBuf,
     pub title: Option<String>,
     pub artist: Option<String>,
@@ -27,7 +27,7 @@ pub(crate) struct PlaylistEntry {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct CueTrack {
+pub struct CueTrack {
     pub album_artist: Option<String>,
     pub file: PathBuf,
     pub track_no: u16,
@@ -40,8 +40,8 @@ pub(crate) struct CueTrack {
 }
 
 /// Decode the common text encodings found in local playlists/CUE sheets.
-pub(crate) fn decode_text(bytes: &[u8]) -> String {
-    shoal::playlist_text::decode_playlist_text(bytes, shoal::playlist_text::PlaylistKind::Unknown)
+pub fn decode_text(bytes: &[u8]) -> String {
+    crate::playlist_text::decode_playlist_text(bytes, crate::playlist_text::PlaylistKind::Unknown)
         .into_text()
 }
 
@@ -448,7 +448,7 @@ fn attr_paths(base_dir: &Path, text: &str, tags: &[&str], attr: &str) -> Vec<Pla
 
 /// Preflight before expanding relative paths and cloning CUE metadata.
 /// The scanner also charges actual parsed entries to the nested budget.
-pub(crate) fn within_budget(ext: &str, text: &str, mut left: usize) -> bool {
+pub fn within_budget(ext: &str, text: &str, mut left: usize) -> bool {
     if matches!(ext, "xspf" | "wpl" | "asx") {
         for tag in text.split('<').skip(1) {
             let name = tag
@@ -493,7 +493,7 @@ pub(crate) fn within_budget(ext: &str, text: &str, mut left: usize) -> bool {
     true
 }
 
-pub(crate) fn parse_playlist(path: &Path, text: &str) -> Vec<PlaylistEntry> {
+pub fn parse_playlist(path: &Path, text: &str) -> Vec<PlaylistEntry> {
     let base_dir = path.parent().unwrap_or_else(|| Path::new("."));
     match ext_lower(path).as_deref() {
         Some("m3u") | Some("m3u8") => parse_m3u(base_dir, text),
@@ -550,7 +550,7 @@ struct CuePending {
 }
 
 /// Parse a CUE sheet; returned paths are resolved relative to the sheet.
-pub(crate) fn parse_cue(path: &Path, text: &str) -> Vec<CueTrack> {
+pub fn parse_cue(path: &Path, text: &str) -> Vec<CueTrack> {
     let base_dir = path.parent().unwrap_or_else(|| Path::new("."));
     let mut out = Vec::new();
     let mut album_title: Option<String> = None;
@@ -723,7 +723,7 @@ pub(crate) fn parse_cue(path: &Path, text: &str) -> Vec<CueTrack> {
 
 /// Parse an album-level title from a CUE sheet for callers that need it.
 #[cfg(test)]
-pub(crate) fn parse_cue_album_title(text: &str) -> Option<String> {
+pub fn parse_cue_album_title(text: &str) -> Option<String> {
     let mut seen_track = false;
     for raw_line in text.lines() {
         let line = raw_line.trim().trim_start_matches('\u{feff}');

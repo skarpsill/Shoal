@@ -609,7 +609,6 @@ impl ShoalApp {
             show_quality: prefs.show_quality,
             updates: crate::updates::Updates::new(
                 prefs.updates,
-                &cc.egui_ctx,
                 !screenshot_mode && !demo_requested,
             ),
             manager: Default::default(),
@@ -1242,7 +1241,10 @@ impl eframe::App for ShoalApp {
         }
         self.poll_asio(&ctx);
         let downloading = self.updates.downloading;
-        if self.updates.poll(&ctx) {
+        if let Some(delay) = self.updates.needs_repaint_after() {
+            ctx.request_repaint_after(delay);
+        }
+        if self.updates.poll() {
             self.mark_settings_dirty();
         }
         if downloading && !self.updates.downloading {

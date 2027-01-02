@@ -306,13 +306,13 @@ pub struct Updates {
     pending: Option<mpsc::Receiver<Result<Event>>>,
 }
 impl Updates {
-    pub fn new(prefs: Preferences, ctx: &egui::Context, start: bool) -> Self {
+    pub fn new(prefs: Preferences, start: bool) -> Self {
         let mut this = Self {
             prefs,
             ..Default::default()
         };
         if start && this.prefs.auto {
-            this.check(ctx);
+            this.check();
         }
         this
     }
@@ -327,14 +327,12 @@ impl Updates {
             .map_or(1, |a| a.size);
         self.progress.load(Ordering::Relaxed) as f32 / size as f32
     }
-    fn run(&mut self, ctx: &egui::Context, job: impl FnOnce() -> Result<Event> + Send + 'static) {
+    fn run(&mut self, job: impl FnOnce() -> Result<Event> + Send + 'static) {
         let (tx, rx) = mpsc::channel();
-        let ctx = ctx.clone();
         if std::thread::Builder::new()
             .name("Shoal updates".into())
             .spawn(move || {
                 let _ = tx.send(job());
-                ctx.request_repaint();
             })
             .is_ok()
         {
@@ -351,42 +349,41 @@ impl Updates {
         self.saved = None;
         self.selected = 0;
     }
-    pub fn check(&mut self, ctx: &egui::Context) {
+    pub fn check(&mut self) {
         if self.busy() {
             return;
         }
         self.clear();
         self.status = "updates.checking";
         let beta = self.prefs.beta;
-        self.run(ctx, move || fetch(beta).map(Event::Checked));
+        self.run(move || fetch(beta).map(Event::Checked));
     }
-    pub fn save(&mut self, ctx: &egui::Context) {
+    pub fn start_download(&mut self, dir: PathBuf) {
         if self.busy() {
             return;
         }
         let Some(offer) = &self.offer else { return };
-        let asset = offer.assets[self.selected].clone();
+        let asset = offer.assets.get(self.selected).cloned();
+        let Some(asset) = asset else { return };
         let tag = offer.tag.clone();
-        let Some(dir) = rfd::FileDialog::new().pick_folder() else {
-            return;
-        };
+
         self.downloading = true;
         self.saved = None;
         self.status = "";
         self.progress = Arc::default();
         let progress = self.progress.clone();
-        self.run(ctx, move || {
-            download(tag, asset, dir, &progress).map(Event::Saved)
-        });
+        self.run(move || download(tag, asset, dir, &progress).map(Event::Saved));
     }
-    pub fn poll(&mut self, ctx: &egui::Context) -> bool {
+    pub fn needs_repaint_after(&self) -> Option<Duration> {
+        self.busy().then_some(Duration::from_millis(200))
+    }
+    pub fn poll(&mut self) -> bool {
         let Some(rx) = &self.pending else {
             return false;
         };
         let result = match rx.try_recv() {
             Ok(result) => result,
             Err(mpsc::TryRecvError::Empty) => {
-                ctx.request_repaint_after(Duration::from_millis(200));
                 return false;
             }
             Err(_) => Err("updates.failed"),
@@ -516,8 +513,8 @@ mod tests {
     }
     #[test]
     fn notification_only_once_and_no_startup_network_by_default() {
-        let ctx = egui::Context::default();
-        let mut u = Updates::new(Preferences::default(), &ctx, true);
+        let mut u = Updates::new(Preferences::default(), true);
+        assert_eq!(u.needs_repaint_after(), None);
         assert!(!u.busy());
         for expected in [true, false] {
             let (tx, rx) = mpsc::channel();
@@ -540,7 +537,8 @@ mod tests {
             );
             tx.send(Ok(Event::Checked(c.best))).unwrap();
             u.pending = Some(rx);
-            assert_eq!(u.poll(&ctx), expected);
+            assert!(u.needs_repaint_after().is_some());
+            assert_eq!(u.poll(), expected);
             assert_eq!(u.notify, expected);
         }
     }

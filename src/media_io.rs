@@ -3,8 +3,8 @@
 use std::io;
 use std::time::{Duration, Instant};
 
-pub(crate) const WAKE: Duration = Duration::from_secs(45);
-pub(crate) const SHOW_WAIT: Duration = Duration::from_millis(650);
+pub const WAKE: Duration = Duration::from_secs(45);
+pub const SHOW_WAIT: Duration = Duration::from_millis(650);
 
 fn retry_slow_failure(kind: io::ErrorKind, elapsed: Duration) -> bool {
     // KIO can return a delayed ENOENT while a mount is coming online.
@@ -14,7 +14,7 @@ fn retry_slow_failure(kind: io::ErrorKind, elapsed: Duration) -> bool {
         && elapsed < WAKE
 }
 
-pub(crate) fn open_with_retry<T>(
+pub fn open_with_retry<T>(
     mut op: impl FnMut() -> io::Result<T>,
     cancelled: impl Fn() -> bool,
 ) -> io::Result<T> {

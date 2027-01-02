@@ -104,7 +104,10 @@ impl ShoalApp {
             ui.label(saved.display().to_string());
         }
         if download {
-            self.updates.save(ui.ctx());
+            if let Some(dir) = rfd::FileDialog::new().pick_folder() {
+                self.updates.start_download(dir);
+                ui.ctx().request_repaint();
+            }
         }
     }
 
@@ -147,7 +150,8 @@ impl ShoalApp {
                         )
                         .clicked()
                     {
-                        self.updates.check(ui.ctx());
+                        self.updates.check();
+                        ui.ctx().request_repaint();
                     }
                     if busy {
                         ui.spinner();

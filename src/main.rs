@@ -1,21 +1,18 @@
 //! Shoal — a lightweight hi-fi audio player (Rust + eframe/egui).
 
 #[macro_use]
-mod i18n;
+extern crate shoal;
+use shoal::{i18n, media_io, playlists, updates, version};
 mod app;
 mod art;
 mod audio;
 mod catalog;
 mod diagnostics;
 mod grouping;
-mod media_io;
 mod model;
-mod playlists;
 mod settings;
 mod storage;
 mod theme;
-mod updates;
-mod version;
 mod views;
 mod widgets;
 

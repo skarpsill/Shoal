@@ -111,6 +111,8 @@ pub fn raw(key: &'static str) -> &'static str {
         .map(String::as_str)
         .unwrap_or(key)
 }
+/// Text in logical order for terminal and other non-egui frontends.
+pub use raw as t_logical;
 pub fn t(key: &'static str) -> &'static str {
     current()
         .catalog()
@@ -139,15 +141,19 @@ fn substitute(template: &str, args: &[(&str, String)]) -> String {
     result
 }
 pub fn format(key: &'static str, args: &[(&str, String)]) -> String {
-    let text = substitute(raw(key), args);
+    let text = format_logical(key, args);
     if current().code == "ar" {
         visual(&text)
     } else {
         text
     }
 }
+pub fn format_logical(key: &'static str, args: &[(&str, String)]) -> String {
+    substitute(raw(key), args)
+}
+#[macro_export]
 macro_rules! tr {
- ($key:literal,$($name:ident=$value:expr),+ $(,)?)=>{crate::i18n::format($key,&[$((stringify!($name),($value).to_string())),+])};
+ ($key:literal,$($name:ident=$value:expr),+ $(,)?)=>{$crate::i18n::format($key,&[$((stringify!($name),($value).to_string())),+])};
 }
 
 #[cfg(test)]

@@ -17,7 +17,7 @@ fn main() {
     );
 
     // Release packaging runs on Windows with the MSVC resource compiler.
-    #[cfg(windows)]
+    #[cfg(all(windows, feature = "gui"))]
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         winresource::WindowsResource::new()
             .set_icon("assets/icons/shoal.ico")

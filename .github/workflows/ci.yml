@@ -14,6 +14,18 @@ permissions:
   contents: read
 
 jobs:
+  lib-only:
+    if: github.event_name != 'workflow_dispatch' || !inputs.asio
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: sudo apt-get update && sudo apt-get install -y libasound2-dev pkg-config
+      - run: cargo check --locked --no-default-features --lib
+      - name: Check headless dependencies
+        run: |
+          cargo tree --locked --no-default-features -e normal --prefix none > deps.txt
+          if grep -E '^(eframe|egui|rfd|winit) ' deps.txt; then exit 1; fi
+
   baseline:
     if: github.event_name != 'workflow_dispatch' || !inputs.asio
     name: ${{ matrix.os }} / ${{ matrix.target }}
